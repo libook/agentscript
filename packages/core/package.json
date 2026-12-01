@@ -3,7 +3,13 @@
   "version": "0.1.0",
   "type": "module",
   "main": "src/index.js",
-  "exports": { ".": "./src/index.js" },
-  "scripts": { "test": "node --test \"test/*.test.js\"" },
-  "dependencies": { "ajv": "^8.17.1" }
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.js\""
+  },
+  "dependencies": {
+    "@cfworker/json-schema": "^4.1.7"
+  }
 }

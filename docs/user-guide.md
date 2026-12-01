@@ -128,6 +128,7 @@ async (params) => {
 
 - **元数据块**由 `// ==AgentScript==` 与 `// ==/AgentScript==` 界定，内部逐行 `@标签 值`；标签语义**参考 Userscript 规范**（`@name` `@namespace` `@description` `@version` `@match`，Tampermonkey 用户会眼熟），`@entry`、`@timeout`、`@visible` 是本格式特有。定界符大小写不敏感；从现成 Userscript 迁移只需替换这一对定界符。
 - **Schema 块**是一个 `/* @schema ... */` 块注释，内容是标准 JSON Schema（draft 2020-12）。`params` 必填、`returns` 选填。全文只允许一个，须位于元数据块之后、脚本体之前。`@entry` 的每个 `{{占位符}}` 必须在 `params` 里声明。
+- 校验器是纯解释执行实现（扩展页面的 CSP 禁止 eval），支持 `type` / `properties` / `required` / `additionalProperties` / `items` / `enum` / `const` / `pattern` / `format` / 数值与长度约束 / `anyOf` `oneOf` `allOf` / 文档内 `$defs` + `$ref`；**不支持远程 `$ref`**。写错的关键字（如 `"type": "strng"`）在安装阶段就报错，不会拖到调用时。
 - **脚本体**是 `async (params) => result`，即"一个函数表达式"，不要写 `function main(){}` 或 `export`。返回值必须 JSON 可序列化，上限 1 MiB。抛错即 `SCRIPT_ERROR`，message 会带回给 Agent。
 - **`@match` 不匹配端口**（与 WebExtension match pattern 语义一致）：`http://127.0.0.1/*` 能匹配 `http://127.0.0.1:8787/items`。`*` 只用于协议、主机前缀和路径，例如 `https://*.example.com/app/*`。
 - 运行环境：隔离 world，完整 DOM 读写 + 同源 fetch。**没有 GM_* API**，不能跨域请求，不能读页面 JS 变量（只能 DOM）。
@@ -154,7 +155,7 @@ agentscript status                                  # 连接与队列状态
 
 ```json
 {"ok":true,"result":{"id":"apple","title":"青苹果","price":"¥6.50"}}
-{"ok":false,"error":{"code":"INVALID_PARAMS","message":"/ must have required property 'id'"}}
+{"ok":false,"error":{"code":"INVALID_PARAMS","message":"/ Instance does not have required property \"id\"."}}
 ```
 
 退出码：`0` 成功 / `1` 能力错误 / `2` 系统错误。
@@ -197,6 +198,13 @@ npm run build -w @agentscript/extension
 
 **`agentscript run` 报 `CAPABILITY_NOT_FOUND`。**
 先 `agentscript list` 确认扩展里装了对应脚本且 `@match` 覆盖目标站点；宿主不缓存脚本清单，离线执行器不提供任何能力。
+
+**安装脚本时报 `call to Function() blocked by CSP`。**
+扩展页面的 CSP 禁止 eval，而旧构建里含 Ajv（运行时要 `new Function` 编译 Schema）。当前源码已换成纯解释执行的校验器，重新构建并「重新载入」扩展即可：
+
+```bash
+npm run build -w @agentscript/extension
+```
 
 ## 已知边界（v1）
 

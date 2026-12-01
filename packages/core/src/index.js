@@ -75,10 +75,11 @@ export function parseScript(source) {
   if (!schema.params || typeof schema.params !== 'object')
     throw new ScriptParseError('@schema 缺少 params', schemaLine);
   try {
-    ajv.compile(schema.params);
-    if (schema.returns != null) ajv.compile(schema.returns);
+    assertSchemaShape(schema.params, 'params');
+    if (schema.returns != null) assertSchemaShape(schema.returns, 'returns');
   } catch (e) {
-    throw new ScriptParseError(`@schema 不是合法 JSON Schema：${e.message}`, schemaLine);
+    if (e instanceof ScriptParseError) throw new ScriptParseError(`@schema 不是合法 JSON Schema：${e.message}`, schemaLine);
+    throw e;
   }
 
   // @entry 占位符必须全部在 params 中声明
@@ -140,15 +141,84 @@ export function renderEntry(entry, params) {
   return entry.replace(/\{\{(\w+)\}\}/g, (_, key) => encodeURIComponent(String(params[key])));
 }
 
-import Ajv from 'ajv/dist/2020.js';
-const ajv = new Ajv({ allErrors: true, strict: false });
+import { Validator } from '@cfworker/json-schema';
+
+// 校验器必须能在浏览器扩展页面里跑：MV3 的 CSP 禁止 eval/Function，
+// 所以用纯解释执行的实现（Ajv 会 new Function 生成校验代码，安装时直接报
+// “call to Function() blocked by CSP”）。
+
+const TYPES = new Set(['object', 'array', 'string', 'number', 'integer', 'boolean', 'null']);
+const SUBSCHEMA_KEYWORDS = ['properties', 'patternProperties', 'dependentSchemas'];
+const SUBSCHEMA_LIST_KEYWORDS = ['anyOf', 'oneOf', 'allOf'];
+
+// 安装时的形状检查：把作者写错 Schema 的情况挡在安装阶段，而不是等到调用时才怪。
+// 校验器本身不会对 Schema 做严格检查（写错 type 会静默通过），这一步补上。
+export function assertSchemaShape(schema, path = '') {
+  const at = path || '(根)';
+  if (schema === true || schema === false) return; // JSON Schema 允许布尔 Schema
+  if (schema === null || typeof schema !== 'object' || Array.isArray(schema))
+    throw new ScriptParseError(`${at} 必须是对象`);
+  if (schema.type !== undefined) {
+    const types = Array.isArray(schema.type) ? schema.type : [schema.type];
+    if (types.length === 0) throw new ScriptParseError(`${at}.type 不能为空数组`);
+    for (const t of types) {
+      if (!TYPES.has(t)) throw new ScriptParseError(`${at}.type 取值非法：${JSON.stringify(t)}`);
+    }
+  }
+  if (schema.required !== undefined) {
+    if (!Array.isArray(schema.required) || schema.required.some((k) => typeof k !== 'string'))
+      throw new ScriptParseError(`${at}.required 必须是字符串数组`);
+  }
+  if (schema.enum !== undefined && (!Array.isArray(schema.enum) || schema.enum.length === 0))
+    throw new ScriptParseError(`${at}.enum 必须是非空数组`);
+  if (schema.pattern !== undefined) {
+    if (typeof schema.pattern !== 'string') throw new ScriptParseError(`${at}.pattern 必须是字符串`);
+    try {
+      new RegExp(schema.pattern);
+    } catch (e) {
+      throw new ScriptParseError(`${at}.pattern 不是合法正则：${e.message}`);
+    }
+  }
+  for (const key of ['minimum', 'maximum']) {
+    if (schema[key] !== undefined && typeof schema[key] !== 'number')
+      throw new ScriptParseError(`${at}.${key} 必须是数字`);
+  }
+  for (const key of ['minLength', 'maxLength', 'minItems', 'maxItems']) {
+    if (schema[key] !== undefined && (!Number.isInteger(schema[key]) || schema[key] < 0))
+      throw new ScriptParseError(`${at}.${key} 必须是非负整数`);
+  }
+  for (const key of SUBSCHEMA_KEYWORDS) {
+    if (schema[key] === undefined) continue;
+    if (schema[key] === null || typeof schema[key] !== 'object' || Array.isArray(schema[key]))
+      throw new ScriptParseError(`${at}.${key} 必须是对象`);
+    for (const [k, sub] of Object.entries(schema[key])) assertSchemaShape(sub, `${at}.${key}.${k}`);
+  }
+  for (const key of SUBSCHEMA_LIST_KEYWORDS) {
+    if (schema[key] === undefined) continue;
+    if (!Array.isArray(schema[key]) || schema[key].length === 0)
+      throw new ScriptParseError(`${at}.${key} 必须是非空数组`);
+    schema[key].forEach((sub, i) => assertSchemaShape(sub, `${at}.${key}[${i}]`));
+  }
+  if (schema.items !== undefined) {
+    if (Array.isArray(schema.items)) schema.items.forEach((sub, i) => assertSchemaShape(sub, `${at}.items[${i}]`));
+    else assertSchemaShape(schema.items, `${at}.items`);
+  }
+  if (schema.additionalProperties !== undefined && typeof schema.additionalProperties !== 'boolean')
+    assertSchemaShape(schema.additionalProperties, `${at}.additionalProperties`);
+  if (schema.not !== undefined) assertSchemaShape(schema.not, `${at}.not`);
+}
 
 export function validateParams(schema, params) {
-  const validate = ajv.compile(schema);
-  const valid = validate(params);
+  const validator = new Validator(schema, '2020-12', true); // 短路：只报第一个错，message 更好读
+  const result = validator.validate(params);
+  if (result.valid) return { valid: true, errors: [] };
   return {
-    valid,
-    errors: valid ? [] : validate.errors.map((e) => `${e.instancePath || '/'} ${e.message}`),
+    valid: false,
+    // 过滤掉 "Property X does not match schema" 这类父级噪声，只留真正的原因
+    errors: result.errors
+      .filter((e) => e.keyword !== 'properties')
+      .slice(0, 5)
+      .map((e) => `${e.instanceLocation === '#' ? '/' : e.instanceLocation.slice(1)} ${e.error}`),
   };
 }
 
