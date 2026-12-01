@@ -31,6 +31,9 @@ input[type=search] { width: 100%; padding: .35rem .5rem; box-sizing: border-box;
 button.small { padding: .15rem .5rem; font-size: .8rem; margin: 0; }
 button.danger { color: #a00; }
 .muted { color: #888; font-size: .85rem; }
+.editor { border: 1px solid #ddd; border-radius: 6px; margin-bottom: .6rem; }
+.editor .cm-editor { max-height: 30rem; font-size: .85rem; }
+.editor .cm-scroller { overflow: auto; }
 </style>
 </head>
 <body>
@@ -62,8 +65,18 @@ button.danger { color: #a00; }
 <p id="installMsg"></p>
 </section>
 
+<section id="editorSection" hidden>
+<h2 id="editorTitle">编辑脚本</h2>
+<p class="muted" id="editorHint"></p>
+<div id="editorHost" class="editor"></div>
+<p class="warn" id="editorError" hidden></p>
+<button id="saveScript">保存</button>
+<button id="exportScript">导出 .agent.js</button>
+<button id="cancelEdit">取消</button>
+</section>
+
 <section>
-<h2>已安装脚本<span id="scriptCount" class="muted"></span></h2>
+<h2>已安装脚本<span id="scriptCount" class="muted"></span> <button id="newScript" class="small">新建脚本</button></h2>
 <input type="search" id="search" placeholder="按名称、命名空间或描述过滤" autocomplete="off">
 <div id="groups"></div>
 <p id="emptyHint" class="muted">还没有脚本。在下面安装一个 <code>.agent.js</code> 即可。</p>

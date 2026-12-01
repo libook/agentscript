@@ -15,6 +15,7 @@ for (const target of ['chrome', 'firefox']) {
     entryPoints: ['options.js', 'pair-listener.js'].map((f) => path.join(src, f)),
     outdir: out,
     bundle: true,
+    minify: true, // 编辑器（CodeMirror）让 options 体积上到 ~300KB，压缩后仍是可读的单文件字节码
     format: 'esm',
     target: target === 'firefox' ? 'firefox136' : 'chrome135',
     logLevel: 'info',

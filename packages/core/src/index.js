@@ -93,10 +93,12 @@ export function parseScript(source) {
   const body = source.slice(schemaMatch.index + schemaMatch[0].length).trim();
   if (!body) throw new ScriptParseError('缺少脚本体');
 
+  // @namespace 写成空值等同于没写：标识前缀留空，分组归「未分组」
+  const namespace = meta.namespace?.trim() || null;
   return {
-    id: capabilityId(meta.namespace ?? null, meta.name),
+    id: capabilityId(namespace, meta.name),
     name: meta.name,
-    namespace: meta.namespace ?? null,
+    namespace,
     description: meta.description ?? '',
     version: meta.version ?? '',
     matches: meta.matches,

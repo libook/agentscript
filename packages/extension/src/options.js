@@ -1,6 +1,9 @@
 // 选项页：安装批准、脚本管理、连接状态、并发设置。
 import { ScriptStore } from './store.js';
 import { groupScripts, formatSubtitle } from './library.js';
+import { NEW_SCRIPT_SKELETON, isRename, exportFileName } from './editor.js';
+import { EditorView, basicSetup } from 'codemirror';
+import { javascript } from '@codemirror/lang-javascript';
 
 const api = globalThis.browser ?? globalThis.chrome;
 const storage = {
@@ -12,6 +15,8 @@ const store = new ScriptStore(storage);
 const $ = (id) => document.getElementById(id);
 let prepared = null;
 let scripts = []; // 最近一次读取的脚本库快照，供渲染与搜索过滤
+let editorView = null; // CodeMirror 实例（复用，避免每次打开重建）
+let editingId = null;  // 正在编辑的标识；null 表示新建
 
 async function refreshStatus() {
   try {
@@ -94,6 +99,12 @@ function scriptRow(s) {
   main.appendChild(site);
   row.appendChild(main);
 
+  const edit = document.createElement('button');
+  edit.className = 'small';
+  edit.textContent = '编辑';
+  edit.onclick = () => openEditor({ id: s.id, source: s.source });
+  row.appendChild(edit);
+
   // 启用/停用：停用即从能力清单消失，但仍留在库里
   const toggle = document.createElement('label');
   toggle.className = 'toggle';
@@ -134,6 +145,76 @@ function scriptRow(s) {
 }
 
 $('search').addEventListener('input', renderScripts);
+
+// ---- 编辑器（票 10）：保存即生效，只校验格式，不走批准（ADR-0006）----
+function mountEditor(text) {
+  if (!editorView) {
+    editorView = new EditorView({ doc: text, extensions: [basicSetup, javascript()], parent: $('editorHost') });
+  } else {
+    editorView.dispatch({ changes: { from: 0, to: editorView.state.doc.length, insert: text } });
+  }
+}
+
+function openEditor({ id, source }) {
+  editingId = id ?? null;
+  $('editorTitle').textContent = editingId ? `编辑 ${editingId}` : '新建脚本';
+  $('editorHint').textContent = editingId
+    ? '保存即生效，不需要重新批准——这是你自己的笔。保存时会校验格式。'
+    : '从骨架开始写。保存时会校验格式，不通过则不入库。';
+  $('editorError').hidden = true;
+  $('editorSection').hidden = false;
+  mountEditor(source);
+  $('editorSection').scrollIntoView({ block: 'start', behavior: 'smooth' });
+}
+
+function closeEditor() {
+  editingId = null;
+  $('editorSection').hidden = true;
+}
+
+function editorError(message) {
+  const el = $('editorError');
+  el.textContent = message;
+  el.hidden = false;
+}
+
+$('newScript').addEventListener('click', () => openEditor({ source: NEW_SCRIPT_SKELETON }));
+$('cancelEdit').addEventListener('click', closeEditor);
+
+$('saveScript').addEventListener('click', async () => {
+  const source = editorView.state.doc.toString();
+  let preparedScript;
+  try {
+    preparedScript = store.prepare(source);
+  } catch (e) {
+    editorError(`解析失败：${e.message}`);
+    return;
+  }
+  // 标识变了 = 换了身份，不是改内容。删旧建新必须过用户这一关，否则库里会留下
+  // 一个永远不会再被调用的旧脚本。
+  if (isRename(editingId, preparedScript.id)) {
+    if (!confirm(`标识从 ${editingId} 改为 ${preparedScript.id}，将删除旧脚本并新建，继续？`)) return;
+    await store.remove(editingId);
+  }
+  const r = await store.install(preparedScript);
+  await api.runtime.sendMessage({ type: 'refresh' });
+  $('installMsg').textContent = r.replacing ? `已更新 ${r.id}` : `已保存 ${r.id}`;
+  closeEditor();
+  await refreshScripts();
+});
+
+$('exportScript').addEventListener('click', () => {
+  const source = editorView.state.doc.toString();
+  if (!source.trim()) return;
+  let name = 'script';
+  try { name = store.prepare(source).name; } catch { /* 源码不合法也允许导出，用兜底名 */ }
+  const url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = exportFileName(name);
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+});
 
 $('file').addEventListener('change', async (ev) => {
   const file = ev.target.files[0];
