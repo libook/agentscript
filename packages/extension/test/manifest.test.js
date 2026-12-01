@@ -61,3 +61,11 @@ test('background 注册了选项页入口', () => {
   assert.match(code, /action\??\.onClicked\??\.addListener/, '点工具栏图标必须能打开选项页');
   assert.match(code, /openOptionsPage\(\)/);
 });
+
+// 直达安装需要往标签页注入探针（读 document.contentType 与渲染正文）与安装横幅。
+// 缺失该权限时 tabs.onUpdated 仍会触发，但 executeScript 抛错、功能静默失效——用测试钉住。
+for (const target of ['chrome', 'firefox']) {
+  test(`${target}：声明 scripting 权限（直达安装依赖注入探针）`, () => {
+    assert.ok(read(target).permissions.includes('scripting'));
+  });
+}

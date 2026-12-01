@@ -331,9 +331,10 @@ function diffLine(line) {
 $('approve').addEventListener('click', async () => {
   if (!prepared) return;
   const r = await store.install(prepared);
+  await storage.remove(['pendingInstall']);
   await api.runtime.sendMessage({ type: 'refresh' });
   $('approval').hidden = true;
-  $('installMsg').textContent = r.replacing ? `已更新 ${r.name}（重新批准）` : `已安装 ${r.name}`;
+  $('installMsg').textContent = r.replacing ? `已更新 ${r.id}（重新批准）` : `已安装 ${r.id}`;
   prepared = null;
   refreshScripts();
 });
@@ -385,4 +386,13 @@ async function checkSetup() {
   await refreshScripts();
   await refreshStatus();
   setInterval(refreshStatus, 3000);
+
+  // 直达安装（ADR-0009）：横幅按钮打开的页面带 #install，取出后台暂存的源码直接进批准流程
+  if (location.hash === '#install') {
+    const { pendingInstall } = await storage.get(['pendingInstall']);
+    if (pendingInstall?.source) {
+      $('source').value = pendingInstall.source;
+      $('parse').click();
+    }
+  }
 })();
