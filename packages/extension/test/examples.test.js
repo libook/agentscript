@@ -127,3 +127,24 @@ test('示例配置包与 examples 目录同步（新增示例后忘了更新包�
     assert.ok(sources.has(src), `${file} 不在 config-pack-demo.json 里（重新生成一下）`);
   }
 });
+
+test('演示站点：直达安装的对照——真脚本是 JS，同名后缀的页面是 HTML', async (t) => {
+  const server = await startDemoServer({ port: 0 });
+  t.after(() => server.close());
+  const get = async (p) => {
+    const r = await fetch(server.url + p);
+    return { status: r.status, text: await r.text(), type: r.headers.get('content-type') ?? '' };
+  };
+
+  const script = await get('/scripts/item-by-id.agent.js');
+  assert.equal(script.status, 200);
+  assert.match(script.type, /javascript/, '必须按脚本类型返回，否则直达安装的探针会把它当普通页面');
+  assert.equal(parseScript(script.text).name, 'item-by-id');
+
+  const fake = await get('/fake.agent.js');
+  assert.equal(fake.status, 200);
+  assert.match(fake.type, /text\/html/, '这是反例：URL 后缀一样，但浏览器按网页渲染');
+  assert.throws(() => parseScript(fake.text), 'HTML 页面不可能解析成脚本');
+
+  assert.equal((await get('/scripts/nope.agent.js')).status, 404);
+});

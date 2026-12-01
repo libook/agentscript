@@ -69,6 +69,8 @@ agentscript run agentscript-examples-alice/item-by-id --params '{"id":"pear"}'  
 
 装好之后选项页会看到**两个分组**（`agentscript-examples` 与 `agentscript-examples-alice`）：这就是命名空间的作用——同一位作者的脚本归为一家，不同作者的同名脚本互不覆盖。
 
+想看**直达安装**长什么样，在浏览器里打开 <http://127.0.0.1:8787/install>：第一个链接是真正的脚本（应出现安装横幅），第二个链接的 URL 后缀一样但内容是 HTML 页面（不该出现横幅）。
+
 演示站点只是测试替身，脚本换到真实站点时改 `@match`/`@entry` 与选择器即可，其余结构照抄。
 
 ## 编写脚本

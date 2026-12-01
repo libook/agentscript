@@ -3,6 +3,7 @@
 // 它不是 AgentScript 的一部分，只用于试跑与验收示例脚本。
 
 import http from 'node:http';
+import fs from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 
 export const DEFAULT_PORT = 8787;
@@ -139,6 +140,28 @@ async function handle(req, res) {
 
   if (path === '/slow') return html(slowPage());
   if (path === '/notes' && req.method === 'GET') return html(notesPage());
+
+  // 直达安装的两个对照：/scripts/*.agent.js 真的是一份脚本（应出现安装横幅），
+  // /fake.agent.js 的 URL 后缀一样、内容其实是 HTML 页面（不该出现横幅）。
+  const scriptMatch = path.match(/^\/scripts\/([\w.-]+\.agent\.js)$/);
+  if (scriptMatch) {
+    try {
+      const body = await fs.readFile(new URL(`../${scriptMatch[1]}`, import.meta.url), 'utf8');
+      return send(200, 'text/javascript; charset=utf-8', body);
+    } catch {
+      return send(404, 'text/plain; charset=utf-8', '脚本不存在');
+    }
+  }
+  if (path === '/fake.agent.js') return html(layout('只是一张网页', '<h1>这不是脚本</h1><p>URL 后缀像脚本，但浏览器把它当网页渲染。</p>'));
+  if (path === '/install')
+    return html(
+      layout(
+        '直达安装演示',
+        `<h1>直达安装演示</h1>
+<p><a href="/scripts/item-by-id.agent.js">打开一份真的 .agent.js</a>（应出现安装横幅）</p>
+<p><a href="/fake.agent.js">打开一个 URL 以 .agent.js 结尾的 HTML 页面</a>（不该出现横幅）</p>`
+      )
+    );
 
   if (path === '/api/notes' && req.method === 'POST') {
     const body = await readBody(req);
