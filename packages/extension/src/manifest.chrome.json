@@ -5,6 +5,9 @@
   "description": "受控执行用户预配置脚本，供桌面 Agent 经 AgentScript 宿主调用。",
   "permissions": ["tabs", "storage", "alarms", "userScripts"],
   "host_permissions": ["<all_urls>"],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self'; connect-src 'self' ws://127.0.0.1:* http://127.0.0.1:* ws://localhost:* http://localhost:*"
+  },
   "background": { "service_worker": "background.js" },
   "options_ui": { "page": "options.html", "open_in_tab": true },
   "action": { "default_title": "AgentScript" },

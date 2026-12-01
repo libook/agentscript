@@ -13,3 +13,4 @@
 - 配对采用 CLI 发起的链接仪式：`agentscript pair` 生成 `http://127.0.0.1:19420/pair#token=<一次性令牌>`（5 分钟时效，令牌放 fragment 避免进日志），用户在浏览器打开并确认，双向人工在场。配对页由宿主同端口服务，CSP `frame-ancestors 'none'` 防恶意网页 iframe 骗点击。不引入系统原生确认框（跨平台成本高、安全收益窄）。残余风险明确接受：本地恶意进程可直接窃取长期凭据，配对仪式不防它。
 - 断线重连：执行器指数退避（1s 起、封顶 30s）无限重试，凭据落盘、两端重启不丢配对；宿主进程只能由 CLI 拉起，宿主未启动时执行器等待下次退避周期。凭据被 unpair/失效则停止重试并提示重新配对。
 - 执行中途执行器掉线：宿主给 10s 宽限等待重连补交结果，期满返回 EXECUTOR_OFFLINE。该错误语义是"结果未知"而非"未执行"——副作用可能已发生，Agent 须按未知结果处理。执行器重连后按调用 id 清理孤儿标签页。
+- 走 WebSocket 而非 Native Messaging 带来一个必须显式对抗的浏览器默认值：Firefox MV3 的扩展页面默认 CSP 是 `script-src 'self'; upgrade-insecure-requests;`，该指令会在扩展代码之前把 `ws://127.0.0.1` 改写成 `wss://`（本地无 TLS，必然连接失败）。因此两个 manifest 都显式声明 `extension_pages`，去掉 `upgrade-insecure-requests` 并放行回环 `ws`/`http`。这条 CSP 是协议的一部分，删掉即断连；`packages/extension/test/manifest.test.js` 守住了它。

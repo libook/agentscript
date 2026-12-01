@@ -130,6 +130,21 @@ agentscript status                                  # 连接与队列状态
 - 宿主进程由 CLI 拉起：宿主没运行时执行器会一直等待，任何 `agentscript` 命令都会把它拉起来。
 - 凭据被 `unpair` 后执行器停止重试并提示重新配对——这是唯一需要人再介入的断线场景。
 
+## 排障
+
+**Firefox 报 `CSP: Upgrading insecure request 'ws://127.0.0.1:19420/executor' to use 'wss'`，随后连接失败。**
+这是 Firefox MV3 扩展页面的默认 CSP（含 `upgrade-insecure-requests`）把本地连接强制升级成了 TLS。manifest 必须显式声明 `content_security_policy.extension_pages` 去掉该指令并放行回环 `ws`/`http`。当前源码已包含；若你改过 manifest 或用旧产物，重新构建并在 `about:debugging` 里点「重新载入」：
+
+```bash
+npm run build -w @agentscript/extension
+```
+
+**选项页显示「等待重连（宿主未启动？）」。**
+宿主由 CLI 拉起，跑任意一条命令即可：`agentscript status`。之后执行器会在下一次退避周期内连上（最长约 30 秒）。
+
+**`agentscript run` 报 `CAPABILITY_NOT_FOUND`。**
+先 `agentscript list` 确认扩展里装了对应脚本且 `@match` 覆盖目标站点；宿主不缓存脚本清单，离线执行器不提供任何能力。
+
 ## 已知边界（v1）
 
 - 单页面能力：脚本执行期间页面导航会中断脚本（`SCRIPT_ERROR`）。

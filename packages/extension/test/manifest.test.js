@@ -1,0 +1,43 @@
+// 回归护栏：Firefox MV3 的 extension_pages 默认 CSP 含 upgrade-insecure-requests，
+// 会把到宿主的 ws://127.0.0.1 静默改写成 wss:// 并连接失败（Mozilla bug 1676024 / MV3 默认策略）。
+// 两个 manifest 必须显式声明不带该指令的 CSP，并放行回环 ws/http。
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const src = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src');
+const read = (target) => JSON.parse(fs.readFileSync(path.join(src, `manifest.${target}.json`), 'utf8'));
+
+for (const target of ['chrome', 'firefox']) {
+  test(`${target}：CSP 不得把 ws:// 升级为 wss://`, () => {
+    const csp = read(target).content_security_policy?.extension_pages;
+    assert.ok(csp, '必须显式声明 extension_pages CSP（Firefox MV3 默认值会升级不安全请求）');
+    assert.doesNotMatch(csp, /upgrade-insecure-requests/, '不得包含 upgrade-insecure-requests');
+    assert.match(csp, /script-src 'self'/);
+    assert.match(csp, /object-src 'self'/);
+  });
+
+  test(`${target}：connect-src 放行回环通道与配对页`, () => {
+    const csp = read(target).content_security_policy.extension_pages;
+    const connect = csp.split(';').map((s) => s.trim()).find((s) => s.startsWith('connect-src'));
+    assert.ok(connect, '必须声明 connect-src（否则无法限制、也无法保证放行）');
+    for (const source of ['ws://127.0.0.1:*', 'http://127.0.0.1:*']) {
+      assert.ok(connect.includes(source), `connect-src 需包含 ${source}`);
+    }
+  });
+
+  test(`${target}：background 形态与 MV3 目标一致`, () => {
+    const m = read(target);
+    assert.equal(m.manifest_version, 3);
+    if (target === 'chrome') {
+      assert.equal(m.background.service_worker, 'background.js');
+      assert.ok(m.permissions.includes('userScripts'));
+    } else {
+      assert.deepEqual(m.background.scripts, ['background.js']);
+      assert.ok(m.optional_permissions.includes('userScripts'));
+      assert.ok(m.browser_specific_settings.gecko.strict_min_version);
+    }
+  });
+}

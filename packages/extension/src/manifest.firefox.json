@@ -6,6 +6,9 @@
   "permissions": ["tabs", "storage", "alarms"],
   "optional_permissions": ["userScripts"],
   "host_permissions": ["<all_urls>"],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self'; connect-src 'self' ws://127.0.0.1:* http://127.0.0.1:* ws://localhost:* http://localhost:*"
+  },
   "background": { "scripts": ["background.js"] },
   "options_ui": { "page": "options.html", "open_in_tab": true },
   "action": { "default_title": "AgentScript" },
