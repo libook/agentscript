@@ -19,6 +19,7 @@ const SAMPLE_PARAMS = {
   'wait-late': {},
   'submit-note': { note: '一条测试备注' },
   hold: { ms: 100 },
+  'hold-visible': { ms: 100 },
 };
 
 test('示例脚本：全部可解析、必填标签齐全、@entry 占位符有声明', () => {

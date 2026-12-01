@@ -1,5 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { createDaemon } from '../src/daemon.js';
 import WebSocket from 'ws';
 import { once } from 'node:events';
@@ -133,8 +136,39 @@ test('run：执行器错误与超大结果', async (t) => {
   assert.equal((await p2).error.code, 'RESULT_TOO_LARGE');
 });
 
-test('并发上限：第 5 个调用排队，完成一个后出队', async (t) => {
-  const daemon = await startDaemon(t);
+test('宿主重启后、执行器重连前：status 仍列出配对过的执行器（离线）', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentscript-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, 'credentials.json'), JSON.stringify({
+    'tok-chrome': { name: 'chrome', browser: 'chrome', createdAt: new Date().toISOString() },
+    'tok-firefox': { name: 'firefox', browser: 'firefox', createdAt: new Date().toISOString() },
+  }));
+  const daemon = await createDaemon({ port: 0, stateDir: dir });
+  t.after(() => daemon.close());
+
+  const status = daemon.status();
+  assert.equal(status.length, 2, '重启后不该"一个执行器都没有"');
+  assert.ok(status.every((e) => e.online === false));
+
+  // 对 Agent 的语义：这是"离线可等重连"，不是"没这个执行器"
+  const r = await daemon.runCapability('get-item', { id: 'a' }, 'chrome');
+  assert.equal(r.error.code, 'EXECUTOR_OFFLINE');
+});
+
+test('--browser 指向没配对过的名字：EXECUTOR_NOT_FOUND，不是 OFFLINE', async (t) => {  const daemon = await startDaemon(t);
+  const { ws } = await pairedExecutor(daemon, { name: 'chrome' });
+  // 没配对过 safari：重试永远不会成功，必须区别于"配对过但掉线"
+  const r = await daemon.runCapability('get-item', { id: 'a' }, 'safari');
+  assert.equal(r.error.code, 'EXECUTOR_NOT_FOUND');
+  assert.match(r.error.message, /chrome/); // 提示当前可用的执行器
+  // 配对过但离线：仍是 EXECUTOR_OFFLINE（可等重连）
+  ws.close();
+  await new Promise((r2) => setTimeout(r2, 50));
+  const r3 = await daemon.runCapability('get-item', { id: 'a' }, 'chrome');
+  assert.equal(r3.error.code, 'EXECUTOR_OFFLINE');
+});
+
+test('并发上限：第 5 个调用排队，完成一个后出队', async (t) => {  const daemon = await startDaemon(t);
   const { ws } = await pairedExecutor(daemon, { concurrency: 4 });
   const promises = [];
   const invokes = [];

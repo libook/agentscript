@@ -37,6 +37,15 @@ export async function createDaemon({ port = DEFAULT_PORT, stateDir = defaultStat
         state.credentials.set(token, rec);
     }
   }
+  // 配对过的执行器先登记为"离线"：宿主重启后到执行器重连之间有个窗口，
+  // 这时 status 应该显示"配过但没连上"，而不是让人以为一个执行器都没有。
+  for (const rec of state.credentials.values()) {
+    if (state.executors.has(rec.name)) continue;
+    state.executors.set(rec.name, {
+      name: rec.name, browser: rec.browser, online: false, ws: null,
+      concurrency: DEFAULT_CONCURRENCY, running: 0, queue: [],
+    });
+  }
   const saveCredentials = () => {
     if (!stateDir) return;
     fs.writeFileSync(
@@ -235,7 +244,16 @@ export async function createDaemon({ port = DEFAULT_PORT, stateDir = defaultStat
     const online = [...state.executors.values()].filter((e) => e.online);
     if (browser) {
       const ex = online.find((e) => e.name === browser || e.browser === browser);
-      return ex ? { executor: ex } : { error: { code: 'EXECUTOR_OFFLINE', message: `执行器 ${browser} 未连接` } };
+      if (ex) return { executor: ex };
+      // "没配对过这个名字"和"配对过但掉线了"对 Agent 是两件事：前者重试永远失败，
+      // 不该给一个 EXECUTOR_OFFLINE 让它以为等一会儿就好。
+      const known = [...state.credentials.values()].some((c) => c.name === browser || c.browser === browser);
+      if (!known) {
+        const names = [...state.credentials.values()].map((c) => c.name);
+        const hint = names.length ? `可用：${names.join(', ')}` : '尚未配对任何浏览器';
+        return { error: { code: 'EXECUTOR_NOT_FOUND', message: `没有名为 ${browser} 的执行器，${hint}` } };
+      }
+      return { error: { code: 'EXECUTOR_OFFLINE', message: `执行器 ${browser} 未连接` } };
     }
     const lists = await Promise.all(online.map((e) => queryCapabilities(e)));
     const matches = online.filter((_, i) => lists[i].some((c) => c.name === name));

@@ -41,7 +41,7 @@ AgentScript 单文件（`.agent.js`），两部分声明 + 脚本体：
 - `agentscript run <name> --params '<json>' [--browser <name>]`：名字歧义（多浏览器同名）报错并提示 `--browser`；唯一则直接执行。
 - `agentscript pair` / `status` / `unpair <name>`。
 - stdout 单 JSON：`{"ok":true,"result":...}` 或 `{"ok":false,"error":{"code","message"}}`；退出码区分成功/能力错误/系统错误。
-- 错误码 v1 定死：`EXECUTOR_OFFLINE` `CAPABILITY_NOT_FOUND` `INVALID_PARAMS` `TIMEOUT` `SCRIPT_ERROR` `RESULT_TOO_LARGE` `URL_MISMATCH`（外加实现需要的 `AMBIGUOUS_CAPABILITY`、`QUEUE`/系统类错误，见议题）。
+- 错误码 v1 定死：`EXECUTOR_OFFLINE` `CAPABILITY_NOT_FOUND` `INVALID_PARAMS` `TIMEOUT` `SCRIPT_ERROR` `RESULT_TOO_LARGE` `URL_MISMATCH`（外加实现需要的 `AMBIGUOUS_CAPABILITY`、`EXECUTOR_NOT_FOUND`、`QUEUE`/系统类错误，见议题）。
 
 ## 通道、配对与重连（ADR-0002）
 
