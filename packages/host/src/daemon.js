@@ -94,8 +94,14 @@ export async function createDaemon({ port = DEFAULT_PORT, stateDir = defaultStat
       EXTENSION_ORIGIN_RE.test(origin ?? '') || /^http:\/\/127\.0\.0\.1(:\d+)?$/.test(origin ?? ''),
   });
 
+  wss.on('error', (e) => log('wss_error', e?.message ?? String(e)));
+
   wss.on('connection', (ws, req) => {
     const origin = req.headers.origin ?? '';
+
+    // 必须挂 error 监听：执行器被禁用/浏览器被关时通常是 ECONNRESET 而不是干净的 close，
+    // 而 EventEmitter 上没人听的 'error' 会直接抛出，把整个守护进程带走（静默退出，日志无痕迹）。
+    ws.on('error', (e) => log('ws_error', e?.message ?? String(e)));
 
     ws.on('message', (raw) => {
       let msg;

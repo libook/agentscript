@@ -155,6 +155,23 @@ test('宿主重启后、执行器重连前：status 仍列出配对过的执行�
   assert.equal(r.error.code, 'EXECUTOR_OFFLINE');
 });
 
+test('连接被粗暴掐断（ECONNRESET）不能带走守护进程', async (t) => {
+  const daemon = await startDaemon(t);
+  const { ws } = await pairedExecutor(daemon);
+  // 模拟浏览器被关/扩展被禁用：TCP 直接 RST，而不是干净的 close 帧
+  ws._socket.resetAndDestroy();
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(daemon.status().length, 1);
+  // 再模拟一个说胡话的连接端（非法帧 → ws 在服务端发 'error'）
+  const junk = await openWs(daemon.port);
+  junk._socket.write(Buffer.from([0xff, 0xff, 0xff, 0xff]));
+  await new Promise((r) => setTimeout(r, 50));
+  // 没有 error 监听时，ws 上的 'error' 会抛成 uncaught exception，整个进程会挂
+  const again = await openWs(daemon.port);
+  again.close();
+  assert.equal(daemon.status().length, 1);
+});
+
 test('--browser 指向没配对过的名字：EXECUTOR_NOT_FOUND，不是 OFFLINE', async (t) => {  const daemon = await startDaemon(t);
   const { ws } = await pairedExecutor(daemon, { name: 'chrome' });
   // 没配对过 safari：重试永远不会成功，必须区别于"配对过但掉线"
