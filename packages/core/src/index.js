@@ -208,17 +208,28 @@ export function assertSchemaShape(schema, path = '') {
   if (schema.not !== undefined) assertSchemaShape(schema.not, `${at}.not`);
 }
 
+// 把校验器原始报错收敛成 Agent 读得懂的一句。
+// additionalProperties:false 原生会报两句（"... does not match additional properties schema." 加
+// "/x False boolean schema."），拼起来是噪声，改成直接点名哪个字段不被允许。
+function formatValidationError(e) {
+  if (e.keyword === 'additionalProperties') {
+    const m = /Property "([^"]+)"/.exec(e.error);
+    if (m) return `Property "${m[1]}" is not allowed (additionalProperties: false)`;
+  }
+  return `${e.instanceLocation === '#' ? '/' : e.instanceLocation.slice(1)} ${e.error}`;
+}
+
 export function validateParams(schema, params) {
   const validator = new Validator(schema, '2020-12', true); // 短路：只报第一个错，message 更好读
   const result = validator.validate(params);
   if (result.valid) return { valid: true, errors: [] };
   return {
     valid: false,
-    // 过滤掉 "Property X does not match schema" 这类父级噪声，只留真正的原因
+    // 过滤掉父级噪声：properties 的包裹报错，以及 boolean false schema 的伴生报错
     errors: result.errors
-      .filter((e) => e.keyword !== 'properties')
+      .filter((e) => e.keyword !== 'properties' && e.keyword !== 'false')
       .slice(0, 5)
-      .map((e) => `${e.instanceLocation === '#' ? '/' : e.instanceLocation.slice(1)} ${e.error}`),
+      .map(formatValidationError),
   };
 }
 

@@ -28,6 +28,13 @@ test('参数校验：缺必填、类型错、多余属性均拒绝', () => {
   assert.equal(validateParams(contract.params, { id: 'a', page: 0 }).valid, false);
 });
 
+test('参数校验：多余属性的报错只留一句可读结论', () => {
+  const { errors } = validateParams(contract.params, { id: 'a', extra: 1 });
+  assert.equal(errors.length, 1, `应只剩一条：${JSON.stringify(errors)}`);
+  assert.match(errors[0], /Property "extra" is not allowed/);
+  assert.doesNotMatch(errors[0], /False boolean schema/);
+});
+
 test('入口渲染：占位符替换且 URL 编码', () => {
   assert.equal(
     renderEntry('https://example.com/items/{{id}}', { id: 'a/b?c' }),
