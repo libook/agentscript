@@ -60,9 +60,11 @@ agentscript run submit-note --params '{"note":"来自 Agent 的第一条备注"}
 curl http://127.0.0.1:8787/api/notes                                 # 验证写操作真的落到了站点
 agentscript run hold --params '{"ms":25000}'                         # 占住槽位 25s，超过 @timeout 的 20s → TIMEOUT
 agentscript run hold-visible --params '{"ms":3000}'                  # @visible true：标签页切到前台，3s 后关闭
+agentscript run limits --params '{"mode":"huge"}'                     # 返回 1.1 MiB → RESULT_TOO_LARGE
+agentscript run limits --params '{"mode":"navigate"}'                 # 执行中页面导航 → SCRIPT_ERROR（不会挂到超时）
 ```
 
-六个脚本分别覆盖：只读列表 → 下游参数串联 → 异步等待 → 写操作 → 超时/掉线语义 → 前台开页。Agent 的典型用法就是第一条的 `ids` 喂给第二条，由 Agent 自己编排循环。`hold` 与 `hold-visible` 是测试夹具，用来验证 `@timeout`、掉线宽限期和 `@visible`，不是真实业务脚本。
+六个脚本分别覆盖：只读列表 → 下游参数串联 → 异步等待 → 写操作 → 超时/掉线语义 → 前台开页。Agent 的典型用法就是第一条的 `ids` 喂给第二条，由 Agent 自己编排循环。`hold`、`hold-visible`、`limits` 是测试夹具，用来验证 `@timeout`、掉线宽限期、`@visible` 和结果上限，不是真实业务脚本。
 
 演示站点只是测试替身，脚本换到真实站点时改 `@match`/`@entry` 与选择器即可，其余结构照抄。
 
