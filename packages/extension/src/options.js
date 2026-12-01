@@ -1,5 +1,6 @@
 // 选项页：安装批准、脚本管理、连接状态、并发设置。
 import { ScriptStore } from './store.js';
+import { groupScripts, formatSubtitle } from './library.js';
 
 const api = globalThis.browser ?? globalThis.chrome;
 const storage = {
@@ -10,6 +11,7 @@ const storage = {
 const store = new ScriptStore(storage);
 const $ = (id) => document.getElementById(id);
 let prepared = null;
+let scripts = []; // 最近一次读取的脚本库快照，供渲染与搜索过滤
 
 async function refreshStatus() {
   try {
@@ -22,26 +24,116 @@ async function refreshStatus() {
 }
 
 async function refreshScripts() {
-  const scripts = await store.list();
-  const tbody = $('scripts').querySelector('tbody');
-  tbody.innerHTML = '';
-  for (const s of scripts) {
-    const tr = document.createElement('tr');
-    for (const text of [s.id, s.matches.join(', '), s.entry, s.timeoutSeconds + 's']) {
-      const td = document.createElement('td'); td.textContent = text; tr.appendChild(td);
-    }
-    const td = document.createElement('td');
-    const btn = document.createElement('button');
-    btn.textContent = '删除';
-    btn.onclick = async () => {
+  scripts = await store.list();
+  renderScripts();
+}
+
+// 分组渲染（票 09）：组按命名空间字母序、未分组置底；组内按名称字母序。
+// 全部用 textContent 拼装——脚本元数据是外部内容，不能进 innerHTML。
+function renderScripts() {
+  const container = $('groups');
+  container.textContent = '';
+  const groups = groupScripts(scripts, $('search').value);
+  for (const g of groups) {
+    const details = document.createElement('details');
+    details.className = 'group';
+    details.open = true; // 默认全部展开
+    const summary = document.createElement('summary');
+    summary.textContent = g.label;
+    const count = document.createElement('span');
+    count.className = 'count';
+    count.textContent = ` · ${g.items.length}`;
+    summary.appendChild(count);
+    details.appendChild(summary);
+    for (const s of g.items) details.appendChild(scriptRow(s));
+    container.appendChild(details);
+  }
+  $('emptyHint').hidden = scripts.length > 0;
+  $('scriptCount').textContent = scripts.length ? `（${scripts.length}）` : '';
+}
+
+function scriptRow(s) {
+  const row = document.createElement('div');
+  row.className = 'row' + (s.enabled === false ? ' disabled' : '');
+
+  const main = document.createElement('div');
+  main.className = 'main';
+  const title = document.createElement('div');
+  title.className = 'title';
+  const name = document.createElement('span');
+  name.className = 'name';
+  name.textContent = s.name;
+  title.appendChild(name);
+  if (s.visible === true) {
+    const b = document.createElement('span');
+    b.className = 'badge on';
+    b.textContent = '@visible';
+    b.title = '执行时会在前台打开页面';
+    title.appendChild(b);
+  }
+  if (s.enabled === false) {
+    const b = document.createElement('span');
+    b.className = 'badge';
+    b.textContent = '已停用';
+    title.appendChild(b);
+  }
+  main.appendChild(title);
+
+  const sub = formatSubtitle(s);
+  if (sub) {
+    const el = document.createElement('div');
+    el.className = 'sub';
+    el.textContent = sub;
+    el.title = sub; // 截断后悬停看全文
+    main.appendChild(el);
+  }
+  const site = document.createElement('div');
+  site.className = 'site';
+  site.textContent = s.matches.join(', ');
+  site.title = s.matches.join(', ');
+  main.appendChild(site);
+  row.appendChild(main);
+
+  // 启用/停用：停用即从能力清单消失，但仍留在库里
+  const toggle = document.createElement('label');
+  toggle.className = 'toggle';
+  const cb = document.createElement('input');
+  cb.type = 'checkbox';
+  cb.checked = s.enabled !== false;
+  cb.onchange = async () => {
+    await store.setEnabled(s.id, cb.checked);
+    await api.runtime.sendMessage({ type: 'refresh' });
+    await refreshScripts();
+  };
+  toggle.append(cb, document.createTextNode('启用'));
+  row.appendChild(toggle);
+
+  // 删除：行内二次确认，避免误点
+  const del = document.createElement('button');
+  del.className = 'small danger';
+  del.textContent = '删除';
+  del.onclick = () => {
+    const original = del.textContent;
+    del.textContent = '确认删除';
+    del.disabled = true;
+    const cancel = document.createElement('button');
+    cancel.className = 'small';
+    cancel.textContent = '取消';
+    cancel.onclick = () => { cancel.remove(); del.disabled = false; del.textContent = original; };
+    del.replaceWith(del, cancel); // 保持顺序：确认删除 取消
+    const timer = setTimeout(() => { cancel.remove(); del.disabled = false; del.textContent = original; }, 5000);
+    del.onclick = async () => {
+      clearTimeout(timer);
       await store.remove(s.id);
       await api.runtime.sendMessage({ type: 'refresh' });
-      refreshScripts();
+      await refreshScripts();
     };
-    td.appendChild(btn); tr.appendChild(td);
-    tbody.appendChild(tr);
-  }
+  };
+  row.appendChild(del);
+  return row;
 }
+
+$('search').addEventListener('input', renderScripts);
 
 $('file').addEventListener('change', async (ev) => {
   const file = ev.target.files[0];

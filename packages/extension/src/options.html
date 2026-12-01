@@ -14,6 +14,23 @@ td, th { border: 1px solid #ddd; padding: .3rem .6rem; text-align: left; font-si
 .warn { color: #a00; font-weight: bold; }
 pre { background: #f0f0f0; padding: .6rem; overflow: auto; max-height: 20rem; font-size: .8rem; }
 #conn.online { color: #0a0; } #conn.offline { color: #a00; }
+input[type=search] { width: 100%; padding: .35rem .5rem; box-sizing: border-box; margin-bottom: .6rem; }
+.group { border-top: 1px solid #e5e5e5; padding-top: .4rem; margin-top: .4rem; }
+.group > summary { cursor: pointer; font-weight: 600; font-size: .9rem; color: #444; padding: .2rem 0; }
+.group > summary .count { color: #888; font-weight: normal; }
+.row { display: flex; align-items: center; gap: .6rem; padding: .45rem .2rem; border-bottom: 1px solid #f2f2f2; }
+.row .main { flex: 1; min-width: 0; }
+.row .title { display: flex; align-items: center; gap: .4rem; }
+.row .name { font-weight: 600; }
+.row .sub { color: #666; font-size: .82rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row .site { color: #888; font-size: .78rem; font-family: monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row.disabled .main { opacity: .45; }
+.badge { font-size: .7rem; border: 1px solid #bbb; border-radius: 3px; padding: 0 .25rem; color: #666; }
+.badge.on { border-color: #0a0; color: #070; }
+.toggle { display: inline-flex; align-items: center; gap: .3rem; font-size: .8rem; color: #555; white-space: nowrap; }
+button.small { padding: .15rem .5rem; font-size: .8rem; margin: 0; }
+button.danger { color: #a00; }
+.muted { color: #888; font-size: .85rem; }
 </style>
 </head>
 <body>
@@ -46,8 +63,10 @@ pre { background: #f0f0f0; padding: .6rem; overflow: auto; max-height: 20rem; fo
 </section>
 
 <section>
-<h2>已安装脚本</h2>
-<table id="scripts"><thead><tr><th>名称</th><th>站点</th><th>入口</th><th>超时</th><th></th></tr></thead><tbody></tbody></table>
+<h2>已安装脚本<span id="scriptCount" class="muted"></span></h2>
+<input type="search" id="search" placeholder="按名称、命名空间或描述过滤" autocomplete="off">
+<div id="groups"></div>
+<p id="emptyHint" class="muted">还没有脚本。在下面安装一个 <code>.agent.js</code> 即可。</p>
 </section>
 
 <section>
