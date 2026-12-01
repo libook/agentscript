@@ -19,10 +19,14 @@ const channel = new ChannelClient({
   storage,
   browser: detectBrowser(),
   onInvoke: (msg) => engine.handleInvoke(msg),
-  onStatus: (s) => { api.action?.setBadgeText?.({ text: s === 'online' ? '' : '!' }); },
+  onStatus: (s) => {
+    api.action?.setBadgeText?.({ text: s === 'online' ? '' : '!' });
+    if (s === 'online') engine.cleanupOrphans(); // 重连后清理孤儿 tab（ADR-0002）
+  },
   logger: (m) => console.log('[agentscript]', m),
 });
 engine = new ExecutionEngine({ api, store, channel, logger: (m) => console.log('[agentscript]', m) });
+channel.onQueryCapabilities = () => store.capabilitySummaries();
 
 async function refreshCapabilities() {
   const caps = await store.capabilitySummaries();

@@ -19,7 +19,7 @@ export class ExecutionEngine {
     const { id, name, params } = msg;
     const scripts = await this.store.list();
     const script = scripts.find((s) => s.name === name);
-    if (!script) return this.channel.sendError(id, 'CAPABILITY_NOT_FOUND', `脚本 ${name} 不存在`);
+    if (!script) return this.channel.sendError(id, 'CAPABILITY_NOT_FOUND', `能力 ${name} 不存在`);
 
     // 1-2. 参数校验 + 入口渲染 + match 校验（不开页）
     const check = checkInvocation(script, params);
@@ -28,6 +28,8 @@ export class ExecutionEngine {
     let tabId = null;
     const record = { tabId: null, timer: null, cancelled: false };
     this.active.set(id, record);
+    // 单一时间预算：页面加载等待与脚本执行共享 @timeout（spec：加载等待计入超时）
+    const deadline = Date.now() + script.timeoutSeconds * 1000;
     try {
       // 3. 开 tab
       const tab = await this.api.tabs.create({ url: check.url, active: script.visible === true });
@@ -36,7 +38,7 @@ export class ExecutionEngine {
       await this.rememberTab(id, tabId);
 
       // 4. 等加载完成
-      await this.waitForLoad(tabId, script.timeoutSeconds * 1000);
+      await this.waitForLoad(tabId, deadline);
       if (record.cancelled) return;
 
       // 注入前一刻复核实际 URL
@@ -52,7 +54,7 @@ export class ExecutionEngine {
         js: [{ code: wrapped }],
         world: 'USER_SCRIPT',
       });
-      const results = await this.withTimeout(execPromise, script.timeoutSeconds * 1000, id, record);
+      const results = await this.withTimeout(execPromise, deadline, record);
       if (record.cancelled) return;
 
       // 6. 结果处理
@@ -87,9 +89,8 @@ export class ExecutionEngine {
     return `(${body})(${JSON.stringify(params)})`;
   }
 
-  async waitForLoad(tabId, timeoutMs) {
-    const start = Date.now();
-    while (Date.now() - start < timeoutMs) {
+  async waitForLoad(tabId, deadline) {
+    while (Date.now() < deadline) {
       const tab = await this.api.tabs.get(tabId);
       if (tab.status === 'complete') return;
       await new Promise((r) => setTimeout(r, 100));
@@ -99,8 +100,9 @@ export class ExecutionEngine {
     throw e;
   }
 
-  withTimeout(promise, ms, id, record) {
+  withTimeout(promise, deadline, record) {
     return new Promise((resolve, reject) => {
+      const ms = Math.max(0, deadline - Date.now());
       record.timer = setTimeout(() => {
         const e = new Error('timeout'); e.code = 'TIMEOUT';
         reject(e);

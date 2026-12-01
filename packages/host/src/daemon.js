@@ -60,7 +60,7 @@ export async function createDaemon({ port = DEFAULT_PORT, stateDir = defaultStat
       return;
     }
     if (url.pathname === '/pair-status') {
-      const token = url.searchParams.get('token') ?? '';
+      const token = req.headers['x-agentscript-pair-token'] ?? '';
       const rec = state.pairedByToken.get(token);
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(rec ? { paired: true, name: rec.name } : { paired: false }));
@@ -112,6 +112,7 @@ export async function createDaemon({ port = DEFAULT_PORT, stateDir = defaultStat
         case 'hello': return handleHello(ws, msg);
         case 'result': return handleResult(msg);
         case 'invoke_error': return handleInvokeError(msg);
+        case 'capabilities': return; // 由 queryCapabilities 的临时 listener 处理
         case 'pong': return;
         default:
           if (!ws.__executor) return send(ws, { type: 'error', code: 'UNAUTHORIZED', message: '未认证连接只能发起配对' });
@@ -172,12 +173,11 @@ export async function createDaemon({ port = DEFAULT_PORT, stateDir = defaultStat
     const existing = state.executors.get(rec.name);
     const executor = existing ?? {
       name: rec.name, browser: rec.browser, online: false, ws: null,
-      concurrency: DEFAULT_CONCURRENCY, running: 0, queue: [], capabilities: [],
+      concurrency: DEFAULT_CONCURRENCY, running: 0, queue: [],
     };
     if (existing?.ws && existing.ws !== ws) existing.ws.close();
     executor.ws = ws;
     executor.online = true;
-    executor.capabilities = Array.isArray(msg.capabilities) ? msg.capabilities : [];
     executor.concurrency = clampConcurrency(msg.concurrency);
     state.executors.set(rec.name, executor);
     // 反查：ws -> executor（闭包绑定）
@@ -198,37 +198,62 @@ export async function createDaemon({ port = DEFAULT_PORT, stateDir = defaultStat
   }
 
   // ---- 调用 ----
-  function listCapabilities() {
+  // ADR-0001：宿主不维护契约镜像。list 实时向在线执行器查询。
+  function queryCapabilities(executor, timeoutMs = 3000) {
+    return new Promise((resolve) => {
+      if (!executor.online || !executor.ws) return resolve([]);
+      const requestId = crypto.randomUUID();
+      const timer = setTimeout(() => {
+        executor.ws?.removeListener('message', listener);
+        resolve([]); // 查询超时按空处理，list 不阻塞
+      }, timeoutMs);
+      const listener = (raw) => {
+        let msg;
+        try { msg = JSON.parse(raw); } catch { return; }
+        if (msg.type === 'capabilities' && msg.requestId === requestId) {
+          clearTimeout(timer);
+          executor.ws.removeListener('message', listener);
+          resolve(Array.isArray(msg.capabilities) ? msg.capabilities : []);
+        }
+      };
+      executor.ws.on('message', listener);
+      send(executor.ws, { type: 'query_capabilities', requestId });
+    });
+  }
+
+  async function listCapabilities() {
     const out = [];
-    for (const ex of state.executors.values()) {
-      if (!ex.online) continue;
-      for (const cap of ex.capabilities) out.push({ ...cap, browser: ex.browser, executor: ex.name });
+    const online = [...state.executors.values()].filter((e) => e.online);
+    const lists = await Promise.all(online.map((e) => queryCapabilities(e)));
+    for (let i = 0; i < online.length; i++) {
+      for (const cap of lists[i]) out.push({ ...cap, browser: online[i].browser, executor: online[i].name });
     }
     return out;
   }
 
-  function resolveExecutor(name, browser) {
+  async function resolveExecutor(name, browser) {
     const online = [...state.executors.values()].filter((e) => e.online);
     if (browser) {
       const ex = online.find((e) => e.name === browser || e.browser === browser);
       return ex ? { executor: ex } : { error: { code: 'EXECUTOR_OFFLINE', message: `执行器 ${browser} 未连接` } };
     }
-    const matches = online.filter((e) => e.capabilities.some((c) => c.name === name));
+    const lists = await Promise.all(online.map((e) => queryCapabilities(e)));
+    const matches = online.filter((_, i) => lists[i].some((c) => c.name === name));
     if (matches.length === 0) {
       const anyOffline = [...state.executors.values()].some((e) => !e.online);
       return { error: { code: 'CAPABILITY_NOT_FOUND', message: `没有已连接执行器提供能力 ${name}${anyOffline ? '（有执行器离线）' : ''}` } };
     }
     if (matches.length > 1)
       return { error: { code: 'AMBIGUOUS_CAPABILITY', message: `能力 ${name} 在多个执行器上可用：${matches.map((e) => e.name).join(', ')}，请用 --browser 指定` } };
-    return { executor: matches[0] };
+    return { executor: matches[0], caps: lists[online.indexOf(matches[0])] };
   }
 
   function runCapability(name, params, browser) {
-    return new Promise((resolve) => {
-      const { executor, error } = resolveExecutor(name, browser);
+    return new Promise(async (resolve) => {
+      const { executor, error, caps } = await resolveExecutor(name, browser);
       if (error) return resolve({ ok: false, error });
       const id = crypto.randomUUID();
-      const cap = executor.capabilities.find((c) => c.name === name);
+      const cap = caps?.find((c) => c.name === name);
       const pending = { id, name, params, executor, resolve, timer: null, graceTimer: null, dispatched: false, timeoutSeconds: cap?.timeoutSeconds ?? 30 };
       state.pending.set(id, pending);
       executor.queue.push(pending);
@@ -307,7 +332,6 @@ export async function createDaemon({ port = DEFAULT_PORT, stateDir = defaultStat
     status: () => [...state.executors.values()].map((e) => ({
       name: e.name, browser: e.browser, online: e.online,
       running: e.running, queued: e.queue.length, concurrency: e.concurrency,
-      capabilities: e.capabilities.map((c) => c.name),
     })),
     unpair: (name) => {
       let removed = false;

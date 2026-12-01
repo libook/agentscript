@@ -1,6 +1,6 @@
 # 06 - 端到端验收与用户文档
 
-Status: ready-for-agent
+Status: ready-for-human
 
 - 全链路验收：pair（含 Agent 对话中给链接引导的场景）→ 安装示例脚本 → `list` → `run`（含 `--browser` 消歧）→ 多能力串联（列表能力产出下游参数）→ unpair。
 - 故障注入验收：宿主未启动时 CLI 自动拉起并在退避窗口内连上；执行中杀执行器 → 10s 宽限 → `EXECUTOR_OFFLINE` 结果未知语义；凭据撤销 → 置灰提示。
@@ -10,3 +10,10 @@ Status: ready-for-agent
 依赖：02、05。
 
 ## Comments
+
+- 2026-12-01 自动化部分完成：e2e 测试（真实 daemon+通道+仓库+引擎，mock 页面）覆盖 pair→安装→list→串联调用→并行→关页；掉线宽限/凭据撤销/恶意 Origin 均有测试。示例脚本 3 个（list-items、get-item 读类 + submit-note 操作类）。用户文档 docs/user-guide.md（安装/配对/编写指南/错误码表含结果未知语义）。code-review 双轴审查后修复：实时能力查询（ADR-0001 无镜像）、掉线结果落盘补交、重连清孤儿、单一 @timeout 预算、pair-status 令牌移出请求行、Firefox 运行时权限请求、*:// 协议限定、schema 块间代码拒绝、IPC readBody 悬挂。
+- **剩余需人工**：真实 Chrome/Edge/Firefox 装扩展冒烟（自动化无法驱动真实浏览器扩展安装与 Allow User Scripts 开关）。步骤见 docs/user-guide.md。
+
+## Answer
+
+自动化验收与文档已完成；真实浏览器冒烟待人工执行（Status: ready-for-human）。

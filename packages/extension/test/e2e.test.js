@@ -88,7 +88,7 @@ test('端到端：pair → 安装两个脚本 → list → 串联调用（列表
   assert.equal(client.state, 'online');
 
   // list：两个能力可见
-  const caps = daemon.listCapabilities();
+  const caps = await daemon.listCapabilities();
   assert.deepEqual(caps.map((c) => c.name).sort(), ['get-item', 'list-items']);
 
   // 第一步：列表能力

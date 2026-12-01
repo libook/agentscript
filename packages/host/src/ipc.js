@@ -23,8 +23,9 @@ export function handleIpcRequest(req, res, url, daemon, ipcToken) {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify(obj));
   };
+  const replyBodyError = (e) => reply({ ok: false, error: { code: 'SYSTEM', message: String(e.message ?? e) } });
   if (url.pathname === '/ipc/list' && req.method === 'GET') {
-    reply({ ok: true, result: daemon.listCapabilities() });
+    daemon.listCapabilities().then((caps) => reply({ ok: true, result: caps })).catch(replyBodyError);
     return true;
   }
   if (url.pathname === '/ipc/status' && req.method === 'GET') {
@@ -42,21 +43,21 @@ export function handleIpcRequest(req, res, url, daemon, ipcToken) {
       reply(removed
         ? { ok: true, result: { unpaired: body.name } }
         : { ok: false, error: { code: 'SYSTEM', message: `没有名为 ${body.name} 的配对` } });
-    });
+    }).catch(replyBodyError);
     return true;
   }
   if (url.pathname === '/ipc/run' && req.method === 'POST') {
     readBody(req).then(async (body) => {
       const r = await daemon.runCapability(body.name, body.params ?? {}, body.browser);
       reply(r);
-    });
+    }).catch(replyBodyError);
     return true;
   }
   if (url.pathname === '/ipc/concurrency' && req.method === 'POST') {
     readBody(req).then((body) => {
       const ok = daemon.setConcurrency(body.name, body.concurrency);
       reply(ok ? { ok: true, result: true } : { ok: false, error: { code: 'SYSTEM', message: '执行器不存在' } });
-    });
+    }).catch(replyBodyError);
     return true;
   }
   return false;
@@ -65,8 +66,12 @@ export function handleIpcRequest(req, res, url, daemon, ipcToken) {
 function readBody(req) {
   return new Promise((resolve, reject) => {
     let data = '';
-    req.on('data', (c) => { data += c; if (data.length > 4 * 1024 * 1024) req.destroy(); });
-    req.on('end', () => { try { resolve(JSON.parse(data || '{}')); } catch (e) { reject(e); } });
+    let aborted = false;
+    req.on('data', (c) => {
+      data += c;
+      if (data.length > 4 * 1024 * 1024) { aborted = true; req.destroy(); reject(new Error('请求体过大')); }
+    });
+    req.on('end', () => { if (!aborted) { try { resolve(JSON.parse(data || '{}')); } catch (e) { reject(e); } } });
     req.on('error', reject);
   });
 }

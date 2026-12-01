@@ -42,6 +42,7 @@ export class ChannelClient {
     this.capabilities = [];
     this.concurrency = 4;
     this.stopped = false;
+    this.onQueryCapabilities = null; // 注入：实时返回能力摘要（ADR-0001 宿主无镜像）
   }
 
   async start() {
@@ -113,6 +114,7 @@ export class ChannelClient {
       case 'hello_ok':
         this.setState('online');
         await this.storage.set({ executorName: msg.name });
+        await this.flushOutbox(); // 重连补交在途结果
         break;
       case 'hello_rejected':
         this.log('credential rejected');
@@ -132,6 +134,11 @@ export class ChannelClient {
       case 'invoke':
         this.onInvoke(msg);
         break;
+      case 'query_capabilities': {
+        const caps = this.onQueryCapabilities ? await this.onQueryCapabilities() : this.capabilities;
+        this.send({ type: 'capabilities', requestId: msg.requestId, capabilities: caps });
+        break;
+      }
       case 'cancel':
         this.onInvoke({ ...msg, cancelled: true });
         break;
@@ -154,6 +161,21 @@ export class ChannelClient {
     ws.onerror = () => { try { ws.close(); } catch {} };
   }
 
-  sendResult(id, result) { this.send({ type: 'result', id, result }); }
-  sendError(id, code, message) { this.send({ type: 'invoke_error', id, code, message }); }
+  // 掉线补交：结果先落盘再发送；重连成功后重发未确认的在途结果（ADR-0002 宽限语义）。
+  async sendResult(id, result) { await this.rememberOutbox(id, { type: 'result', id, result }); }
+  async sendError(id, code, message) { await this.rememberOutbox(id, { type: 'invoke_error', id, code, message }); }
+
+  async rememberOutbox(id, msg) {
+    const { outbox = {} } = await this.storage.get(['outbox']);
+    outbox[id] = msg;
+    await this.storage.set({ outbox });
+    this.send(msg);
+  }
+
+  async flushOutbox() {
+    const { outbox = {} } = await this.storage.get(['outbox']);
+    for (const msg of Object.values(outbox)) this.send(msg);
+    // 宿主收到后会 finish 并回 ack；无 ack 协议时保守清空（宿主宽限期内已收到即达成目的）
+    await this.storage.set({ outbox: {} });
+  }
 }

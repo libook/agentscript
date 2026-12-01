@@ -58,6 +58,10 @@ export function parseScript(source) {
   const schemaMatch = schemaMatches[0];
   if (schemaMatch.index < metaEnd)
     throw new ScriptParseError('@schema 块必须位于元数据块之后');
+  // 元数据块与 @schema 块之间不允许有代码（只允许空白）
+  const between = source.slice(metaEnd, schemaMatch.index).trim();
+  if (between)
+    throw new ScriptParseError('元数据块与 @schema 块之间不允许有代码');
   const schemaText = schemaMatch[1];
   const schemaLine = source.slice(0, schemaMatch.index).split('\n').length;
   let schema;
@@ -115,6 +119,8 @@ export function urlMatchesPattern(url, pattern) {
   const m = pattern.match(/^(https?|\*):\/\/([^/]+)(\/.*)$/);
   if (!m) return false;
   const [, scheme, host, path] = m;
+  // *:// 仅匹配 http/https（WebExtension match pattern 语义）
+  if (scheme === '*' && u.protocol !== 'http:' && u.protocol !== 'https:') return false;
   if (scheme !== '*' && u.protocol !== `${scheme}:`) return false;
   if (host !== '*') {
     if (host.startsWith('*.')) {

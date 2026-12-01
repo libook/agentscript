@@ -59,7 +59,7 @@ code { background: #f0f0f0; padding: .1rem .4rem; border-radius: 4px; }
   function poll() {
     var start = Date.now();
     var timer = setInterval(function () {
-      fetch('/pair-status?token=' + encodeURIComponent(token)).then(function (r) { return r.json(); }).then(function (s) {
+      fetch('/pair-status', { headers: { 'x-agentscript-pair-token': token } }).then(function (r) { return r.json(); }).then(function (s) {
         if (s.paired) {
           clearInterval(timer);
           status.textContent = '配对成功：' + s.name + '。可以关闭此页面。';

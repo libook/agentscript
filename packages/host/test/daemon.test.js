@@ -18,6 +18,11 @@ function attach(ws) {
   ws.__waiters = [];
   ws.on('message', (raw) => {
     const m = JSON.parse(raw);
+    // mock 执行器自动应答实时能力查询（ADR-0001）
+    if (m.type === 'query_capabilities') {
+      ws.send(JSON.stringify({ type: 'capabilities', requestId: m.requestId, capabilities: ws.__caps ?? [CAP] }));
+      return;
+    }
     const w = ws.__waiters.shift();
     if (w) w(m); else ws.__msgs.push(m);
   });
@@ -50,6 +55,7 @@ async function pairedExecutor(daemon, { name = 'chrome', capabilities = [CAP], c
   assert.equal((await nextMsg(page)).type, 'pair_confirmed');
   // 扩展认领
   const ws = await openWs(daemon.port);
+  ws.__caps = capabilities;
   ws.send(JSON.stringify({ type: 'pair', token, browser: 'chrome', name }));
   const paired = await nextMsg(ws);
   assert.equal(paired.type, 'paired');
@@ -65,7 +71,6 @@ test('完整配对流程：页面确认 → 扩展认领 → hello 上线', asyn
   const status = daemon.status();
   assert.equal(status.length, 1);
   assert.equal(status[0].online, true);
-  assert.deepEqual(status[0].capabilities, ['get-item']);
   assert.equal(name, 'chrome');
 });
 
@@ -81,7 +86,7 @@ test('未经页面确认的令牌，扩展认领被拒', async (t) => {
 test('list 实时返回已连接执行器的能力', async (t) => {
   const daemon = await startDaemon(t);
   await pairedExecutor(daemon);
-  const caps = daemon.listCapabilities();
+  const caps = await daemon.listCapabilities();
   assert.equal(caps.length, 1);
   assert.equal(caps[0].name, 'get-item');
   assert.equal(caps[0].executor, 'chrome');
@@ -137,6 +142,7 @@ test('并发上限：第 5 个调用排队，完成一个后出队', async (t) =
     promises.push(daemon.runCapability('get-item', { id: String(i) }));
     if (i < 4) invokes.push(await nextMsg(ws));
   }
+  await new Promise((r) => setTimeout(r, 50)); // 等第 5 个调用的异步路由入队
   assert.equal(daemon.status()[0].running, 4);
   assert.equal(daemon.status()[0].queued, 1);
   ws.send(JSON.stringify({ type: 'result', id: invokes[0].id, result: 0 }));
@@ -169,6 +175,7 @@ test('排队中掉线：立即 EXECUTOR_OFFLINE（未执行）', async (t) => {
   const p1 = daemon.runCapability('get-item', { id: '1' });
   await nextMsg(ws);
   const p2 = daemon.runCapability('get-item', { id: '2' }); // 排队
+  await new Promise((r) => setTimeout(r, 50)); // 等异步路由入队
   ws.close();
   const r2 = await p2;
   assert.equal(r2.error.code, 'EXECUTOR_OFFLINE');

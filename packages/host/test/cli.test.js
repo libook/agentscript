@@ -60,7 +60,14 @@ test('CLI 全链路：自动拉起宿主 → pair → 执行器接入 → list �
   await once(ws, 'open');
   const msgs = [];
   const waiters = [];
-  ws.on('message', (raw) => { const m = JSON.parse(raw); const w = waiters.shift(); if (w) w(m); else msgs.push(m); });
+  ws.on('message', (raw) => {
+    const m = JSON.parse(raw);
+    if (m.type === 'query_capabilities') {
+      ws.send(JSON.stringify({ type: 'capabilities', requestId: m.requestId, capabilities: [CAP] }));
+      return;
+    }
+    const w = waiters.shift(); if (w) w(m); else msgs.push(m);
+  });
   const next = () => msgs.length ? Promise.resolve(msgs.shift()) : new Promise((r) => waiters.push(r));
   ws.send(JSON.stringify({ type: 'pair', token, browser: 'chrome', name: 'chrome' }));
   const paired = await next();
