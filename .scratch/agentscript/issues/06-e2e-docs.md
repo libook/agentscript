@@ -1,6 +1,6 @@
 # 06 - 端到端验收与用户文档
 
-Status: ready-for-human
+Status: resolved
 
 - 全链路验收：pair（含 Agent 对话中给链接引导的场景）→ 安装示例脚本 → `list` → `run`（含 `--browser` 消歧）→ 多能力串联（列表能力产出下游参数）→ unpair。
 - 故障注入验收：宿主未启动时 CLI 自动拉起并在退避窗口内连上；执行中杀执行器 → 10s 宽限 → `EXECUTOR_OFFLINE` 结果未知语义；凭据撤销 → 置灰提示。
@@ -16,6 +16,8 @@ Status: ready-for-human
 - **示例可跑性修复**：原示例指向 example.com（真实站点没有 `a.item`），文档里的示例代码块还带 `←` 注释，复制粘贴即安装失败。现改为 `examples/demo/server.mjs` 本地演示站点 + 4 个指向 `127.0.0.1:8787` 的脚本（list-items / get-item / wait-late / submit-note），覆盖只读、下游串联、异步等待、写操作四种被测功能；`packages/extension/test/examples.test.js` 断言示例可解析、样例参数通过契约校验、演示站点确实提供脚本所需选择器、且用户指南里的代码块本身可解析——文档漂移即测试红。用户指南新增「5 分钟试跑」。
 - **剩余需人工**：真实 Chrome/Edge/Firefox 装扩展冒烟（自动化无法驱动真实浏览器扩展安装与 Allow User Scripts 开关）。步骤见 docs/user-guide.md。
 
+- **真实浏览器验收完成（Chrome + Firefox 双浏览器配对，2026-12-01）**：5 个能力全通（list-items / get-item / wait-late / submit-note / hold），写操作经 `curl /api/notes` 确认真正落库；`--browser` 消歧、多能力串联、8 并发（running=4/queued=4）、`@timeout` 到点 TIMEOUT 且槽位释放、执行中掉线与排队中掉线的两种语义、宿主进程被杀后的自动退避重连、`@visible` 前台开页与不抢焦点，均实测通过。此轮暴露并修复三个真实缺陷（about:blank 竞态误报 URL_MISMATCH、并发下孤儿账本丢条目导致残留标签页、`--browser` 未配对名字误报 OFFLINE），另修「宿主重启后 status 返回空数组」。**未实测**：`unpair`（会破坏已配对状态），由 daemon 自动化测试覆盖。
+
 ## Answer
 
-自动化验收与文档已完成；真实浏览器冒烟待人工执行（Status: ready-for-human）。
+端到端验收（自动化 + 双浏览器人工）与用户文档均完成，67 个自动化测试全绿。真实浏览器冒烟不可被自动化替代——CSP 升级、`Allow User Scripts`、about:blank 竞态、后台标签页定时器节流这几类问题只在真实环境暴露。
