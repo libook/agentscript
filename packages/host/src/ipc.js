@@ -40,9 +40,12 @@ export function handleIpcRequest(req, res, url, daemon, ipcToken) {
   if (url.pathname === '/ipc/unpair' && req.method === 'POST') {
     readBody(req).then((body) => {
       const removed = daemon.unpair(body.name);
+      // 名字打错不是系统故障：给 SYSTEM 会把 Agent 引去翻 daemon.log
+      const known = daemon.status().map((e) => e.name);
+      const hint = known.length ? `可用：${known.join(', ')}` : '尚未配对任何浏览器';
       reply(removed
         ? { ok: true, result: { unpaired: body.name } }
-        : { ok: false, error: { code: 'SYSTEM', message: `没有名为 ${body.name} 的配对` } });
+        : { ok: false, error: { code: 'EXECUTOR_NOT_FOUND', message: `没有名为 ${body.name} 的配对，${hint}` } });
     }).catch(replyBodyError);
     return true;
   }

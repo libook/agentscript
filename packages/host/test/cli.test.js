@@ -107,6 +107,12 @@ test('CLI 全链路：自动拉起宿主 → pair → 执行器接入 → list �
   assert.equal(unknown.code, 2);
   assert.equal(unknown.json.error.code, 'SYSTEM');
 
+  // unpair：名字打错是能力错误（退出码 1），不是系统故障
+  const unMissing = await cli(['unpair', 'nosuch'], env);
+  assert.equal(unMissing.code, 1);
+  assert.equal(unMissing.json.error.code, 'EXECUTOR_NOT_FOUND');
+  assert.match(unMissing.json.error.message, /chrome/);
+
   // unpair
   const un = await cli(['unpair', 'chrome'], env);
   assert.equal(un.code, 0);
