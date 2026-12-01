@@ -1,0 +1,49 @@
+{
+  "formatVersion": 1,
+  "exportedAt": "2026-12-01T08:05:00.911Z",
+  "settings": {
+    "concurrency": 4
+  },
+  "scripts": [
+    {
+      "source": "// ==AgentScript==\n// @name        get-item\n// @namespace   agentscript-examples\n// @description 读取演示站点单个条目的标题与价格\n// @version     1.0.0\n// @match       http://127.0.0.1/*\n// @entry       http://127.0.0.1:8787/items/{{id}}\n// @timeout     30\n// ==/AgentScript==\n/* @schema\n{\n  \"params\": {\n    \"type\": \"object\",\n    \"properties\": {\n      \"id\": { \"type\": \"string\", \"description\": \"条目 id，由 list-items 获得（apple / pear / plum）\" }\n    },\n    \"required\": [\"id\"],\n    \"additionalProperties\": false\n  },\n  \"returns\": {\n    \"type\": \"object\",\n    \"properties\": {\n      \"id\": { \"type\": \"string\" },\n      \"title\": { \"type\": \"string\" },\n      \"price\": { \"type\": [\"string\", \"null\"] }\n    },\n    \"required\": [\"id\", \"title\"]\n  }\n}\n*/\nasync (params) => {\n  const title = document.querySelector('h1.title');\n  if (!title) throw new Error('页面没有 h1.title：可能被重定向，或该条目不存在');\n  const price = document.querySelector('.price');\n  return {\n    id: params.id,\n    title: title.textContent.trim(),\n    price: price ? price.textContent.trim() : null,\n  };\n};\n",
+      "enabled": true,
+      "installedAt": null
+    },
+    {
+      "source": "// ==AgentScript==\n// @name        hold-visible\n// @namespace   agentscript-examples\n// @description 同 hold，但 @visible true：验证前台开页（标签页会切到前台并抢焦点）\n// @version     1.0.0\n// @match       http://127.0.0.1/*\n// @entry       http://127.0.0.1:8787/slow\n// @timeout     20\n// @visible     true\n// ==/AgentScript==\n/* @schema\n{\n  \"params\": {\n    \"type\": \"object\",\n    \"properties\": {\n      \"ms\": { \"type\": \"integer\", \"minimum\": 100, \"maximum\": 20000, \"default\": 3000, \"description\": \"占用时长（毫秒）；值越小，前台干扰越短\" }\n    },\n    \"additionalProperties\": false\n  },\n  \"returns\": {\n    \"type\": \"object\",\n    \"properties\": { \"sleptMs\": { \"type\": \"integer\" } },\n    \"required\": [\"sleptMs\"]\n  }\n}\n*/\nasync (params) => {\n  const ms = params.ms ?? 3000;\n  const start = Date.now();\n  await new Promise((r) => setTimeout(r, ms));\n  return { sleptMs: Date.now() - start };\n};\n",
+      "enabled": true,
+      "installedAt": null
+    },
+    {
+      "source": "// ==AgentScript==\n// @name        hold\n// @namespace   agentscript-examples\n// @description 占用执行槽位 ms 毫秒后返回（用来验证 @timeout 与掉线宽限期语义）\n// @version     1.0.0\n// @match       http://127.0.0.1/*\n// @entry       http://127.0.0.1:8787/slow\n// @timeout     20\n// ==/AgentScript==\n/* @schema\n{\n  \"params\": {\n    \"type\": \"object\",\n    \"properties\": {\n      \"ms\": { \"type\": \"integer\", \"minimum\": 100, \"maximum\": 60000, \"default\": 15000, \"description\": \"占用时长（毫秒）；超过 @timeout 的 20s 会得到 TIMEOUT\" }\n    },\n    \"additionalProperties\": false\n  },\n  \"returns\": {\n    \"type\": \"object\",\n    \"properties\": { \"sleptMs\": { \"type\": \"integer\" } },\n    \"required\": [\"sleptMs\"]\n  }\n}\n*/\nasync (params) => {\n  const ms = params.ms ?? 15000;\n  const start = Date.now();\n  await new Promise((r) => setTimeout(r, ms));\n  return { sleptMs: Date.now() - start };\n};\n",
+      "enabled": true,
+      "installedAt": null
+    },
+    {
+      "source": "// ==AgentScript==\n// @name        item-by-id\n// @namespace   agentscript-examples-alice\n// @description 与 get-item 等价，但属于另一个命名空间：演示分组与完整标识寻址\n// @version     1.0.0\n// @match       http://127.0.0.1/*\n// @entry       http://127.0.0.1:8787/items/{{id}}\n// @timeout     30\n// ==/AgentScript==\n/* @schema\n{\n  \"params\": {\n    \"type\": \"object\",\n    \"properties\": {\n      \"id\": { \"type\": \"string\", \"description\": \"条目 id（apple / pear / plum）\" }\n    },\n    \"required\": [\"id\"],\n    \"additionalProperties\": false\n  },\n  \"returns\": {\n    \"type\": \"object\",\n    \"properties\": {\n      \"id\": { \"type\": \"string\" },\n      \"title\": { \"type\": \"string\" },\n      \"price\": { \"type\": [\"string\", \"null\"] }\n    },\n    \"required\": [\"id\", \"title\"]\n  }\n}\n*/\nasync (params) => {\n  const title = document.querySelector('h1.title');\n  if (!title) throw new Error('页面没有 h1.title：可能被重定向，或该条目不存在');\n  const price = document.querySelector('.price');\n  return {\n    id: params.id,\n    title: title.textContent.trim(),\n    price: price ? price.textContent.trim() : null,\n  };\n};\n",
+      "enabled": true,
+      "installedAt": null
+    },
+    {
+      "source": "// ==AgentScript==\n// @name        limits\n// @namespace   agentscript-examples\n// @description 边界夹具：超大结果（RESULT_TOO_LARGE）与执行中导航（SCRIPT_ERROR）\n// @version     1.0.0\n// @match       http://127.0.0.1/*\n// @entry       http://127.0.0.1:8787/items/apple\n// @timeout     15\n// ==/AgentScript==\n/* @schema\n{\n  \"params\": {\n    \"type\": \"object\",\n    \"properties\": {\n      \"mode\": {\n        \"enum\": [\"huge\", \"navigate\"],\n        \"description\": \"huge = 返回 1.1 MiB 结果（越过 1 MiB 上限）；navigate = 执行中把页面导航走\"\n      }\n    },\n    \"required\": [\"mode\"],\n    \"additionalProperties\": false\n  },\n  \"returns\": { \"type\": \"object\" }\n}\n*/\nasync (params) => {\n  if (params.mode === 'navigate') {\n    // 导航会销毁脚本所在的执行上下文：这个 Promise 永远不会 resolve，\n    // 用来确认宿主/执行器在这种情况下到底报什么（而不是挂到超时）。\n    location.href = '/items/pear';\n    await new Promise((r) => setTimeout(r, 5000));\n    return { navigated: true };\n  }\n  // 1.1 MiB，刚好越过 1 MiB 的结果上限\n  return { blob: 'x'.repeat(Math.ceil(1.1 * 1024 * 1024)) };\n};\n",
+      "enabled": true,
+      "installedAt": null
+    },
+    {
+      "source": "// ==AgentScript==\n// @name        list-items\n// @namespace   agentscript-examples\n// @description 列出演示站点的条目 id，供下游 get-item 能力使用\n// @version     1.0.0\n// @match       http://127.0.0.1/*\n// @entry       http://127.0.0.1:8787/items\n// @timeout     30\n// ==/AgentScript==\n/* @schema\n{\n  \"params\": { \"type\": \"object\", \"properties\": {}, \"additionalProperties\": false },\n  \"returns\": {\n    \"type\": \"object\",\n    \"properties\": { \"ids\": { \"type\": \"array\", \"items\": { \"type\": \"string\" } } },\n    \"required\": [\"ids\"]\n  }\n}\n*/\nasync () => {\n  const links = [...document.querySelectorAll('a.item')];\n  if (links.length === 0) throw new Error('页面上没有 a.item 链接：演示站点没启动，或 @entry 指错了地址');\n  return { ids: links.map((a) => a.getAttribute('href').split('/').pop()) };\n};",
+      "enabled": true,
+      "installedAt": null
+    },
+    {
+      "source": "// ==AgentScript==\n// @name        submit-note\n// @namespace   agentscript-examples\n// @description 在演示站点填写备注并提交（写操作示例：会改站点数据）\n// @version     1.0.0\n// @match       http://127.0.0.1/*\n// @entry       http://127.0.0.1:8787/notes\n// @timeout     30\n// ==/AgentScript==\n/* @schema\n{\n  \"params\": {\n    \"type\": \"object\",\n    \"properties\": {\n      \"note\": { \"type\": \"string\", \"minLength\": 1, \"maxLength\": 2000, \"description\": \"要提交的备注内容\" }\n    },\n    \"required\": [\"note\"],\n    \"additionalProperties\": false\n  },\n  \"returns\": {\n    \"type\": \"object\",\n    \"properties\": {\n      \"submitted\": { \"type\": \"boolean\" },\n      \"status\": { \"type\": \"string\" }\n    },\n    \"required\": [\"submitted\"]\n  }\n}\n*/\nasync (params) => {\n  // 等表单渲染出来（真实站点常见；轮询计入 @timeout）\n  const deadline = Date.now() + 10000;\n  let form = null;\n  while (Date.now() < deadline) {\n    form = document.querySelector('form#note-form');\n    if (form) break;\n    await new Promise((r) => setTimeout(r, 100));\n  }\n  if (!form) throw new Error('未找到 form#note-form');\n\n  form.querySelector('textarea[name=\"note\"]').value = params.note;\n  form.querySelector('button[type=\"submit\"]').click();\n\n  // 等页面把结果写回 DOM，再确认一次真的成功了\n  while (Date.now() < deadline) {\n    const status = document.querySelector('#status')?.textContent ?? '';\n    if (status.startsWith('已保存')) return { submitted: true, status };\n    if (status.includes('失败')) return { submitted: false, status };\n    await new Promise((r) => setTimeout(r, 100));\n  }\n  return { submitted: false, status: '提交后未见结果' };\n};\n",
+      "enabled": true,
+      "installedAt": null
+    },
+    {
+      "source": "// ==AgentScript==\n// @name        wait-late\n// @namespace   agentscript-examples\n// @description 演示等待页面异步渲染：轮询直到 #late 出现（SPA 场景的通行做法）\n// @version     1.0.0\n// @match       http://127.0.0.1/*\n// @entry       http://127.0.0.1:8787/slow\n// @timeout     30\n// ==/AgentScript==\n/* @schema\n{\n  \"params\": {\n    \"type\": \"object\",\n    \"properties\": {\n      \"waitMs\": { \"type\": \"integer\", \"minimum\": 100, \"maximum\": 20000, \"default\": 10000 }\n    },\n    \"additionalProperties\": false\n  },\n  \"returns\": {\n    \"type\": \"object\",\n    \"properties\": {\n      \"text\": { \"type\": \"string\" },\n      \"waitedMs\": { \"type\": \"integer\" }\n    },\n    \"required\": [\"text\", \"waitedMs\"]\n  }\n}\n*/\nasync (params) => {\n  const limit = params.waitMs ?? 10000;\n  const start = Date.now();\n  while (Date.now() - start < limit) {\n    const el = document.querySelector('#late');\n    if (el) return { text: el.textContent.trim(), waitedMs: Date.now() - start };\n    await new Promise((r) => setTimeout(r, 100));\n  }\n  throw new Error(`等待 ${limit}ms 后 #late 仍未出现`);\n};\n",
+      "enabled": true,
+      "installedAt": null
+    }
+  ]
+}

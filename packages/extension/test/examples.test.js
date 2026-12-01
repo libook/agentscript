@@ -116,3 +116,14 @@ test('演示站点：提供脚本需要的页面结构', async (t) => {
   });
   assert.equal(empty.status, 400);
 });
+
+test('示例配置包与 examples 目录同步（新增示例后忘了更新包就会红）', () => {
+  const pack = JSON.parse(fs.readFileSync(path.join(examplesDir, 'config-pack-demo.json'), 'utf8'));
+  assert.equal(pack.formatVersion, 1);
+  assert.equal(pack.scripts.length, files.length);
+  const sources = new Set(pack.scripts.map((s) => s.source));
+  for (const file of files) {
+    const src = fs.readFileSync(path.join(examplesDir, file), 'utf8');
+    assert.ok(sources.has(src), `${file} 不在 config-pack-demo.json 里（重新生成一下）`);
+  }
+});
