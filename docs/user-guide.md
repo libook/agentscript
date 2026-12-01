@@ -58,9 +58,10 @@ agentscript run get-item --params '{"id":"apple"}'                   # {"ok":tru
 agentscript run wait-late                                            # 演示轮询等待异步渲染
 agentscript run submit-note --params '{"note":"来自 Agent 的第一条备注"}'  # 写操作
 curl http://127.0.0.1:8787/api/notes                                 # 验证写操作真的落到了站点
+agentscript run hold --params '{"ms":25000}'                         # 占住槽位 25s，超过 @timeout 的 20s → TIMEOUT
 ```
 
-四个脚本分别覆盖：只读列表 → 下游参数串联 → 异步等待 → 写操作。Agent 的典型用法就是第一条的 `ids` 喂给第二条，由 Agent 自己编排循环。
+五个脚本分别覆盖：只读列表 → 下游参数串联 → 异步等待 → 写操作 → 超时/掉线语义。Agent 的典型用法就是第一条的 `ids` 喂给第二条，由 Agent 自己编排循环。`hold` 是测试夹具，用来验证 `@timeout` 和掉线宽限期，不是真实业务脚本。
 
 演示站点只是测试替身，脚本换到真实站点时改 `@match`/`@entry` 与选择器即可，其余结构照抄。
 
@@ -209,6 +210,7 @@ npm run build -w @agentscript/extension
 ## 已知边界（v1）
 
 - 单页面能力：脚本执行期间页面导航会中断脚本（`SCRIPT_ERROR`）。
+- 默认在后台开页，浏览器会节流后台标签页的定时器（降到 1s 级）。页面自身的 `setTimeout` 和脚本里的轮询都会变慢，`wait-late` 这类等待可能比预期多花 0~2s。时间敏感的场景用 `@visible true` 放到前台。
 - 不做登录流程；不读页面 JS 变量（无 MAIN world）；无 GM API。
 - Safari 支持在 v2（需 macOS 容器 App）。
 - 本地恶意进程可窃取配对凭据——本工具不防御已沦陷的本机环境。
