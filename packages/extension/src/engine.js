@@ -138,24 +138,41 @@ export class ExecutionEngine {
     if (record) record.cancelled = true;
   }
 
-  // 孤儿 tab 记账：重连后清理（ADR-0002）
+  // 孤儿 tab 记账：重连后清理（ADR-0002）。
+  // storage 是整块读改写，并发开页时必须串行，否则后写覆盖先写：账本丢条目，
+  // 掉线重连后就收拾不掉那些孤儿页（实测 4 个并发只记住 1 个）。
+  updateLedger(mutate) {
+    const run = (this.ledgerChain ?? Promise.resolve()).then(async () => {
+      const { orphanTabs = {} } = await this.store.storage.get(['orphanTabs']);
+      const next = mutate({ ...orphanTabs });
+      await this.store.storage.set({ orphanTabs: next });
+      return next;
+    });
+    this.ledgerChain = run.catch(() => {}); // 一次失败不阻断后续记账
+    return run;
+  }
+
   async rememberTab(id, tabId) {
-    const { orphanTabs = {} } = await this.store.storage.get(['orphanTabs']);
-    orphanTabs[id] = tabId;
-    await this.store.storage.set({ orphanTabs });
+    await this.updateLedger((tabs) => ({ ...tabs, [id]: tabId }));
   }
   async forgetTab(id) {
-    const { orphanTabs = {} } = await this.store.storage.get(['orphanTabs']);
-    delete orphanTabs[id];
-    await this.store.storage.set({ orphanTabs });
+    await this.updateLedger((tabs) => {
+      delete tabs[id];
+      return tabs;
+    });
   }
   async cleanupOrphans() {
     const { orphanTabs = {} } = await this.store.storage.get(['orphanTabs']);
-    for (const [id, tabId] of Object.entries(orphanTabs)) {
-      try { await this.api.tabs.remove(tabId); } catch {}
-      delete orphanTabs[id];
+    const ids = Object.keys(orphanTabs);
+    for (const id of ids) {
+      try { await this.api.tabs.remove(orphanTabs[id]); } catch {}
     }
-    await this.store.storage.set({ orphanTabs });
+    if (ids.length) {
+      await this.updateLedger((tabs) => {
+        for (const id of ids) delete tabs[id]; // 只删清掉的那批，保留期间新记的
+        return tabs;
+      });
+    }
   }
 
   queueSnapshot() {

@@ -139,6 +139,30 @@ test('竞态：导航提交前读到 about:blank+complete，不得误判为已�
   assert.equal(api.calls.executed.length, 1);
 });
 
+// 回归：孤儿账本是整块读改写，并发记账若不串行会互相覆盖。
+// 实测症状：4 个并发掉线后只清掉 1 个标签页，剩下 3 个永久残留。
+test('孤儿账本：并发记账不丢条目，重连后逐个清理', async (t) => {
+  const { api, engine, storage } = await setup(t);
+  await Promise.all([1, 2, 3, 4].map((i) => engine.rememberTab(`inv${i}`, 100 + i)));
+  const { orphanTabs } = await storage.get(['orphanTabs']);
+  assert.equal(Object.keys(orphanTabs).length, 4, `账本丢条目：${JSON.stringify(orphanTabs)}`);
+
+  await engine.cleanupOrphans();
+  assert.deepEqual(api.calls.removed.sort(), [101, 102, 103, 104]);
+  const after = await storage.get(['orphanTabs']);
+  assert.deepEqual(after.orphanTabs, {});
+});
+
+test('孤儿账本：清理只删已清理的条目，期间新记的保留', async (t) => {
+  const { engine, storage } = await setup(t);
+  await engine.rememberTab('old', 200);
+  const cleanup = engine.cleanupOrphans();
+  await engine.rememberTab('new', 201); // 清理进行中又有新调用开页
+  await cleanup;
+  const { orphanTabs } = await storage.get(['orphanTabs']);
+  assert.deepEqual(orphanTabs, { new: 201 });
+});
+
 test('执行超时 → TIMEOUT，仍关页', async (t) => {
   const { api, channel, engine } = await setup(t, { executeImpl: () => new Promise(() => {}) });
   await engine.handleInvoke({ id: 'inv5', name: 'get-item', params: { id: 'a1' } });
