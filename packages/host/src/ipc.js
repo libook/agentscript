@@ -24,12 +24,22 @@ export function handleIpcRequest(req, res, url, daemon, ipcToken) {
     res.end(JSON.stringify(obj));
   };
   const replyBodyError = (e) => reply({ ok: false, error: { code: 'SYSTEM', message: String(e.message ?? e) } });
+  if (url.pathname === '/ipc/stop' && req.method === 'POST') {
+    // 先应答再关：优雅期在后台跑，CLI 不必等满 10 秒
+    reply({ ok: true, result: daemon.requestStop() });
+    return true;
+  }
   if (url.pathname === '/ipc/list' && req.method === 'GET') {
     daemon.listCapabilities().then((caps) => reply({ ok: true, result: caps })).catch(replyBodyError);
     return true;
   }
   if (url.pathname === '/ipc/status' && req.method === 'GET') {
     reply({ ok: true, result: daemon.status() });
+    return true;
+  }
+  // 停止过程中不再接新活：这些调用根本没派发，给一个能安全重试的码（ADR-0008）
+  if (daemon.isStopping?.()) {
+    reply({ ok: false, error: { code: 'HOST_STOPPING', message: '宿主正在停止，调用未执行，可安全重试（下一条实际命令会自动重新拉起）' } });
     return true;
   }
   if (url.pathname === '/ipc/pair' && req.method === 'POST') {

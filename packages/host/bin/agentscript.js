@@ -63,7 +63,7 @@ async function daemonAlive() {
 }
 
 async function ensureDaemon() {
-  if (await daemonAlive()) return true;
+  if (await daemonAlive()) return { alive: true, spawned: false };
   fs.mkdirSync(STATE_DIR, { recursive: true });
   ensureIpcToken(STATE_DIR); // 先写令牌，守护进程启动时读同一份
   const daemonEntry = fileURLToPath(new URL('../src/daemon-main.js', import.meta.url));
@@ -76,9 +76,29 @@ async function ensureDaemon() {
   // 等宿主就绪（最多 5s）
   for (let i = 0; i < 50; i++) {
     await new Promise((r) => setTimeout(r, 100));
-    if (await daemonAlive()) return true;
+    if (await daemonAlive()) return { alive: true, spawned: true };
   }
-  return false;
+  return { alive: false, spawned: true };
+}
+
+// 冷启动补偿（ADR-0008）：宿主刚被本次命令拉起时，执行器可能还在退避窗口里。
+// 不等这一下，"stop 之后的第一次 run" 会撞上假离线，而它看起来和真离线一模一样。
+async function waitForExecutor(browser, timeoutMs = 10_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const r = await ipc('GET', '/ipc/status');
+      const list = r?.result ?? [];
+      if (list.length === 0) return; // 一个都没配对过，等也不会有人来
+      // 名字压根不存在（配对过但没有/从未配对）时不必等：那是 EXECUTOR_NOT_FOUND 的活
+      if (browser && !list.some((e) => e.name === browser || e.browser === browser)) return;
+      const online = browser
+        ? list.some((e) => e.online && (e.name === browser || e.browser === browser))
+        : list.some((e) => e.online);
+      if (online) return;
+    } catch {}
+    await new Promise((r) => setTimeout(r, 200));
+  }
 }
 
 function parseArgs(argv) {
@@ -99,7 +119,8 @@ const HELP = `agentscript — Agent 受控页面执行工具
   agentscript list                          列出所有已连接执行器的能力
   agentscript run <name> --params '<json>' [--browser <name>]
   agentscript pair                          生成配对链接（在浏览器打开并确认）
-  agentscript status                        查看执行器连接与队列状态
+  agentscript status                        查看执行器连接与队列状态（不自动启动宿主）
+  agentscript stop                          结束宿主守护进程（下次实际调用会自动启动）
   agentscript unpair <name>                 撤销配对
 输出: stdout 单 JSON。退出码: 0 成功 / 1 能力错误 / 2 系统错误。
 注意: EXECUTOR_OFFLINE（执行中掉线）语义为"结果未知"，写操作请勿盲目重试。`;
@@ -112,7 +133,27 @@ async function main() {
     return cmd ? 0 : 2;
   }
 
-  if (!(await ensureDaemon())) return fail('宿主守护进程启动失败（端口被占用？查看 ' + STATE_DIR + '）');
+  // 观察不该有副作用（ADR-0008）：status 若也自动拉起，用户想确认"停了没有"的那一下
+  // 就把宿主叫回来了，stop 看起来像没生效。
+  if (cmd === 'status') {
+    if (!(await daemonAlive()))
+      return emit({
+        ok: false,
+        error: { code: 'HOST_NOT_RUNNING', message: '宿主未运行。下一次实际调用（list/run/pair/unpair）会自动启动' },
+      }, 1);
+    const r = await ipc('GET', '/ipc/status');
+    return emit(r, r.ok ? 0 : 1);
+  }
+
+  if (cmd === 'stop') {
+    if (!(await daemonAlive())) return emit({ ok: true, result: { stopped: false, note: '宿主未运行' } }, 0);
+    const r = await ipc('POST', '/ipc/stop');
+    return emit(r, r.ok ? 0 : 1);
+  }
+
+  const { alive, spawned } = await ensureDaemon();
+  if (!alive) return fail('宿主守护进程启动失败（端口被占用？查看 ' + STATE_DIR + '）');
+  if (spawned && cmd === 'run') await waitForExecutor(args.browser);
 
   let r;
   switch (cmd) {

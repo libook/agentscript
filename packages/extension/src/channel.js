@@ -1,5 +1,7 @@
 // 执行器通道客户端：连接、配对认领、hello、指数退避重连（ADR-0002）。
 // 与宿主协议见 packages/host/src/protocol.js（常量在此复制，扩展不依赖 npm 包）。
+import { HOST_STOPPED_RETRY_MS, HOST_STOPPED_FAST_MS } from './protocol.js';
+
 export const RECONNECT_BASE_MS = 1000;
 export const RECONNECT_CAP_MS = 30_000;
 
@@ -36,9 +38,11 @@ export class ChannelClient {
     this.onPaired = onPaired ?? (() => {});
     this.log = logger;
     this.ws = null;
-    this.state = 'idle'; // idle | connecting | online | needs_pairing | rejected
+    this.state = 'idle'; // idle | connecting | online | needs_pairing | rejected | host_stopped
     this.retryDelay = RECONNECT_BASE_MS;
     this.retryTimer = null;
+    // 宿主被用户主动停止后的加速重连窗口（见 scheduleRetry）
+    this.hostStoppedUntil = 0;
     this.capabilities = [];
     this.concurrency = 4;
     this.stopped = false;
@@ -67,9 +71,15 @@ export class ChannelClient {
     if (this.state === 'online') this.sendHello();
   }
 
+  // 宿主主动停止后的一段时间内，用固定短间隔重试而不是指数退避：宿主随时可能被下一条
+  // CLI 命令叫回来，"停掉后马上又用"是最常见的序列。窗口过了再回到常规退避。
+  inHostStoppedWindow() {
+    return this.hostStoppedUntil > Date.now();
+  }
+
   connect() {
     if (this.stopped) return;
-    this.setState('connecting');
+    this.setState(this.inHostStoppedWindow() ? 'host_stopped' : 'connecting');
     let ws;
     try {
       ws = new this.WebSocketImpl(`ws://127.0.0.1:${this.port}/executor`);
@@ -92,7 +102,13 @@ export class ChannelClient {
 
   scheduleRetry() {
     if (this.stopped || this.state === 'rejected' || this.state === 'needs_pairing') return;
-    this.setState('offline_wait');
+    const hostStopped = this.inHostStoppedWindow();
+    this.setState(hostStopped ? 'host_stopped' : 'offline_wait');
+    if (hostStopped) {
+      this.log(`host stopped, retry in ${HOST_STOPPED_RETRY_MS}ms`);
+      this.retryTimer = setTimeout(() => this.connect(), HOST_STOPPED_RETRY_MS);
+      return;
+    }
     const delay = this.retryDelay;
     this.retryDelay = Math.min(this.retryDelay * 2, RECONNECT_CAP_MS);
     this.log(`reconnect in ${delay}ms`);
@@ -112,9 +128,17 @@ export class ChannelClient {
   async handleMessage(msg) {
     switch (msg.type) {
       case 'hello_ok':
+        this.hostStoppedUntil = 0;
         this.setState('online');
         await this.storage.set({ executorName: msg.name });
         await this.flushOutbox(); // 重连补交在途结果
+        break;
+      case 'shutting_down':
+        // 用户主动停止了宿主（不是掉线）：显示可解释的状态，并把重连调快（ADR-0008）
+        this.log('host stopped by user');
+        this.hostStoppedUntil = Date.now() + HOST_STOPPED_FAST_MS;
+        this.setState('host_stopped');
+        this.ws?.close();
         break;
       case 'hello_rejected':
         this.log('credential rejected');

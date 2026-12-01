@@ -39,9 +39,15 @@ test('CLI 全链路：自动拉起宿主 → pair → 执行器接入 → list �
     fs.rmSync(stateDir, { recursive: true, force: true });
   });
 
-  // status 自动拉起宿主（stderr 必须干净：process.exit 与 keep-alive 句柄
+  // status 不拉起宿主（观察不该有副作用）：这里是 HOST_NOT_RUNNING，而不是悄悄起一个
+  const cold = await cli(['status'], env);
+  assert.equal(cold.code, 1);
+  assert.equal(cold.json.error.code, 'HOST_NOT_RUNNING');
+  assert.equal(fs.existsSync(path.join(stateDir, 'daemon.pid')), false, 'status 不得拉起宿主');
+
+  // list 拉起宿主（stderr 必须干净：process.exit 与 keep-alive 句柄
   // 在 Windows 上会在退出时打 libuv 断言，这里把它钉住）
-  const st = await cli(['status'], env);
+  const st = await cli(['list'], env);
   assert.equal(st.code, 0);
   assert.deepEqual(st.json.result, []);
   assert.equal(st.stderr, '', 'CLI 不应向 stderr 输出任何内容');
@@ -118,4 +124,28 @@ test('CLI 全链路：自动拉起宿主 → pair → 执行器接入 → list �
   assert.equal(un.code, 0);
   assert.equal(un.stderr, '');
   ws.close();
+
+  // stop：优雅退出，且此后 status 不会把它叫回来（观察无副作用）
+  const stop = await cli(['stop'], env);
+  assert.equal(stop.code, 0);
+  assert.equal(stop.json.result.stopped, true);
+  let after = null;
+  const deadline = Date.now() + 8000;
+  while (Date.now() < deadline) {
+    after = await cli(['status'], env);
+    if (after.code === 1) break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.equal(after.json.error.code, 'HOST_NOT_RUNNING', 'stop 之后 status 必须是 HOST_NOT_RUNNING');
+  assert.equal(after.stderr, '');
+
+  // 幂等：已经停了再 stop 一次，退出码 0
+  const stopAgain = await cli(['stop'], env);
+  assert.equal(stopAgain.code, 0);
+  assert.equal(stopAgain.json.result.stopped, false);
+
+  // 下一次实际调用照常拉起（stop 是退出，不是关机）
+  const relist = await cli(['list'], env);
+  assert.equal(relist.code, 0);
+  assert.deepEqual(relist.json.result, []);
 });

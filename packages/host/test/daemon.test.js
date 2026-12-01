@@ -265,3 +265,44 @@ test('unpair：凭据失效，重连被拒', async (t) => {
   assert.equal((await nextMsg(ws)).type, 'hello_rejected');
   ws.close();
 });
+
+test('stop：执行器收到 shutting_down，新调用被拒，在途调用按"结果未知"收场', async (t) => {
+  const daemon = await createDaemon({ port: 0, stateDir: null, stopGraceMs: 200 });
+  t.after(() => daemon.close());
+  const { ws } = await pairedExecutor(daemon);
+  const inflight = daemon.runCapability('get-item', { id: 'a' });
+  const invoke = await nextMsg(ws);
+  assert.equal(invoke.type, 'invoke');
+
+  assert.deepEqual(daemon.requestStop(), { stopped: true, graceSeconds: 0 });
+  // 执行器必须先被告知"是用户主动停的"，否则它只会看到一次普通掉线
+  assert.equal((await nextMsg(ws)).type, 'shutting_down');
+  // 停止中再接活会变成"派发了但没人接"，比直接拒更危险
+  const rejected = await daemon.runCapability('get-item', { id: 'b' });
+  assert.equal(rejected.ok, false);
+  assert.equal(rejected.error.code, 'HOST_STOPPING');
+  assert.match(rejected.error.message, /未执行/);
+
+  const r = await inflight;
+  assert.equal(r.error.code, 'EXECUTOR_OFFLINE');
+  assert.match(r.error.message, /结果未知/);
+});
+
+test('stop：排队中的调用立即失败并明示可安全重试', async (t) => {
+  const daemon = await createDaemon({ port: 0, stateDir: null, stopGraceMs: 100 });
+  t.after(() => daemon.close());
+  const { ws } = await pairedExecutor(daemon, { concurrency: 1 });
+  const p1 = daemon.runCapability('get-item', { id: '1' });
+  await nextMsg(ws);
+  const p2 = daemon.runCapability('get-item', { id: '2' }); // 排队，尚未派发
+  await new Promise((r) => setTimeout(r, 50));
+
+  daemon.requestStop();
+  const r2 = await p2;
+  assert.equal(r2.error.code, 'HOST_STOPPING');
+  assert.match(r2.error.message, /未执行/);
+  // 排队的没跑，正在跑的必须给"未知"——两者对 Agent 的行动建议相反
+  const r1 = await p1;
+  assert.equal(r1.error.code, 'EXECUTOR_OFFLINE');
+  assert.match(r1.error.message, /结果未知/);
+});

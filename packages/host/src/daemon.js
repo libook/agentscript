@@ -8,7 +8,7 @@ import os from 'node:os';
 import { WebSocketServer } from 'ws';
 import {
   DEFAULT_PORT, PROTOCOL_VERSION, RESULT_LIMIT_BYTES, DEFAULT_CONCURRENCY,
-  OFFLINE_GRACE_MS, PAIR_TOKEN_TTL_MS,
+  OFFLINE_GRACE_MS, PAIR_TOKEN_TTL_MS, SHUTDOWN_GRACE_MS,
 } from './protocol.js';
 import { pairPageHtml } from './pair-page.js';
 import { ensureIpcToken, handleIpcRequest } from './ipc.js';
@@ -19,7 +19,7 @@ export function defaultStateDir() {
   return path.join(os.homedir(), '.agentscript');
 }
 
-export async function createDaemon({ port = DEFAULT_PORT, stateDir = defaultStateDir() } = {}) {
+export async function createDaemon({ port = DEFAULT_PORT, stateDir = defaultStateDir(), onStop = () => {}, stopGraceMs = SHUTDOWN_GRACE_MS } = {}) {
   const state = {
     credentials: new Map(), // token -> { name, browser, createdAt }
     pairTokens: new Map(),  // token -> expiresAt
@@ -27,6 +27,7 @@ export async function createDaemon({ port = DEFAULT_PORT, stateDir = defaultStat
     pairedByToken: new Map(), // token -> { name }（供配对页轮询确认）
     executors: new Map(),   // name -> executor record
     pending: new Map(),     // invocationId -> pending record
+    stopping: false,        // 正在停止：拒绝新调用（ADR-0008）
     log: [],
   };
   if (stateDir) {
@@ -283,6 +284,9 @@ export async function createDaemon({ port = DEFAULT_PORT, stateDir = defaultStat
 
   function runCapability(name, params, browser) {
     return new Promise(async (resolve) => {
+      // 停止过程中接受的调用会变成"派发了但没人接"，比直接拒绝危险
+      if (state.stopping)
+        return resolve({ ok: false, error: { code: 'HOST_STOPPING', message: '宿主正在停止，调用未执行，可安全重试' } });
       const { executor, error, caps } = await resolveExecutor(name, browser);
       if (error) return resolve({ ok: false, error });
       const id = crypto.randomUUID();
@@ -349,18 +353,54 @@ export async function createDaemon({ port = DEFAULT_PORT, stateDir = defaultStat
     }
   }
 
+  // ---- 主动停止（ADR-0008）----
+  // 先拒绝新调用 → 排队中的（一定没执行）立刻告诉调用方可重试 → 在途的给优雅期 →
+  // 期满仍没结果按"结果未知"收场 → 通知执行器 → 关端口。不落停止标记：
+  // 下一条实际调用会把宿主重新拉起，"stop" 是退出而不是关机。
+  function requestStop() {
+    if (state.stopping) return { stopped: false, alreadyStopping: true };
+    state.stopping = true;
+    log('daemon_stopping', `pending=${state.pending.size}`);
+    for (const ex of state.executors.values()) {
+      for (const pending of [...ex.queue])
+        finish(pending.id, { ok: false, error: { code: 'HOST_STOPPING', message: '宿主正在停止，调用未执行，可安全重试' } });
+    }
+    runStopSequence().catch((e) => log('stop_error', String(e)));
+    return { stopped: true, graceSeconds: Math.round(stopGraceMs / 1000) };
+  }
+
+  async function runStopSequence() {
+    // 先说是"用户主动停的"，否则扩展只看到一次普通掉线，无从区分
+    for (const ws of wss.clients) send(ws, { type: 'shutting_down' });
+    const deadline = Date.now() + stopGraceMs;
+    const inFlight = () => [...state.pending.values()].some((p) => p.dispatched);
+    while (Date.now() < deadline && inFlight()) await new Promise((r) => setTimeout(r, 50));
+    for (const pending of [...state.pending.values()])
+      finish(pending.id, {
+        ok: false,
+        error: { code: 'EXECUTOR_OFFLINE', message: '宿主停止时调用仍未完成。结果未知：副作用可能已发生，请勿盲目重试写操作' },
+      });
+    await new Promise((r) => setTimeout(r, 80)); // 让 shutting_down 帧飞出去再断
+    try { await daemonApi.close(); } catch {}
+    log('daemon_stopped', `pid=${process.pid}`);
+    onStop();
+  }
+
   await new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(port, '127.0.0.1', resolve);
   });
   const actualPort = server.address().port;
 
+  let closed = false;
   const daemonApi = {
     port: actualPort,
     state,
     listCapabilities,
     runCapability,
     createPairToken,
+    requestStop,
+    isStopping: () => state.stopping,
     pairUrl: (token) => `http://127.0.0.1:${actualPort}/pair#token=${token}`,
     status: () => [...state.executors.values()].map((e) => ({
       name: e.name, browser: e.browser, online: e.online,
@@ -388,6 +428,9 @@ export async function createDaemon({ port = DEFAULT_PORT, stateDir = defaultStat
       return true;
     },
     close: async () => {
+      if (closed) return;
+      closed = true;
+      state.stopping = true;
       for (const ws of wss.clients) ws.terminate();
       wss.close();
       await new Promise((r) => server.close(r));

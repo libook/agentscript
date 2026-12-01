@@ -15,7 +15,7 @@ async function refreshStatus() {
   try {
     const r = await api.runtime.sendMessage({ type: 'status' });
     const el = $('conn');
-    el.textContent = { online: '已连接', connecting: '连接中…', offline_wait: '等待重连（宿主未启动？运行任意 agentscript 命令拉起）', needs_pairing: '未配对：运行 agentscript pair 并打开链接', rejected: '凭据失效，请重新配对', idle: '未启动' }[r.state] ?? r.state;
+    el.textContent = { online: '已连接', connecting: '连接中…', offline_wait: '等待重连（宿主未启动？运行任意 agentscript 命令拉起）', host_stopped: '宿主已停止（下次 CLI 调用会自动启动）', needs_pairing: '未配对：运行 agentscript pair 并打开链接', rejected: '凭据失效，请重新配对', idle: '未启动' }[r.state] ?? r.state;
     el.className = r.state === 'online' ? 'online' : 'offline';
     $('queue').textContent = String(r.queue?.length ?? 0);
   } catch { $('conn').textContent = '后台不可用'; }

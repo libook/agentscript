@@ -109,3 +109,24 @@ test('invoke 转发到 onInvoke，结果回传宿主', async (t) => {
   client.sendResult(id, { done: true });
   assert.deepEqual(await runP, { ok: true, result: { done: true } });
 });
+
+test('宿主主动停止：状态是 host_stopped，不是普通掉线', async (t) => {
+  const { daemon, client } = await setup(t);
+  await client.start();
+  client.setCapabilities([CAP], 4);
+  const token = daemon.createPairToken();
+  const page = new WebSocket(`ws://127.0.0.1:${daemon.port}/executor`, { origin: `http://127.0.0.1:${daemon.port}` });
+  await new Promise((r) => page.on('open', r));
+  page.send(JSON.stringify({ type: 'pair', token }));
+  await new Promise((r) => page.on('message', r));
+  page.close();
+  client.claimPairToken(token);
+  await waitFor(() => client.state === 'online');
+
+  daemon.requestStop();
+  await waitFor(() => client.state === 'host_stopped');
+  assert.equal(client.inHostStoppedWindow(), true);
+  // 断线后 scheduleRetry 不得把它抹成 offline_wait：用户看到的应是"宿主已停止"
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(client.state, 'host_stopped');
+});
