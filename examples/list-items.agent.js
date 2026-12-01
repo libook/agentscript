@@ -1,10 +1,10 @@
 // ==AgentScript==
 // @name        list-items
 // @namespace   agentscript-examples
-// @description 列出条目 id，供下游 get-item 能力使用
+// @description 列出演示站点的条目 id，供下游 get-item 能力使用
 // @version     1.0.0
-// @match       https://example.com/items
-// @entry       https://example.com/items
+// @match       http://127.0.0.1/*
+// @entry       http://127.0.0.1:8787/items
 // @timeout     30
 // ==/AgentScript==
 /* @schema
@@ -17,8 +17,8 @@
   }
 }
 */
-async (params) => {
-  const links = document.querySelectorAll('a.item');
-  const ids = [...links].map((a) => a.getAttribute('href').split('/').pop());
-  return { ids };
+async () => {
+  const links = [...document.querySelectorAll('a.item')];
+  if (links.length === 0) throw new Error('页面上没有 a.item 链接：演示站点没启动，或 @entry 指错了地址');
+  return { ids: links.map((a) => a.getAttribute('href').split('/').pop()) };
 };

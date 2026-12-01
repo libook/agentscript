@@ -48,7 +48,12 @@ function siteApi() {
               return [1, 2, 3].map((i) => ({ getAttribute: () => `/items/${i}`, textContent: `Item ${i}` }));
             return [];
           },
-          querySelector() { return null },
+          querySelector(sel) {
+            if (!url.pathname.startsWith('/items/')) return null;
+            if (sel === 'h1.title') return { textContent: `Item ${url.pathname.split('/')[2]}` };
+            if (sel === '.price') return { textContent: '¥1.00' };
+            return null;
+          },
         };
         const fn = new Function('document', 'location', `return (${js[0].code});`);
         const result = await fn(document, { href: tab.url });

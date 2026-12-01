@@ -13,6 +13,7 @@ Status: ready-for-human
 
 - 2026-12-01 自动化部分完成：e2e 测试（真实 daemon+通道+仓库+引擎，mock 页面）覆盖 pair→安装→list→串联调用→并行→关页；掉线宽限/凭据撤销/恶意 Origin 均有测试。示例脚本 3 个（list-items、get-item 读类 + submit-note 操作类）。用户文档 docs/user-guide.md（安装/配对/编写指南/错误码表含结果未知语义）。code-review 双轴审查后修复：实时能力查询（ADR-0001 无镜像）、掉线结果落盘补交、重连清孤儿、单一 @timeout 预算、pair-status 令牌移出请求行、Firefox 运行时权限请求、*:// 协议限定、schema 块间代码拒绝、IPC readBody 悬挂。
 - **真实浏览器冒烟首轮（Firefox）**：发现 MV3 扩展页面默认 CSP 的 `upgrade-insecure-requests` 把 `ws://127.0.0.1:19420/executor` 升级成 `wss://` 导致连接失败。已修：两个 manifest 显式声明 `extension_pages` CSP（去掉该指令、放行回环 ws/http），加 `packages/extension/test/manifest.test.js` 防回归，记入 ADR-0002 后果段与用户指南排障节。自动化测试无法覆盖此点——这正是需要真实浏览器的原因。
+- **示例可跑性修复**：原示例指向 example.com（真实站点没有 `a.item`），文档里的示例代码块还带 `←` 注释，复制粘贴即安装失败。现改为 `examples/demo/server.mjs` 本地演示站点 + 4 个指向 `127.0.0.1:8787` 的脚本（list-items / get-item / wait-late / submit-note），覆盖只读、下游串联、异步等待、写操作四种被测功能；`packages/extension/test/examples.test.js` 断言示例可解析、样例参数通过契约校验、演示站点确实提供脚本所需选择器、且用户指南里的代码块本身可解析——文档漂移即测试红。用户指南新增「5 分钟试跑」。
 - **剩余需人工**：真实 Chrome/Edge/Firefox 装扩展冒烟（自动化无法驱动真实浏览器扩展安装与 Allow User Scripts 开关）。步骤见 docs/user-guide.md。
 
 ## Answer

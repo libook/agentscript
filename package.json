@@ -6,7 +6,8 @@
     "packages/*"
   ],
   "scripts": {
-    "test": "npm test --workspaces --if-present"
+    "test": "npm test --workspaces --if-present",
+    "demo": "node examples/demo/server.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

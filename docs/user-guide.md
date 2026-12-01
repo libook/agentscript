@@ -41,52 +41,99 @@ agentscript pair
 
 Agent 也可以直接把这条链接发给你引导操作。每个浏览器独立配对；`agentscript status` 查看，`agentscript unpair <name>` 撤销。
 
+## 5 分钟试跑（内置演示站点）
+
+`examples/demo/server.mjs` 是一个几十行的本地假网站，专门用来跑通闭环，不依赖任何外部站点：
+
+```bash
+npm run demo                       # 起演示站点，监听 http://127.0.0.1:8787
+```
+
+另开一个终端，把 `examples/` 下的脚本装进扩展选项页（选择文件 → 「解析并预览批准卡片」→「批准安装」），然后：
+
+```bash
+agentscript list                                                     # 应看到 4 个能力
+agentscript run list-items                                           # {"ok":true,"result":{"ids":["apple","pear","plum"]}}
+agentscript run get-item --params '{"id":"apple"}'                   # {"ok":true,"result":{"id":"apple","title":"青苹果","price":"¥6.50"}}
+agentscript run wait-late                                            # 演示轮询等待异步渲染
+agentscript run submit-note --params '{"note":"来自 Agent 的第一条备注"}'  # 写操作
+curl http://127.0.0.1:8787/api/notes                                 # 验证写操作真的落到了站点
+```
+
+四个脚本分别覆盖：只读列表 → 下游参数串联 → 异步等待 → 写操作。Agent 的典型用法就是第一条的 `ids` 喂给第二条，由 Agent 自己编排循环。
+
+演示站点只是测试替身，脚本换到真实站点时改 `@match`/`@entry` 与选择器即可，其余结构照抄。
+
 ## 编写脚本
 
-一个能力 = 一个 `.agent.js` 文件，三部分：
+一个能力 = 一个 `.agent.js` 文件，三部分：元数据块、Schema 块、脚本体。下面这个文件可以直接用（就是 `examples/get-item.agent.js`）：
 
 ```js
 // ==AgentScript==
-// @name        get-item            ← 能力名（执行器内唯一）
-// @namespace   my-scripts          ← 可选，消歧
-// @description 读取单个条目的标题
-// @version     1.0.0               ← 仅展示，不构成自动更新
-// @match       https://example.com/items/*   ← 注入范围 + 入口校验边界
-// @entry       https://example.com/items/{{id}}  ← 入口 URL 模板
-// @timeout     30                  ← 秒，默认 30
-// @visible     true                ← 可选：前台开页（默认后台）
+// @name        get-item
+// @namespace   agentscript-examples
+// @description 读取演示站点单个条目的标题与价格
+// @version     1.0.0
+// @match       http://127.0.0.1/*
+// @entry       http://127.0.0.1:8787/items/{{id}}
+// @timeout     30
 // ==/AgentScript==
 /* @schema
 {
   "params": {
     "type": "object",
-    "properties": { "id": { "type": "string", "description": "条目 id" } },
+    "properties": {
+      "id": { "type": "string", "description": "条目 id，由 list-items 获得（apple / pear / plum）" }
+    },
     "required": ["id"],
     "additionalProperties": false
   },
   "returns": {
     "type": "object",
-    "properties": { "title": { "type": "string" } },
-    "required": ["title"]
+    "properties": {
+      "id": { "type": "string" },
+      "title": { "type": "string" },
+      "price": { "type": ["string", "null"] }
+    },
+    "required": ["id", "title"]
   }
 }
 */
 async (params) => {
-  return { title: document.title };
+  const title = document.querySelector('h1.title');
+  if (!title) throw new Error('页面没有 h1.title：可能被重定向，或该条目不存在');
+  const price = document.querySelector('.price');
+  return {
+    id: params.id,
+    title: title.textContent.trim(),
+    price: price ? price.textContent.trim() : null,
+  };
 };
 ```
 
+元数据标签逐个说明（注释只能写在代码块外面——**元数据块和 Schema 块里出现任何非 `@标签`、非 JSON 的内容都会导致安装失败**）：
+
+| 标签 | 必填 | 作用 |
+|---|---|---|
+| `@name` | 是 | 能力名，即 `agentscript run` 的第一个参数；执行器内唯一 |
+| `@match` | 是 | 注入范围 + 入口 URL 的校验边界；可写多条 |
+| `@entry` | 是 | 入口 URL 模板，`{{占位符}}` 用参数填充 |
+| `@description` | 否 | 给人和 Agent 看的一句话说明（`agentscript list` 会显示） |
+| `@namespace` | 否 | 同名脚本的消歧前缀 |
+| `@version` | 否 | 仅展示，不构成自动更新依据 |
+| `@timeout` | 否 | 秒，默认 30；开页 + 执行共用这一个预算 |
+| `@visible` | 否 | `true` 时前台开页（默认后台，不抢焦点） |
+
 规则：
 
-- **元数据块**由 `// ==AgentScript==` 与 `// ==/AgentScript==` 界定，内部是逐行 `@标签`；标签语义**参考 Userscript 规范**（`@name` `@namespace` `@description` `@version` `@match`，Tampermonkey 用户会眼熟），其中 `@entry`、`@timeout`、`@visible` 是本格式特有。定界符大小写不敏感；从现成 Userscript 迁移只需替换这一对定界符。
-- **Schema 块**是一个 `/* @schema ... */` 块注释，内含标准 JSON Schema（draft 2020-12）。`params` 必填、`returns` 选填。全文只允许一个，须在元数据块之后。`@entry` 的每个 `{{占位符}}` 必须在 `params` 中声明。
-- **脚本体**是 `async (params) => result`。返回值必须 JSON 可序列化，上限 1 MiB。
+- **元数据块**由 `// ==AgentScript==` 与 `// ==/AgentScript==` 界定，内部逐行 `@标签 值`；标签语义**参考 Userscript 规范**（`@name` `@namespace` `@description` `@version` `@match`，Tampermonkey 用户会眼熟），`@entry`、`@timeout`、`@visible` 是本格式特有。定界符大小写不敏感；从现成 Userscript 迁移只需替换这一对定界符。
+- **Schema 块**是一个 `/* @schema ... */` 块注释，内容是标准 JSON Schema（draft 2020-12）。`params` 必填、`returns` 选填。全文只允许一个，须位于元数据块之后、脚本体之前。`@entry` 的每个 `{{占位符}}` 必须在 `params` 里声明。
+- **脚本体**是 `async (params) => result`，即"一个函数表达式"，不要写 `function main(){}` 或 `export`。返回值必须 JSON 可序列化，上限 1 MiB。抛错即 `SCRIPT_ERROR`，message 会带回给 Agent。
+- **`@match` 不匹配端口**（与 WebExtension match pattern 语义一致）：`http://127.0.0.1/*` 能匹配 `http://127.0.0.1:8787/items`。`*` 只用于协议、主机前缀和路径，例如 `https://*.example.com/app/*`。
 - 运行环境：隔离 world，完整 DOM 读写 + 同源 fetch。**没有 GM_* API**，不能跨域请求，不能读页面 JS 变量（只能 DOM）。
-- 每次调用：渲染入口 → 开新标签页 → 执行 → **关闭标签页**。页面间无共享状态；等待 SPA 渲染请自行轮询（计入 `@timeout`）。
+- 每次调用：渲染入口 → 开新标签页 → 执行 → **关闭标签页**。页面间无共享状态；等 SPA 渲染请自行轮询（见 `examples/wait-late.agent.js`），耗时计入 `@timeout`。
 - 登录态用浏览器现有 Cookie。Cookie 失效被跳到登录页时，调用返回 `URL_MISMATCH`（不会在错误页面上执行）。
 - 多步流程由 Agent 串联：如 `list-items` 返回 id 数组 → Agent 逐个调 `get-item`。
-
-示例见 `examples/`。
 
 ## 安装脚本（人工批准）
 
@@ -98,16 +145,16 @@ async (params) => {
 
 ```bash
 agentscript list                                    # 发现能力（实时查询，无缓存）
-agentscript run get-item --params '{"id":"a1"}'     # 调用
-agentscript run get-item --params '{"id":"a1"}' --browser firefox   # 多浏览器同名时消歧
+agentscript run get-item --params '{"id":"apple"}'  # 调用
+agentscript run get-item --params '{"id":"apple"}' --browser firefox   # 多浏览器同名时消歧
 agentscript status                                  # 连接与队列状态
 ```
 
 输出 stdout 单 JSON：
 
 ```json
-{"ok":true,"result":{"title":"..."}}
-{"ok":false,"error":{"code":"INVALID_PARAMS","message":"..."}}
+{"ok":true,"result":{"id":"apple","title":"青苹果","price":"¥6.50"}}
+{"ok":false,"error":{"code":"INVALID_PARAMS","message":"/ must have required property 'id'"}}
 ```
 
 退出码：`0` 成功 / `1` 能力错误 / `2` 系统错误。
