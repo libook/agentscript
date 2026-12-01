@@ -31,5 +31,6 @@ for (const target of ['chrome', 'firefox']) {
   });
   fs.copyFileSync(path.join(src, `manifest.${target}.json`), path.join(out, 'manifest.json'));
   fs.copyFileSync(path.join(src, 'options.html'), path.join(out, 'options.html'));
+  fs.cpSync(path.join(src, 'icons'), path.join(out, 'icons'), { recursive: true });
 }
 console.log('built dist/chrome and dist/firefox');

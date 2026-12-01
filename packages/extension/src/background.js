@@ -58,6 +58,13 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   return true; // async sendResponse
 });
 
+// 选项页入口：action 没有 default_popup，点图标即打开选项页；
+// 首次安装也自动打开一次，免得用户装完扩展不知道从哪进去装脚本。
+api.action?.onClicked?.addListener(() => { api.runtime.openOptionsPage(); });
+api.runtime.onInstalled.addListener(({ reason }) => {
+  if (reason === 'install') api.runtime.openOptionsPage();
+});
+
 // 启动：清理孤儿 tab → 刷新能力 → 连接
 (async () => {
   await engine.cleanupOrphans();

@@ -25,6 +25,12 @@ npm run build -w @agentscript/extension
   - **Chrome/Edge 138+ 必做**：扩展详情页开启 **「允许用户脚本」（Allow User Scripts）**；138 之前版本开启开发者模式即可。
 - **Firefox 136+**：`about:debugging` → 「临时载入附加组件」→ 选 `packages/extension/dist/firefox/manifest.json`；在扩展权限中允许「用户脚本」。
 
+**打开选项页**（安装脚本、看连接状态、改并发都在这里）——三种方式任选：
+
+- **点工具栏的 AgentScript 图标**（蓝底三条线）。图标被收进「扩展」面板时，右键选「固定到工具栏」；
+- **首次安装会自动弹开一次**选项页；
+- Chrome/Edge：`chrome://extensions` → AgentScript 详情 → 「扩展程序选项」；Firefox：`about:addons` → AgentScript Executor → 「首选项」。
+
 ### 3. 配对（一次）
 
 ```bash

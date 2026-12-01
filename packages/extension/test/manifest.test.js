@@ -40,4 +40,24 @@ for (const target of ['chrome', 'firefox']) {
       assert.ok(m.browser_specific_settings.gecko.strict_min_version);
     }
   });
+
+  // 选项页入口：action 若声明了 default_popup，onClicked 永不触发，用户就没有进入选项页的按钮
+  test(`${target}：图标存在且 action 不占用弹窗`, () => {
+    const m = read(target);
+    assert.equal(m.action.default_popup, undefined, 'action 不得声明 default_popup');
+    const referenced = [...Object.values(m.icons), ...Object.values(m.action.default_icon ?? {})];
+    assert.ok(referenced.length >= 3);
+    for (const rel of referenced) {
+      const file = path.join(src, rel);
+      assert.ok(fs.existsSync(file), `缺少图标文件 ${rel}（运行 npm run icons -w @agentscript/extension）`);
+      const head = fs.readFileSync(file).subarray(0, 8);
+      assert.deepEqual([...head], [137, 80, 78, 71, 13, 10, 26, 10], `${rel} 不是有效 PNG`);
+    }
+  });
 }
+
+test('background 注册了选项页入口', () => {
+  const code = fs.readFileSync(path.join(src, 'background.js'), 'utf8');
+  assert.match(code, /action\??\.onClicked\??\.addListener/, '点工具栏图标必须能打开选项页');
+  assert.match(code, /openOptionsPage\(\)/);
+});
