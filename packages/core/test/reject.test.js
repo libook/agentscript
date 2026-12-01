@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { parseScript, ScriptParseError } from '../src/index.js';
 
 const wrap = (meta, schema, body = 'async (p) => 1;') =>
-  `// ==UserScript==\n${meta}\n// ==/UserScript==\n/* @schema\n${schema}\n*/\n${body}\n`;
+  `// ==AgentScript==\n${meta}\n// ==/AgentScript==\n/* @schema\n${schema}\n*/\n${body}\n`;
 
 const BASE_META = `// @name t
 // @match https://example.com/*
@@ -64,4 +64,27 @@ test('接受：@visible true 与自定义 @timeout', () => {
   const cap = parseScript(wrap(BASE_META + '\n// @timeout 5\n// @visible true', BASE_SCHEMA));
   assert.equal(cap.timeoutSeconds, 5);
   assert.equal(cap.visible, true);
+});
+test('拒绝：Userscript 定界符不再接受，报错提示迁移', () => {
+  const src = wrap(BASE_META, BASE_SCHEMA)
+    .replace('== AgentScript', '== UserScript')
+    .replace('==AgentScript==', '==UserScript==')
+    .replace('==/AgentScript==', '==/UserScript==');
+  try {
+    parseScript(src);
+    assert.fail('应当抛错');
+  } catch (e) {
+    assert.ok(e instanceof ScriptParseError);
+    assert.match(e.message, /缺少 ==AgentScript== 元数据块/);
+    assert.match(e.message, /==UserScript==/); // 明确告诉用户怎么迁移
+  }
+});
+
+test('接受：定界符大小写不敏感', () => {
+  for (const tag of ['Agentscript', 'agentscript', 'AGENTSCRIPT']) {
+    const src = wrap(BASE_META, BASE_SCHEMA)
+      .replace(/==AgentScript==/g, `==${tag}==`)
+      .replace(/==\/AgentScript==/g, `==/${tag}==`);
+    assert.equal(parseScript(src).name, 't');
+  }
 });

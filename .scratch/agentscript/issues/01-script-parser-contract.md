@@ -4,7 +4,7 @@ Status: resolved
 
 实现脚本文件的解析与校验库（纯逻辑、无浏览器依赖，宿主与执行器共用）：
 
-- 解析 Userscript 元数据块：`@name` `@namespace` `@description` `@version` `@match` `@entry` `@timeout` `@visible`。
+- 解析 AgentScript 元数据块（`// ==AgentScript==` … `// ==/AgentScript==`，标签语义参考 Userscript 规范）：`@name` `@namespace` `@description` `@version` `@match` `@entry` `@timeout` `@visible`。
 - 解析 `/* @schema ... */` 块：位于元数据块后、代码前；全文仅一个；内容含 `*/` 即报错；`JSON.parse` 失败报安装错误（带行号）；校验 `params`（必填）/`returns`（选填）为合法 JSON Schema draft 2020-12。
 - 安装校验：`@entry` 的 `{{param}}` 占位符必须全部在 `params` 中声明；`@match` 为合法 URL 模式；`@name` 必填。
 - 调用校验：按 `params` Schema 校验参数（`additionalProperties:false` 等语义完整支持）；渲染 `@entry` 并校验结果匹配 `@match`。

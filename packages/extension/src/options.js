@@ -104,7 +104,8 @@ $('saveConcurrency').addEventListener('click', async () => {
   }
 });
 
-// userScripts API 可用性探测（Chrome 需 Allow User Scripts / 开发者模式；Firefox 运行时请求）
+// 浏览器用户脚本 API（userScripts）可用性探测：这是平台的注入能力，与 AgentScript 脚本格式无关。
+// Chrome 需 Allow User Scripts / 开发者模式；Firefox 为 optional permission，运行时请求。
 async function checkSetup() {
   try {
     const us = api.userScripts;
@@ -120,7 +121,7 @@ async function checkSetup() {
     }
     const hint = $('setupHint');
     hint.hidden = false;
-    hint.textContent = 'userScripts API 不可用。Chrome/Edge 138+：扩展详情页开启「允许用户脚本」；旧版本：开启开发者模式。Firefox：在扩展权限中允许用户脚本。';
+    hint.textContent = '浏览器的用户脚本 API（userScripts）不可用——这是执行器需要的平台能力，与脚本格式无关。Chrome/Edge 138+：扩展详情页开启「允许用户脚本」；旧版本：开启开发者模式。Firefox：在扩展权限中允许用户脚本。';
   }
 }
 

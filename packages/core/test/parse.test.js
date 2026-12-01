@@ -2,12 +2,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseScript } from '../src/index.js';
 
-const MINIMAL = `// ==UserScript==
+const MINIMAL = `// ==AgentScript==
 // @name    get-item
 // @match   https://example.com/items/*
 // @entry   https://example.com/items/{{id}}
 // @schema -placeholder
-// ==/UserScript==
+// ==/AgentScript==
 /* @schema
 { "params": { "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"], "additionalProperties": false } }
 */

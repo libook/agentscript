@@ -1,4 +1,4 @@
-// ==UserScript==
+// ==AgentScript==
 // @name        list-items
 // @namespace   agentscript-examples
 // @description 列出条目 id，供下游 get-item 能力使用
@@ -6,7 +6,7 @@
 // @match       https://example.com/items
 // @entry       https://example.com/items
 // @timeout     30
-// ==/UserScript==
+// ==/AgentScript==
 /* @schema
 {
   "params": { "type": "object", "properties": {}, "additionalProperties": false },

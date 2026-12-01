@@ -5,7 +5,7 @@ Status: resolved
 WebExtension（MV3）骨架，Chrome/Edge 135+ 与 Firefox 136+ 一套代码：
 
 - manifest：`userScripts` 权限（Chrome/Edge 装时权限；Firefox optional_permissions 运行时请求）、`tabs`、`storage`、`alarms`、host_permissions 策略。
-- 选项页：本地文件安装（选择/粘贴 `.user.js`）→ 调 01 解析 → 批准卡片（名称、描述、`@match`、`@entry`、参数契约摘要、`@visible` 标注、完整代码可查看）→ 确认后存扩展存储。
+- 选项页：本地文件安装（选择/粘贴 `.agent.js`）→ 调 01 解析 → 批准卡片（名称、描述、`@match`、`@entry`、参数契约摘要、`@visible` 标注、完整代码可查看）→ 确认后存扩展存储。
 - 任何内容变更 = 新安装重新批准；同名冲突提示；无 URL 订阅。
 - 脚本列表管理：查看/删除；连接状态展示（已连接/置灰需重新配对）；当前任务队列展示（数据来自 03）。
 - 通道客户端接入 03（连接、配对、重连、凭据存储）。

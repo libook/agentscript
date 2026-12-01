@@ -9,7 +9,8 @@ export class ScriptParseError extends Error {
   }
 }
 
-const META_BLOCK_RE = /\/\/\s*==UserScript==([\s\S]*?)\/\/\s*==\/UserScript==/;
+// 元数据块定界符：AgentScript 自有格式（定界符大小写不敏感），标签语义沿用 Userscript 规范。
+const META_BLOCK_RE = /\/\/\s*==agentscript==([\s\S]*?)\/\/\s*==\/agentscript==/i;
 const SCHEMA_BLOCK_RE = /\/\*\s*@schema\b([\s\S]*?)\*\//g;
 
 function parseMetadata(blockText, blockStartLine) {
@@ -33,7 +34,8 @@ function parseMetadata(blockText, blockStartLine) {
 
 export function parseScript(source) {
   const metaMatch = source.match(META_BLOCK_RE);
-  if (!metaMatch) throw new ScriptParseError('缺少 ==UserScript== 元数据块');
+  if (!metaMatch)
+    throw new ScriptParseError('缺少 ==AgentScript== 元数据块（从 Userscript 迁移时，把 ==UserScript== 定界符改成 ==AgentScript== 即可）');
   const metaEnd = metaMatch.index + metaMatch[0].length;
   const blockStartLine = source.slice(0, metaMatch.index).split('\n').length;
   const meta = parseMetadata(metaMatch[1], blockStartLine);

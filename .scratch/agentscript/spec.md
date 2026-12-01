@@ -11,9 +11,9 @@
 
 ## 脚本形态
 
-Userscript 单文件，两部分声明 + 脚本体：
+AgentScript 单文件（`.agent.js`），两部分声明 + 脚本体：
 
-1. **元数据块**（单行注释，Userscript 通用语法）：`@name`（执行器内唯一，即能力名）、`@namespace`（可选消歧）、`@description`、`@version`（仅展示）、`@match`（URL 模式，注入范围 + 入口校验边界）、`@entry`（带 `{{param}}` 占位符的 URL 模板）、`@timeout`（秒，默认 30）、`@visible`（可选，true 时前台开页，默认后台）。
+1. **元数据块**（`// ==AgentScript==` 至 `// ==/AgentScript==` 之间的单行 `@标签`；标签语义参考 Userscript 规范，定界符与扩展名是本格式自己的）：`@name`（执行器内唯一，即能力名）、`@namespace`（可选消歧）、`@description`、`@version`（仅展示）、`@match`（URL 模式，注入范围 + 入口校验边界）、`@entry`（带 `{{param}}` 占位符的 URL 模板）、`@timeout`（秒，默认 30）、`@visible`（可选，true 时前台开页，默认后台）。
 2. **Schema 块**：一个 `/* @schema ... */` 块注释，内含 JSON（draft 2020-12）：`params`（必填）与 `returns`（选填）两个 JSON Schema。规则：位于元数据块之后、代码之前；全文仅一个；内容不得含 `*/`；解析失败 = 安装失败（报错带行号）。
 3. **脚本体**：异步入口 `async (params) => result`，返回值必须 JSON 可序列化。
 
@@ -57,7 +57,7 @@ Userscript 单文件，两部分声明 + 脚本体：
 
 ## 安装与批准
 
-仅本地文件安装（选择/粘贴 `.user.js`）。批准卡片展示事实：名称、描述、`@match`、`@entry`、参数契约摘要、`@visible` 标注、完整代码可查看。任何内容变更 = 新安装，重新批准。无 URL 订阅安装。
+仅本地文件安装（选择/粘贴 `.agent.js`）。批准卡片展示事实：名称、描述、`@match`、`@entry`、参数契约摘要、`@visible` 标注、完整代码可查看。任何内容变更 = 新安装，重新批准。无 URL 订阅安装。
 
 ## 部署事实（写进用户文档）
 

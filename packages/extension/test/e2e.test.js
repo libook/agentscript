@@ -13,8 +13,8 @@ import WebSocket from 'ws';
 // 执行引擎（mock 浏览器 API 模拟页面行为）。覆盖 spec 验收主路径。
 
 const root = path.dirname(fileURLToPath(import.meta.url));
-const LIST_SCRIPT = fs.readFileSync(path.join(root, '../../../examples/list-items.user.js'), 'utf8');
-const GET_SCRIPT = fs.readFileSync(path.join(root, '../../../examples/get-item.user.js'), 'utf8');
+const LIST_SCRIPT = fs.readFileSync(path.join(root, '../../../examples/list-items.agent.js'), 'utf8');
+const GET_SCRIPT = fs.readFileSync(path.join(root, '../../../examples/get-item.agent.js'), 'utf8');
 
 class OriginWebSocket extends WebSocket {
   constructor(url) { super(url, { origin: 'chrome-extension://testext' }); }

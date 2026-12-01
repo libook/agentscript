@@ -8,12 +8,12 @@
 一个可被 Agent 具名调用的脚本单元：绑定站点匹配规则，接受结构化参数，返回结构化结果。
 _Avoid_: 功能, 接口, 脚本约定
 
-**脚本（Script）**:
-能力的实现载体，由用户在浏览器端安装的用户脚本文件。
-_Avoid_: 插件, 代码包
+**脚本（Script / AgentScript）**:
+能力的实现载体，一个 `.agent.js` 单文件：`==AgentScript==` 元数据块 + `@schema` 块 + 脚本体。格式参考 Userscript 规范（标签语义一致），但定界符与文件扩展名是本格式自己的。
+_Avoid_: 用户脚本, Userscript, 插件, 代码包
 
 **元数据块（Metadata Block）**:
-脚本顶部单行注释中的声明区，承载能力名称、站点匹配、入口模板等单行标签。
+脚本顶部的 `// ==AgentScript==` 至 `// ==/AgentScript==` 声明区，承载能力名称、站点匹配、入口模板等单行标签。
 _Avoid_: manifest, 脚本约定
 
 **Schema 块（Schema Block）**:

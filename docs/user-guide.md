@@ -43,10 +43,10 @@ Agent 也可以直接把这条链接发给你引导操作。每个浏览器独�
 
 ## 编写脚本
 
-一个能力 = 一个 `.user.js` 文件，三部分：
+一个能力 = 一个 `.agent.js` 文件，三部分：
 
 ```js
-// ==UserScript==
+// ==AgentScript==
 // @name        get-item            ← 能力名（执行器内唯一）
 // @namespace   my-scripts          ← 可选，消歧
 // @description 读取单个条目的标题
@@ -55,7 +55,7 @@ Agent 也可以直接把这条链接发给你引导操作。每个浏览器独�
 // @entry       https://example.com/items/{{id}}  ← 入口 URL 模板
 // @timeout     30                  ← 秒，默认 30
 // @visible     true                ← 可选：前台开页（默认后台）
-// ==/UserScript==
+// ==/AgentScript==
 /* @schema
 {
   "params": {
@@ -78,7 +78,7 @@ async (params) => {
 
 规则：
 
-- **元数据块**是标准 Userscript 语法（Tampermonkey 用户熟悉）；`@entry`、`@timeout`、`@visible` 是 AgentScript 扩展标签。
+- **元数据块**由 `// ==AgentScript==` 与 `// ==/AgentScript==` 界定，内部是逐行 `@标签`；标签语义**参考 Userscript 规范**（`@name` `@namespace` `@description` `@version` `@match`，Tampermonkey 用户会眼熟），其中 `@entry`、`@timeout`、`@visible` 是本格式特有。定界符大小写不敏感；从现成 Userscript 迁移只需替换这一对定界符。
 - **Schema 块**是一个 `/* @schema ... */` 块注释，内含标准 JSON Schema（draft 2020-12）。`params` 必填、`returns` 选填。全文只允许一个，须在元数据块之后。`@entry` 的每个 `{{占位符}}` 必须在 `params` 中声明。
 - **脚本体**是 `async (params) => result`。返回值必须 JSON 可序列化，上限 1 MiB。
 - 运行环境：隔离 world，完整 DOM 读写 + 同源 fetch。**没有 GM_* API**，不能跨域请求，不能读页面 JS 变量（只能 DOM）。
@@ -90,7 +90,7 @@ async (params) => {
 
 ## 安装脚本（人工批准）
 
-扩展选项页 → 选择/粘贴 `.user.js` → 「解析并预览批准卡片」→ 阅读匹配站点、入口、契约与**完整代码** → 「批准安装」。
+扩展选项页 → 选择/粘贴 `.agent.js` → 「解析并预览批准卡片」→ 阅读匹配站点、入口、契约与**完整代码** → 「批准安装」。
 
 **任何内容变更都视为新安装，必须重新批准。** 没有 URL 订阅、没有自动更新——这是安全模型的一部分：你批准的代码就是执行的代码。
 

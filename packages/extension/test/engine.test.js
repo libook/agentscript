@@ -4,12 +4,12 @@ import { ScriptStore } from '../src/store.js';
 import { ExecutionEngine } from '../src/engine.js';
 import { memoryStorage } from '../src/channel.js';
 
-const SOURCE = `// ==UserScript==
+const SOURCE = `// ==AgentScript==
 // @name    get-item
 // @match   https://example.com/items/*
 // @entry   https://example.com/items/{{id}}
 // @timeout 2
-// ==/UserScript==
+// ==/AgentScript==
 /* @schema
 { "params": { "type":"object", "properties": { "id": {"type":"string"} }, "required":["id"], "additionalProperties": false } }
 */

@@ -1,4 +1,4 @@
-// ==UserScript==
+// ==AgentScript==
 // @name        submit-note
 // @namespace   agentscript-examples
 // @description 在条目页填写备注并提交（操作类示例：会修改站点数据）
@@ -6,7 +6,7 @@
 // @match       https://example.com/items/*
 // @entry       https://example.com/items/{{id}}
 // @timeout     30
-// ==/UserScript==
+// ==/AgentScript==
 /* @schema
 {
   "params": {

@@ -1,4 +1,4 @@
-// ==UserScript==
+// ==AgentScript==
 // @name        get-item
 // @namespace   agentscript-examples
 // @description 读取单个条目的标题
@@ -6,7 +6,7 @@
 // @match       https://example.com/items/*
 // @entry       https://example.com/items/{{id}}
 // @timeout     30
-// ==/UserScript==
+// ==/AgentScript==
 /* @schema
 {
   "params": {
