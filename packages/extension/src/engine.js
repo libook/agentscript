@@ -74,9 +74,10 @@ export class ExecutionEngine {
       const value = first?.result ?? null;
       const json = JSON.stringify(value);
       if (json === undefined) return this.fail(id, 'SCRIPT_ERROR', '返回值不可 JSON 序列化');
-      if (new TextEncoder().encode(json).length > RESULT_LIMIT_BYTES)
-        return this.fail(id, 'RESULT_TOO_LARGE', '结果超过 1 MiB 上限');
-      this.channel.sendResult(id, value);
+      const bytes = new TextEncoder().encode(json).length;
+      if (bytes > RESULT_LIMIT_BYTES)
+        return this.fail(id, 'RESULT_TOO_LARGE', '结果超过 1 MiB 上限', bytes);
+      this.channel.sendResult(id, value, bytes); // 字节数进调用记录（出参不入库）
       this.active.delete(id);
     } catch (e) {
       if (record.cancelled) return;
@@ -163,8 +164,9 @@ export class ExecutionEngine {
     });
   }
 
-  fail(id, code, message) {
-    this.channel.sendError(id, code, message);
+  // bytes 只在"结果算出来了但被拒收"（RESULT_TOO_LARGE）时给：那时大小本身就是答案
+  fail(id, code, message, bytes) {
+    this.channel.sendError(id, code, message, bytes);
   }
 
   cancel(id) {

@@ -34,7 +34,7 @@ export function memoryStorage(initial = {}) {
 }
 
 export class ChannelClient {
-  constructor({ port = 19420, storage, WebSocketImpl = WebSocket, browser = detectBrowser(), onInvoke, onStatus, onPaired, logger = () => {} }) {
+  constructor({ port = 19420, storage, WebSocketImpl = WebSocket, browser = detectBrowser(), onInvoke, onStatus, onPaired, logger = () => {}, invocationLog = null }) {
     this.port = port;
     this.storage = storage;
     this.WebSocketImpl = WebSocketImpl;
@@ -43,6 +43,8 @@ export class ChannelClient {
     this.onStatus = onStatus ?? (() => {});
     this.onPaired = onPaired ?? (() => {});
     this.log = logger;
+    this.invocationLog = invocationLog; // 调用记录（ADR-0010）
+    this.executorName = browser;
     this.ws = null;
     this.state = 'idle'; // idle | connecting | online | needs_pairing | rejected | host_stopped
     this.retryDelay = RECONNECT_BASE_MS;
@@ -156,6 +158,7 @@ export class ChannelClient {
       case 'hello_ok':
         this.hostStoppedUntil = 0;
         clearTimeout(this.stopWatchdog);
+        this.executorName = msg.name ?? this.executorName;
         this.setState('online');
         await this.storage.set({ executorName: msg.name });
         await this.flushOutbox(); // 重连补交在途结果
@@ -186,6 +189,7 @@ export class ChannelClient {
         this.onStatus('pair_failed', msg.message);
         break;
       case 'invoke':
+        await this.openInvocation(msg);
         this.onInvoke(msg);
         break;
       case 'query_capabilities': {
@@ -195,6 +199,9 @@ export class ChannelClient {
         break;
       }
       case 'cancel':
+        // 宿主不再等了（它在自己的超时上放弃）。调用可能已经产生副作用，但结果永远
+        // 交不回来——按 UNKNOWN 记，不按错误码记：这不是"失败"，是"不知道"。
+        await this.settleInvocation(msg.id, { status: 'UNKNOWN' });
         this.onInvoke({ ...msg, cancelled: true });
         break;
     }
@@ -216,9 +223,39 @@ export class ChannelClient {
     ws.onerror = () => { try { ws.close(); } catch {} };
   }
 
+  // ---- 调用记录（ADR-0010）----
+  // 名称与版本取自 hello 上报的能力快照：记录里只有标识的话，脚本改名覆盖之后
+  // 三个月前那条记录就没法读了。
+  async openInvocation(msg) {
+    if (!this.invocationLog) return;
+    const id = msg.capability ?? msg.name ?? '';
+    const cap = this.capabilities.find((c) => c.id === id);
+    try {
+      await this.invocationLog.begin({
+        id: msg.id,
+        capability: id,
+        name: cap?.name,
+        version: cap?.version,
+        params: msg.params,
+      });
+    } catch (e) { this.log('invocation log begin failed: ' + (e?.message ?? e)); }
+  }
+
+  async settleInvocation(id, patch) {
+    if (!this.invocationLog) return;
+    try { await this.invocationLog.settle(id, patch); }
+    catch (e) { this.log('invocation log settle failed: ' + (e?.message ?? e)); }
+  }
+
   // 掉线补交：结果先落盘再发送；重连成功后重发未确认的在途结果（ADR-0002 宽限语义）。
-  async sendResult(id, result) { await this.rememberOutbox(id, { type: 'result', id, result }); }
-  async sendError(id, code, message) { await this.rememberOutbox(id, { type: 'invoke_error', id, code, message }); }
+  async sendResult(id, result, bytes) {
+    await this.rememberOutbox(id, { type: 'result', id, result });
+    await this.settleInvocation(id, bytes == null ? { status: 'ok' } : { status: 'ok', resultBytes: bytes });
+  }
+  async sendError(id, code, message, bytes) {
+    await this.rememberOutbox(id, { type: 'invoke_error', id, code, message });
+    await this.settleInvocation(id, bytes == null ? { status: code } : { status: code, resultBytes: bytes });
+  }
 
   async rememberOutbox(id, msg) {
     const { outbox = {} } = await this.storage.get(['outbox']);

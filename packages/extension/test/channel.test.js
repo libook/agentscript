@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ChannelClient, memoryStorage, RECONNECT_CAP_MS } from '../src/channel.js';
+import { InvocationLog } from '../src/invocation-log.js';
 import { createDaemon } from '../../host/src/daemon.js';
 import WebSocket from 'ws';
 
@@ -108,6 +109,73 @@ test('invoke 转发到 onInvoke，结果回传宿主', async (t) => {
   const id = [...daemon.state.pending.keys()][0];
   client.sendResult(id, { done: true });
   assert.deepEqual(await runP, { ok: true, result: { done: true } });
+});
+
+// 调用记录（ADR-0010）：写入点选在通道上，因为"每一个结局"都要经过 sendResult/sendError。
+// 引擎内部有六七个 return 分支，逐个埋点迟早漏掉一个。
+async function withLog(t) {
+  const daemon = await createDaemon({ port: 0, stateDir: null });
+  t.after(() => daemon.close());
+  const storage = memoryStorage();
+  const invLog = new InvocationLog(storage, { getExecutor: () => 'chrome' });
+  const client = new ChannelClient({
+    port: daemon.port, storage, WebSocketImpl: OriginWebSocket, browser: 'chrome',
+    invocationLog: invLog, onInvoke: () => {},
+  });
+  t.after(() => client.stop());
+  await client.start();
+  const CAP_ID = { id: 'agentscript-examples/get-item', name: 'get-item', version: '1.3.0', timeoutSeconds: 30, contract: { params: {} } };
+  client.setCapabilities([CAP_ID], 4);
+  const token = daemon.createPairToken();
+  const page = new WebSocket(`ws://127.0.0.1:${daemon.port}/executor`, { origin: `http://127.0.0.1:${daemon.port}` });
+  await new Promise((r) => page.on('open', r));
+  page.send(JSON.stringify({ type: 'pair', token }));
+  await new Promise((r) => page.on('message', r));
+  page.close();
+  client.claimPairToken(token);
+  await waitFor(() => client.state === 'online');
+  return { daemon, client, invLog };
+}
+
+test('调用记录：成功调用落一条 ok，带名称/版本/结果字节数', async (t) => {
+  const { daemon, client, invLog } = await withLog(t);
+  const runP = daemon.runCapability('get-item', { id: 'apple' });
+  await waitFor(() => daemon.state.pending.size > 0);
+  const id = [...daemon.state.pending.keys()][0];
+  await client.sendResult(id, { name: '青苹果' }, 32);
+  await runP;
+  const [r] = (await invLog.list()).records;
+  assert.equal(r.status, 'ok');
+  assert.equal(r.id, id); // 与 daemon.log 同一个 id
+  assert.equal(r.capability, 'agentscript-examples/get-item');
+  assert.equal(r.name, 'get-item');
+  assert.equal(r.version, '1.3.0');
+  assert.equal(r.executor, 'chrome');
+  assert.deepEqual(r.params, { id: 'apple' });
+  assert.equal(r.resultBytes, 32);
+  assert.equal(r.result, undefined, '出参不入库');
+});
+
+test('调用记录：失败调用记错误码而不是笼统的"失败"', async (t) => {
+  const { daemon, client, invLog } = await withLog(t);
+  const runP = daemon.runCapability('get-item', {});
+  await waitFor(() => daemon.state.pending.size > 0);
+  const id = [...daemon.state.pending.keys()][0];
+  await client.sendError(id, 'RESULT_TOO_LARGE', '结果超过 1 MiB 上限');
+  await runP;
+  const [r] = (await invLog.list()).records;
+  assert.equal(r.status, 'RESULT_TOO_LARGE');
+  assert.equal(r.resultBytes, undefined);
+});
+
+test('调用记录：宿主放弃等待（cancel）记 UNKNOWN，不记成失败', async (t) => {
+  const { client, invLog } = await withLog(t);
+  // 直接走入站路径：invoke 到达 → 宿主在超时上放弃 → 发 cancel。结果永远不会回来。
+  await client.handleMessage({ type: 'invoke', id: 'iv-cancel', capability: 'agentscript-examples/get-item', params: { a: 1 } });
+  await client.handleMessage({ type: 'cancel', id: 'iv-cancel' });
+  const [r] = (await invLog.list()).records;
+  assert.equal(r.status, 'UNKNOWN');
+  assert.equal(r.id, 'iv-cancel');
 });
 
 test('宿主主动停止：状态是 host_stopped，不是普通掉线', async (t) => {

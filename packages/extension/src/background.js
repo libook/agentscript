@@ -4,6 +4,7 @@ import { ScriptStore } from './store.js';
 import { ExecutionEngine } from './engine.js';
 import { DEFAULT_PORT, DEFAULT_CONCURRENCY } from './protocol.js';
 import { checkInstallable, isAgentScriptUrl } from './direct-install.js';
+import { InvocationLog } from './invocation-log.js';
 
 const api = globalThis.browser ?? globalThis.chrome;
 const storage = {
@@ -13,12 +14,15 @@ const storage = {
 };
 
 const store = new ScriptStore(storage);
+// 调用记录（ADR-0010）：写入口只在这里，脚本拿不到扩展 API，也就改不动它。
+const invocationLog = new InvocationLog(storage, { getExecutor: () => channel.executorName });
 let engine;
 
 const channel = new ChannelClient({
   port: DEFAULT_PORT,
   storage,
   browser: detectBrowser(),
+  invocationLog,
   onInvoke: (msg) => engine.handleInvoke(msg),
   onStatus: (s) => {
     api.action?.setBadgeText?.({ text: s === 'online' ? '' : '!' });
@@ -55,6 +59,8 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       case 'claim_pair': channel.claimPairToken(msg.token); sendResponse({ ok: true }); break;
       case 'status': sendResponse({ state: channel.state, queue: engine.queueSnapshot() }); break;
       case 'reconnect': channel.retryDelay = 1000; channel.connect(); sendResponse({ ok: true }); break;
+      // 清空记录走后台：写操作只在这一个上下文里排队，选项页直接删会和追加撞车
+      case 'log_clear': await invocationLog.clear(); sendResponse({ ok: true }); break;
       // 横幅按钮：另开一页走安装流程，不劫持用户正在看的源码页
       case 'install_from_url':
         await api.tabs.create({ url: api.runtime.getURL('options.html#install') });
@@ -149,8 +155,10 @@ api.runtime.onInstalled.addListener(({ reason }) => {
   if (reason === 'install') api.runtime.openOptionsPage();
 });
 
-// 启动：清理孤儿 tab → 刷新能力 → 连接
+// 启动：收尾上一轮遗留的在途调用 → 清理孤儿 tab → 刷新能力 → 连接
 (async () => {
+  const stale = await invocationLog.settleStale(); // 遗留的 pending 一律变 UNKNOWN
+  if (stale) console.log(`[agentscript] ${stale} 条调用记录结果为未知（上一轮未收尾）`);
   await engine.cleanupOrphans();
   await refreshCapabilities();
   await channel.start();

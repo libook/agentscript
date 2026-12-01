@@ -50,6 +50,14 @@ label.btn:hover { background: #eee; }
 .importEntry.bad .name { color: #a00; }
 .importEntry .detail { margin-left: 1.6rem; }
 .importActions { margin-top: .6rem; }
+.logFilters { display: flex; gap: .5rem; margin-bottom: .5rem; }
+.logFilters input[type=search] { flex: 1; margin: 0; }
+.logFilters select { padding: .3rem; }
+#logRows td { font-size: .82rem; vertical-align: top; }
+#logRows td.time { white-space: nowrap; color: #555; font-variant-numeric: tabular-nums; }
+#logRows td.params { font-family: monospace; font-size: .75rem; color: #555; max-width: 20rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#logRows tr.unknown td { background: #fff8e6; }
+.st-ok { color: #070; } .st-unknown { color: #b26a00; font-weight: 600; } .st-err { color: #a00; }
 </style>
 </head>
 <body>
@@ -100,9 +108,32 @@ label.btn:hover { background: #eee; }
 </section>
 
 <section>
+<h2>调用记录<span id="logCount" class="muted"></span></h2>
+<p class="muted">记录每次<strong>到达本浏览器</strong>的调用：什么时间、哪个脚本、带什么参数、结果如何。记录由扩展写入，Agent 无法修改；但只覆盖真正到达执行器的调用（能力不存在、已停用、执行器离线在宿主侧就返回了），且本机可直接改动，<strong>不作合规凭据</strong>。</p>
+<div class="logFilters">
+  <input type="search" id="logSearch" placeholder="按能力标识或名称过滤" autocomplete="off">
+  <select id="logStatus"><option value="">全部状态</option></select>
+</div>
+<p id="logHint" class="muted"></p>
+<table>
+<thead><tr><th>时间</th><th>能力</th><th>参数</th><th>状态</th><th>耗时</th></tr></thead>
+<tbody id="logRows"></tbody>
+</table>
+<p id="logEmpty" class="muted" hidden>还没有调用记录。Agent 调用脚本后会出现在这里。</p>
+<div>
+<button id="exportLog">导出 JSONL</button>
+<button id="moreLog" class="small" hidden>再显示 200 条</button>
+<button id="clearLog" class="danger">清空记录</button>
+</div>
+<p id="logMsg"></p>
+</section>
+
+<section>
 <h2>设置</h2>
 <label>并发上限：<input type="number" id="concurrency" min="1" max="64" value="4"></label>
 <button id="saveConcurrency">保存</button>
+<p><label class="toggle"><input type="checkbox" id="logParams" checked> 记录调用参数</label></p>
+<p class="muted">参数里可能带 token、密码或个人数据，而记录可一键导出成文件。取消勾选后只记元数据，已有记录不受影响。</p>
 </section>
 
 <section>

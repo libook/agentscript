@@ -4,6 +4,7 @@ import { groupScripts, formatSubtitle } from './library.js';
 import { NEW_SCRIPT_SKELETON, isRename, exportFileName } from './editor.js';
 import { diffLines, toHunks, metaDiff, versionUnchanged } from './diff.js';
 import { buildPack, packFileName, parsePack, FORMAT_VERSION } from './config-pack.js';
+import { InvocationLog, logFileName } from './invocation-log.js';
 import { EditorView, basicSetup } from 'codemirror';
 import { javascript } from '@codemirror/lang-javascript';
 
@@ -367,6 +368,180 @@ $('saveConcurrency').addEventListener('click', async () => {
   }
 });
 
+// ---- 调用记录（票 15 / ADR-0010）----
+// 只读：写入在后台（Service Worker）里排队，选项页直接改会和追加撞车。
+const log = new InvocationLog(storage);
+const LOG_PAGE = 200;
+const STATUS_TEXT = { ok: '成功', UNKNOWN: '结果未知' };
+const knownStatuses = new Set(['ok', 'UNKNOWN']);
+let logLimit = LOG_PAGE;
+let lastLogSig = '';
+
+const fmtTime = (ts) => {
+  const d = new Date(ts);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+};
+
+function fmtDuration(ms) {
+  if (ms == null) return '—';
+  return ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`;
+}
+
+// 被拒收的超限结果动辄上百万字节，原始数字读不出量级
+function formatBytes(n) {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+
+// 参数列：截断过就显示前缀并标省略号，脱敏过就明说"未记录"——不能让人把
+// "没记参数"读成"这次调用没带参数"。
+function paramsSummary(r) {
+  if (r.paramsRedacted) return '（按规定未记录参数）';
+  if (r.paramsTruncated !== undefined) return r.paramsTruncated + '…';
+  if (r.params === undefined) return '—';
+  try { return JSON.stringify(r.params); } catch { return '—'; }
+}
+
+function statusOptionLabel(s) { return STATUS_TEXT[s] ?? s; }
+
+function syncStatusOptions() {
+  const sel = $('logStatus');
+  const current = sel.value;
+  if (current) knownStatuses.add(current);
+  const all = [...knownStatuses].sort((a, b) => {
+    const rank = (s) => (s === 'ok' ? 0 : s === 'UNKNOWN' ? 1 : 2);
+    return rank(a) - rank(b) || a.localeCompare(b);
+  });
+  const sig = all.join(',');
+  if (sel.dataset.sig === sig) return;
+  sel.textContent = '';
+  const head = document.createElement('option');
+  head.value = '';
+  head.textContent = '全部状态';
+  sel.appendChild(head);
+  for (const s of all) {
+    const o = document.createElement('option');
+    o.value = s;
+    o.textContent = statusOptionLabel(s);
+    sel.appendChild(o);
+  }
+  sel.dataset.sig = sig;
+  sel.value = all.includes(current) ? current : '';
+}
+
+async function refreshLog({ force = false } = {}) {
+  const capability = $('logSearch').value.trim();
+  const status = $('logStatus').value;
+  let r;
+  try { r = await log.list({ capability, status, limit: logLimit }); }
+  catch { $('logHint').textContent = '读取记录失败'; return; }
+
+  const newest = r.records[0];
+  // 数据没变就不重绘：3 秒一次轮询，重绘会打断正在看的行与悬停提示
+  const sig = [r.total, r.matched, newest?.id, newest?.status, newest?.durationMs, capability, status, logLimit].join('|');
+  if (!force && sig === lastLogSig) return;
+  lastLogSig = sig;
+
+  for (const rec of r.records) knownStatuses.add(rec.status);
+  syncStatusOptions();
+
+  $('logCount').textContent = r.total ? `（共 ${r.total} 条）` : '';
+  const bits = [`保留最近 30 天或 1000 条，先到先淘汰`];
+  if (r.total && r.matched !== r.total) bits.push(`筛出 ${r.matched} 条`);
+  if (r.droppedCount) bits.push(`已因容量淘汰 ${r.droppedCount} 条`);
+  $('logHint').textContent = bits.join('　·　');
+
+  const tbody = $('logRows');
+  tbody.textContent = '';
+  for (const rec of r.records) tbody.appendChild(logRow(rec));
+  $('logEmpty').hidden = r.total > 0;
+  $('moreLog').hidden = r.matched <= r.records.length;
+  $('moreLog').textContent = `再显示 ${LOG_PAGE} 条`;
+}
+
+function logRow(rec) {
+  const tr = document.createElement('tr');
+  if (rec.status === 'UNKNOWN') tr.className = 'unknown';
+
+  const time = document.createElement('td');
+  time.className = 'time';
+  time.textContent = fmtTime(rec.at);
+  if (rec.executor) time.title = `执行器：${rec.executor}`;
+
+  const cap = document.createElement('td');
+  cap.textContent = rec.capability || rec.name || '—';
+  if (rec.name && rec.capability && rec.capability !== rec.name) cap.title = rec.name;
+  if (rec.version) {
+    const v = document.createElement('span');
+    v.className = 'badge';
+    v.textContent = rec.version;
+    cap.append(' ', v);
+  }
+  if (rec.id) cap.title = [cap.title, `调用 ${rec.id}`].filter(Boolean).join('　');
+
+  const params = document.createElement('td');
+  params.className = 'params';
+  const summary = paramsSummary(rec);
+  params.textContent = summary;
+  params.title = summary;
+
+  const status = document.createElement('td');
+  const st = document.createElement('span');
+  st.className = rec.status === 'ok' ? 'st-ok' : rec.status === 'UNKNOWN' ? 'st-unknown' : 'st-err';
+  st.textContent = statusOptionLabel(rec.status);
+  if (rec.status === 'UNKNOWN') st.title = '调用跑起来了但结果没回来（扩展被中断或宿主放弃等待）——副作用可能已发生，需要人工确认';
+  status.appendChild(st);
+  if (rec.resultBytes != null) {
+    const bytes = document.createElement('span');
+    bytes.className = 'muted';
+    bytes.textContent = ' · ' + formatBytes(rec.resultBytes);
+    status.appendChild(bytes);
+  }
+
+  const dur = document.createElement('td');
+  dur.className = 'time';
+  dur.textContent = fmtDuration(rec.durationMs);
+
+  tr.append(time, cap, params, status, dur);
+  return tr;
+}
+
+$('logSearch').addEventListener('input', () => { logLimit = LOG_PAGE; refreshLog({ force: true }); });
+$('logStatus').addEventListener('change', () => { logLimit = LOG_PAGE; refreshLog({ force: true }); });
+$('moreLog').addEventListener('click', () => { logLimit += LOG_PAGE; refreshLog({ force: true }); });
+
+$('exportLog').addEventListener('click', async () => {
+  const text = await log.exportJsonl({
+    capability: $('logSearch').value.trim(),
+    status: $('logStatus').value,
+  });
+  if (!text) { $('logMsg').textContent = '没有可导出的记录'; return; }
+  const url = URL.createObjectURL(new Blob([text], { type: 'application/x-ndjson' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = logFileName();
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  $('logMsg').textContent = `已导出 ${text.trimEnd().split('\n').length} 条（JSONL：一行一条，可直接用 jq 读）`;
+});
+
+$('clearLog').addEventListener('click', async () => {
+  if (!confirm('清空本机全部调用记录？导出的文件不受影响，此操作不可撤销。')) return;
+  await api.runtime.sendMessage({ type: 'log_clear' });
+  $('logMsg').textContent = '已清空';
+  logLimit = LOG_PAGE;
+  await refreshLog({ force: true });
+});
+
+$('logParams').addEventListener('change', async () => {
+  await storage.set({ logParams: $('logParams').checked });
+  $('logMsg').textContent = $('logParams').checked ? '之后的调用将记录参数' : '之后的新调用不再记录参数（已有记录不变）';
+});
+
+window.addEventListener('focus', () => refreshLog());
+
 // 浏览器用户脚本 API（userScripts）可用性探测：这是平台的注入能力，与 AgentScript 脚本格式无关。
 // Chrome 需 Allow User Scripts / 开发者模式；Firefox 为 optional permission，运行时请求。
 async function checkSetup() {
@@ -532,14 +707,17 @@ $('approveSelected').addEventListener('click', async () => {
 });
 
 (async () => {
-  const { concurrency = 4 } = await storage.get(['concurrency']);
+  const { concurrency = 4, logParams = true } = await storage.get(['concurrency', 'logParams']);
   $('concurrency').value = concurrency;
+  $('logParams').checked = logParams !== false;
   await checkSetup();
   const legacyResetAt = await store.takeLegacyResetNotice();
   if (legacyResetAt) $('installMsg').textContent = '检测到旧版本脚本数据（缺少命名空间标识），已按 1.0.0 之前的策略清空，请重新安装脚本。';
   await refreshScripts();
   await refreshStatus();
+  await refreshLog({ force: true });
   setInterval(refreshStatus, 3000);
+  setInterval(() => refreshLog(), 3000); // 数据变了才重绘（见 refreshLog 的签名判断）
 
   // 直达安装（ADR-0009）：横幅按钮打开的页面带 #install，取出后台暂存的源码直接进批准流程
   if (location.hash === '#install') {

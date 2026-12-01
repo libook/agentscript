@@ -68,7 +68,7 @@ function fakeChannel() {
   return {
     sent,
     sendResult(id, result) { sent.push({ type: 'result', id, result }); },
-    sendError(id, code, message) { sent.push({ type: 'error', id, code, message }); },
+    sendError(id, code, message, bytes) { sent.push({ type: 'error', id, code, message, bytes }); },
   };
 }
 
@@ -222,6 +222,8 @@ test('超大结果 → RESULT_TOO_LARGE', async (t) => {
   const { channel, engine } = await setup(t, { executeImpl: async () => [{ result: 'x'.repeat(1024 * 1024 + 1) }] });
   await engine.handleInvoke({ id: 'inv6', name: 'get-item', params: { id: 'a1' } });
   assert.equal(channel.sent[0].code, 'RESULT_TOO_LARGE');
+  // 被拒收的结果也要留下大小：用户问"为什么失败"，答案就是这个数字
+  assert.ok(channel.sent[0].bytes > 1024 * 1024, `bytes=${channel.sent[0].bytes}`);
 });
 
 test('孤儿 tab：执行中崩溃遗留记账，cleanupOrphans 清理', async (t) => {
