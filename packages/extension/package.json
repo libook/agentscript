@@ -1,0 +1,14 @@
+{
+  "name": "@agentscript/extension",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "test": "node --test \"test/*.test.js\"",
+    "build": "node build.js"
+  },
+  "dependencies": {
+    "@agentscript/core": "0.1.0",
+    "ws": "^8.18.0"
+  }
+}

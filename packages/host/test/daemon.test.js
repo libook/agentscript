@@ -1,0 +1,189 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createDaemon } from '../src/daemon.js';
+import WebSocket from 'ws';
+import { once } from 'node:events';
+
+const EXT_ORIGIN = 'chrome-extension://testext';
+
+async function startDaemon(t) {
+  const daemon = await createDaemon({ port: 0, stateDir: null });
+  t.after(() => daemon.close());
+  return daemon;
+}
+
+// 持续收集消息队列：once(ws,'message') 在消息已到达后会永久等待，必须常驻监听。
+function attach(ws) {
+  ws.__msgs = [];
+  ws.__waiters = [];
+  ws.on('message', (raw) => {
+    const m = JSON.parse(raw);
+    const w = ws.__waiters.shift();
+    if (w) w(m); else ws.__msgs.push(m);
+  });
+  return ws;
+}
+
+async function openWs(port, origin = EXT_ORIGIN) {
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/executor`, { origin });
+  await once(ws, 'open');
+  attach(ws); // open 之后挂监听，确保与服务端 hello_ok 的时序可控
+  return ws;
+}
+
+function nextMsg(ws) {
+  if (ws.__msgs.length) return Promise.resolve(ws.__msgs.shift());
+  return new Promise((resolve) => ws.__waiters.push(resolve));
+}
+
+const CAP = {
+  name: 'get-item', matches: ['https://example.com/items/*'],
+  entry: 'https://example.com/items/{{id}}', timeoutSeconds: 30, visible: false,
+  contract: { params: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] }, returns: null },
+};
+
+async function pairedExecutor(daemon, { name = 'chrome', capabilities = [CAP], concurrency = 4 } = {}) {
+  const token = daemon.createPairToken();
+  // 用户在配对页确认
+  const page = await openWs(daemon.port, `http://127.0.0.1:${daemon.port}`);
+  page.send(JSON.stringify({ type: 'pair', token }));
+  assert.equal((await nextMsg(page)).type, 'pair_confirmed');
+  // 扩展认领
+  const ws = await openWs(daemon.port);
+  ws.send(JSON.stringify({ type: 'pair', token, browser: 'chrome', name }));
+  const paired = await nextMsg(ws);
+  assert.equal(paired.type, 'paired');
+  ws.send(JSON.stringify({ type: 'hello', credential: paired.credential, capabilities, concurrency }));
+  assert.equal((await nextMsg(ws)).type, 'hello_ok');
+  page.close();
+  return { ws, credential: paired.credential, name: paired.name };
+}
+
+test('完整配对流程：页面确认 → 扩展认领 → hello 上线', async (t) => {
+  const daemon = await startDaemon(t);
+  const { name } = await pairedExecutor(daemon);
+  const status = daemon.status();
+  assert.equal(status.length, 1);
+  assert.equal(status[0].online, true);
+  assert.deepEqual(status[0].capabilities, ['get-item']);
+  assert.equal(name, 'chrome');
+});
+
+test('未经页面确认的令牌，扩展认领被拒', async (t) => {
+  const daemon = await startDaemon(t);
+  const token = daemon.createPairToken();
+  const ws = await openWs(daemon.port);
+  ws.send(JSON.stringify({ type: 'pair', token, browser: 'chrome' }));
+  assert.equal((await nextMsg(ws)).type, 'pair_rejected');
+  ws.close();
+});
+
+test('list 实时返回已连接执行器的能力', async (t) => {
+  const daemon = await startDaemon(t);
+  await pairedExecutor(daemon);
+  const caps = daemon.listCapabilities();
+  assert.equal(caps.length, 1);
+  assert.equal(caps[0].name, 'get-item');
+  assert.equal(caps[0].executor, 'chrome');
+});
+
+test('run：结果回传', async (t) => {
+  const daemon = await startDaemon(t);
+  const { ws } = await pairedExecutor(daemon);
+  const resultP = daemon.runCapability('get-item', { id: 'a1' });
+  const invoke = await nextMsg(ws);
+  assert.equal(invoke.type, 'invoke');
+  assert.equal(invoke.name, 'get-item');
+  ws.send(JSON.stringify({ type: 'result', id: invoke.id, result: { title: 'hello' } }));
+  const r = await resultP;
+  assert.deepEqual(r, { ok: true, result: { title: 'hello' } });
+});
+
+test('run：能力不存在 / 多执行器歧义', async (t) => {
+  const daemon = await startDaemon(t);
+  await pairedExecutor(daemon, { name: 'chrome' });
+  const missing = await daemon.runCapability('nope', {});
+  assert.equal(missing.error.code, 'CAPABILITY_NOT_FOUND');
+  const { ws: fws } = await pairedExecutor(daemon, { name: 'firefox' });
+  // 用客户端自己的 ws 引用（daemon 内部是服务端侧对象，不能挂客户端监听）
+  const invP = nextMsg(fws);
+  const okP = daemon.runCapability('get-item', { id: 'x' }, 'firefox');
+  const amb = await daemon.runCapability('get-item', { id: 'x' });
+  assert.equal(amb.error.code, 'AMBIGUOUS_CAPABILITY');
+  const invoke = await invP;
+  fws.send(JSON.stringify({ type: 'result', id: invoke.id, result: 1 }));
+  assert.equal((await okP).ok, true);
+});
+
+test('run：执行器错误与超大结果', async (t) => {
+  const daemon = await startDaemon(t);
+  const { ws } = await pairedExecutor(daemon);
+  const p1 = daemon.runCapability('get-item', { id: 'a' });
+  const inv1 = await nextMsg(ws);
+  ws.send(JSON.stringify({ type: 'invoke_error', id: inv1.id, code: 'URL_MISMATCH', message: '跳到登录页' }));
+  assert.equal((await p1).error.code, 'URL_MISMATCH');
+  const p2 = daemon.runCapability('get-item', { id: 'a' });
+  const inv2 = await nextMsg(ws);
+  ws.send(JSON.stringify({ type: 'result', id: inv2.id, result: 'x'.repeat(1024 * 1024 + 1) }));
+  assert.equal((await p2).error.code, 'RESULT_TOO_LARGE');
+});
+
+test('并发上限：第 5 个调用排队，完成一个后出队', async (t) => {
+  const daemon = await startDaemon(t);
+  const { ws } = await pairedExecutor(daemon, { concurrency: 4 });
+  const promises = [];
+  const invokes = [];
+  for (let i = 0; i < 5; i++) {
+    promises.push(daemon.runCapability('get-item', { id: String(i) }));
+    if (i < 4) invokes.push(await nextMsg(ws));
+  }
+  assert.equal(daemon.status()[0].running, 4);
+  assert.equal(daemon.status()[0].queued, 1);
+  ws.send(JSON.stringify({ type: 'result', id: invokes[0].id, result: 0 }));
+  const fifth = await nextMsg(ws); // 出队
+  assert.equal(fifth.type, 'invoke');
+  for (const inv of [...invokes.slice(1), fifth])
+    ws.send(JSON.stringify({ type: 'result', id: inv.id, result: 1 }));
+  const results = await Promise.all(promises);
+  assert.ok(results.every((r) => r.ok));
+});
+
+test('执行中掉线：宽限期内重连补交结果则成功', async (t) => {
+  const daemon = await startDaemon(t);
+  const { ws, credential } = await pairedExecutor(daemon);
+  const p = daemon.runCapability('get-item', { id: 'a' });
+  const invoke = await nextMsg(ws);
+  ws.close(); // 掉线
+  await new Promise((r) => setTimeout(r, 100));
+  const ws2 = await openWs(daemon.port);
+  ws2.send(JSON.stringify({ type: 'hello', credential, capabilities: [CAP] }));
+  await nextMsg(ws2);
+  ws2.send(JSON.stringify({ type: 'result', id: invoke.id, result: { late: true } }));
+  assert.deepEqual(await p, { ok: true, result: { late: true } });
+  ws2.close();
+});
+
+test('排队中掉线：立即 EXECUTOR_OFFLINE（未执行）', async (t) => {
+  const daemon = await startDaemon(t);
+  const { ws } = await pairedExecutor(daemon, { concurrency: 1 });
+  const p1 = daemon.runCapability('get-item', { id: '1' });
+  await nextMsg(ws);
+  const p2 = daemon.runCapability('get-item', { id: '2' }); // 排队
+  ws.close();
+  const r2 = await p2;
+  assert.equal(r2.error.code, 'EXECUTOR_OFFLINE');
+  assert.match(r2.error.message, /未执行/);
+  // p1 走宽限，直接等它超时太久——用 unpair 之外的方式：等宽限（测试里缩短不了，跳过等待，标记清理）
+  daemon.state.pending.forEach((pend) => { clearTimeout(pend.timer); clearTimeout(pend.graceTimer); pend.resolve({ ok: false, error: { code: 'EXECUTOR_OFFLINE', message: 'test cleanup' } }); });
+  daemon.state.pending.clear();
+});
+
+test('unpair：凭据失效，重连被拒', async (t) => {
+  const daemon = await startDaemon(t);
+  const { credential, name } = await pairedExecutor(daemon);
+  assert.equal(daemon.unpair(name), true);
+  const ws = await openWs(daemon.port);
+  ws.send(JSON.stringify({ type: 'hello', credential, capabilities: [] }));
+  assert.equal((await nextMsg(ws)).type, 'hello_rejected');
+  ws.close();
+});

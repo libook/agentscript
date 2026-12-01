@@ -1,0 +1,340 @@
+// 宿主守护进程：WebSocket 通道 + 配对 + 调用路由 + 并发调度。
+// 决策依据：docs/adr/0001（无契约缓存）、0002（通道/配对/重连/宽限）。
+import http from 'node:http';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { WebSocketServer } from 'ws';
+import {
+  DEFAULT_PORT, PROTOCOL_VERSION, RESULT_LIMIT_BYTES, DEFAULT_CONCURRENCY,
+  OFFLINE_GRACE_MS, PAIR_TOKEN_TTL_MS,
+} from './protocol.js';
+import { pairPageHtml } from './pair-page.js';
+import { ensureIpcToken, handleIpcRequest } from './ipc.js';
+
+const EXTENSION_ORIGIN_RE = /^(chrome-extension|moz-extension|safari-web-extension):\/\/[a-z0-9-]+$/i;
+
+export function defaultStateDir() {
+  return path.join(os.homedir(), '.agentscript');
+}
+
+export async function createDaemon({ port = DEFAULT_PORT, stateDir = defaultStateDir() } = {}) {
+  const state = {
+    credentials: new Map(), // token -> { name, browser, createdAt }
+    pairTokens: new Map(),  // token -> expiresAt
+    pendingPairs: new Map(), // token -> { expiresAt }（页面已确认、等扩展认领）
+    pairedByToken: new Map(), // token -> { name }（供配对页轮询确认）
+    executors: new Map(),   // name -> executor record
+    pending: new Map(),     // invocationId -> pending record
+    log: [],
+  };
+  if (stateDir) {
+    fs.mkdirSync(stateDir, { recursive: true });
+    const credFile = path.join(stateDir, 'credentials.json');
+    if (fs.existsSync(credFile)) {
+      for (const [token, rec] of Object.entries(JSON.parse(fs.readFileSync(credFile, 'utf8'))))
+        state.credentials.set(token, rec);
+    }
+  }
+  const saveCredentials = () => {
+    if (!stateDir) return;
+    fs.writeFileSync(
+      path.join(stateDir, 'credentials.json'),
+      JSON.stringify(Object.fromEntries(state.credentials), null, 2),
+    );
+  };
+  const log = (event, detail) => {
+    state.log.push({ at: new Date().toISOString(), event, detail });
+    if (state.log.length > 500) state.log.shift();
+  };
+
+  const ipcToken = stateDir ? ensureIpcToken(stateDir) : null;
+
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    if (url.pathname.startsWith('/ipc/')) {
+      if (!ipcToken) { res.writeHead(404).end(); return; }
+      if (handleIpcRequest(req, res, url, daemonApi, ipcToken)) return;
+      res.writeHead(404).end();
+      return;
+    }
+    if (url.pathname === '/pair-status') {
+      const token = url.searchParams.get('token') ?? '';
+      const rec = state.pairedByToken.get(token);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(rec ? { paired: true, name: rec.name } : { paired: false }));
+    } else if (url.pathname === '/pair') {
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Security-Policy': "frame-ancestors 'none'; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'",
+        'X-Frame-Options': 'DENY',
+      });
+      res.end(pairPageHtml());
+    } else {
+      res.writeHead(404).end();
+    }
+  });
+
+  const wss = new WebSocketServer({
+    server,
+    path: '/executor',
+    // 配对连接来自宿主自己的配对页（http://127.0.0.1），仅可发 pair 消息；
+    // 认证后的执行器连接必须来自扩展 Origin。
+    verifyClient: ({ origin }) =>
+      EXTENSION_ORIGIN_RE.test(origin ?? '') || /^http:\/\/127\.0\.0\.1(:\d+)?$/.test(origin ?? ''),
+  });
+
+  wss.on('connection', (ws, req) => {
+    const origin = req.headers.origin ?? '';
+
+    ws.on('message', (raw) => {
+      let msg;
+      try { msg = JSON.parse(raw); } catch { return; }
+      handleMessage(ws, msg, origin).catch((e) => log('handler_error', String(e)));
+    });
+    ws.on('close', () => {
+      const ex = ws.__executor;
+      if (ex && ex.ws === ws) {
+        ex.ws = null;
+        ex.online = false;
+        log('executor_offline', ex.name);
+        onExecutorOffline(ex);
+      }
+    });
+
+    async function handleMessage(ws, msg, origin) {
+      const fromPairPage = /^http:\/\/127\.0\.0\.1(:\d+)?$/.test(origin);
+      if (fromPairPage && msg.type !== 'pair')
+        return send(ws, { type: 'error', code: 'UNAUTHORIZED', message: '配对页连接只能发起配对' });
+      switch (msg.type) {
+        case 'pair': return handlePair(ws, msg, origin);
+        case 'hello': return handleHello(ws, msg);
+        case 'result': return handleResult(msg);
+        case 'invoke_error': return handleInvokeError(msg);
+        case 'pong': return;
+        default:
+          if (!ws.__executor) return send(ws, { type: 'error', code: 'UNAUTHORIZED', message: '未认证连接只能发起配对' });
+          return send(ws, { type: 'error', code: 'UNKNOWN_MESSAGE', message: msg.type });
+      }
+    }
+  });
+
+  function send(ws, msg) {
+    if (ws && ws.readyState === ws.OPEN) ws.send(JSON.stringify(msg));
+  }
+
+  // ---- 配对 ----
+  function createPairToken() {
+    const token = crypto.randomBytes(24).toString('base64url');
+    state.pairTokens.set(token, Date.now() + PAIR_TOKEN_TTL_MS);
+    return token;
+  }
+
+  function handlePair(ws, msg, origin) {
+    const fromPairPage = /^http:\/\/127\.0\.0\.1(:\d+)?$/.test(origin);
+    if (fromPairPage) {
+      // 第一步：人在配对页确认。令牌保持有效，转入"待扩展认领"。
+      const expires = state.pairTokens.get(msg.token);
+      if (!expires || expires < Date.now())
+        return send(ws, { type: 'pair_rejected', message: '配对令牌无效或已过期，请重新运行 agentscript pair' });
+      state.pendingPairs.set(msg.token, { expiresAt: expires });
+      log('pair_confirmed_by_user', null);
+      return send(ws, { type: 'pair_confirmed' });
+    }
+    // 第二步：扩展认领已确认的令牌。
+    const pending = state.pendingPairs.get(msg.token);
+    if (!pending || pending.expiresAt < Date.now()) {
+      log('pair_rejected', '令牌未经用户确认或已过期');
+      return send(ws, { type: 'pair_rejected', message: '配对令牌未经确认或已过期。请先在浏览器打开 agentscript pair 给出的链接并点击确认' });
+    }
+    state.pendingPairs.delete(msg.token);
+    state.pairTokens.delete(msg.token); // 一次性
+    const credential = crypto.randomBytes(32).toString('base64url');
+    const browser = String(msg.browser ?? 'unknown').slice(0, 32);
+    let name = String(msg.name ?? browser).slice(0, 64);
+    let n = 2;
+    const taken = new Set([...state.credentials.values()].map((c) => c.name));
+    while (taken.has(name)) name = `${browser}-${n++}`;
+    state.credentials.set(credential, { name, browser, createdAt: new Date().toISOString() });
+    state.pairedByToken.set(msg.token, { name });
+    saveCredentials();
+    log('paired', name);
+    send(ws, { type: 'paired', credential, name, protocol: PROTOCOL_VERSION });
+  }
+
+  function handleHello(ws, msg) {
+    const rec = state.credentials.get(msg.credential);
+    if (!rec) {
+      log('hello_rejected', '凭据无效');
+      return send(ws, { type: 'hello_rejected', message: '凭据已失效，请重新配对' });
+    }
+    const existing = state.executors.get(rec.name);
+    const executor = existing ?? {
+      name: rec.name, browser: rec.browser, online: false, ws: null,
+      concurrency: DEFAULT_CONCURRENCY, running: 0, queue: [], capabilities: [],
+    };
+    if (existing?.ws && existing.ws !== ws) existing.ws.close();
+    executor.ws = ws;
+    executor.online = true;
+    executor.capabilities = Array.isArray(msg.capabilities) ? msg.capabilities : [];
+    executor.concurrency = clampConcurrency(msg.concurrency);
+    state.executors.set(rec.name, executor);
+    // 反查：ws -> executor（闭包绑定）
+    bindExecutor(ws, executor);
+    log('executor_online', rec.name);
+    send(ws, { type: 'hello_ok', name: rec.name, protocol: PROTOCOL_VERSION });
+    pumpQueue(executor);
+  }
+
+  function bindExecutor(ws, executor) {
+    // 将 executor 绑定到 connection 闭包：通过 ws 上的标记
+    ws.__executor = executor;
+  }
+
+  function clampConcurrency(v) {
+    const n = Number(v);
+    return Number.isInteger(n) && n >= 1 && n <= 64 ? n : DEFAULT_CONCURRENCY;
+  }
+
+  // ---- 调用 ----
+  function listCapabilities() {
+    const out = [];
+    for (const ex of state.executors.values()) {
+      if (!ex.online) continue;
+      for (const cap of ex.capabilities) out.push({ ...cap, browser: ex.browser, executor: ex.name });
+    }
+    return out;
+  }
+
+  function resolveExecutor(name, browser) {
+    const online = [...state.executors.values()].filter((e) => e.online);
+    if (browser) {
+      const ex = online.find((e) => e.name === browser || e.browser === browser);
+      return ex ? { executor: ex } : { error: { code: 'EXECUTOR_OFFLINE', message: `执行器 ${browser} 未连接` } };
+    }
+    const matches = online.filter((e) => e.capabilities.some((c) => c.name === name));
+    if (matches.length === 0) {
+      const anyOffline = [...state.executors.values()].some((e) => !e.online);
+      return { error: { code: 'CAPABILITY_NOT_FOUND', message: `没有已连接执行器提供能力 ${name}${anyOffline ? '（有执行器离线）' : ''}` } };
+    }
+    if (matches.length > 1)
+      return { error: { code: 'AMBIGUOUS_CAPABILITY', message: `能力 ${name} 在多个执行器上可用：${matches.map((e) => e.name).join(', ')}，请用 --browser 指定` } };
+    return { executor: matches[0] };
+  }
+
+  function runCapability(name, params, browser) {
+    return new Promise((resolve) => {
+      const { executor, error } = resolveExecutor(name, browser);
+      if (error) return resolve({ ok: false, error });
+      const id = crypto.randomUUID();
+      const cap = executor.capabilities.find((c) => c.name === name);
+      const pending = { id, name, params, executor, resolve, timer: null, graceTimer: null, dispatched: false, timeoutSeconds: cap?.timeoutSeconds ?? 30 };
+      state.pending.set(id, pending);
+      executor.queue.push(pending);
+      pumpQueue(executor);
+    });
+  }
+
+  function pumpQueue(executor) {
+    while (executor.online && executor.running < executor.concurrency && executor.queue.length > 0) {
+      const pending = executor.queue.shift();
+      pending.dispatched = true;
+      executor.running++;
+      pending.timer = setTimeout(() => {
+        finish(pending.id, { ok: false, error: { code: 'TIMEOUT', message: `能力执行超过超时上限` } });
+        send(executor.ws, { type: 'cancel', id: pending.id });
+      }, (pending.timeoutSeconds ?? 30) * 1000 + 15_000); // 页面开销余量
+      send(executor.ws, { type: 'invoke', id: pending.id, name: pending.name, params: pending.params });
+    }
+  }
+
+  function finish(id, reply) {
+    const pending = state.pending.get(id);
+    if (!pending) return;
+    state.pending.delete(id);
+    clearTimeout(pending.timer);
+    clearTimeout(pending.graceTimer);
+    if (pending.dispatched) pending.executor.running = Math.max(0, pending.executor.running - 1);
+    else pending.executor.queue = pending.executor.queue.filter((p) => p.id !== id);
+    pumpQueue(pending.executor);
+    pending.resolve(reply);
+  }
+
+  function handleResult(msg) {
+    const pending = state.pending.get(msg.id);
+    if (!pending) return;
+    const json = JSON.stringify(msg.result ?? null);
+    if (Buffer.byteLength(json, 'utf8') > RESULT_LIMIT_BYTES)
+      return finish(msg.id, { ok: false, error: { code: 'RESULT_TOO_LARGE', message: '结果超过 1 MiB 上限' } });
+    finish(msg.id, { ok: true, result: msg.result ?? null });
+  }
+
+  function handleInvokeError(msg) {
+    finish(msg.id, { ok: false, error: { code: msg.code ?? 'SCRIPT_ERROR', message: msg.message ?? '' } });
+  }
+
+  function onExecutorOffline(executor) {
+    // 执行中掉线：10s 宽限等重连补交结果（ADR-0002）
+    for (const pending of state.pending.values()) {
+      if (pending.executor !== executor || !pending.dispatched || pending.graceTimer) continue;
+      pending.graceTimer = setTimeout(() => {
+        finish(pending.id, {
+          ok: false,
+          error: { code: 'EXECUTOR_OFFLINE', message: '执行器掉线且宽限期内未恢复。结果未知：副作用可能已发生，请勿盲目重试写操作' },
+        });
+      }, OFFLINE_GRACE_MS);
+    }
+    // 排队中的调用直接失败
+    for (const pending of [...executor.queue]) {
+      finish(pending.id, { ok: false, error: { code: 'EXECUTOR_OFFLINE', message: '执行器离线，调用未执行' } });
+    }
+  }
+
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, '127.0.0.1', resolve);
+  });
+  const actualPort = server.address().port;
+
+  const daemonApi = {
+    port: actualPort,
+    state,
+    listCapabilities,
+    runCapability,
+    createPairToken,
+    pairUrl: (token) => `http://127.0.0.1:${actualPort}/pair#token=${token}`,
+    status: () => [...state.executors.values()].map((e) => ({
+      name: e.name, browser: e.browser, online: e.online,
+      running: e.running, queued: e.queue.length, concurrency: e.concurrency,
+      capabilities: e.capabilities.map((c) => c.name),
+    })),
+    unpair: (name) => {
+      let removed = false;
+      for (const [token, rec] of state.credentials) {
+        if (rec.name === name) { state.credentials.delete(token); removed = true; }
+      }
+      if (removed) {
+        saveCredentials();
+        const ex = state.executors.get(name);
+        if (ex?.ws) ex.ws.close();
+        state.executors.delete(name);
+        log('unpaired', name);
+      }
+      return removed;
+    },
+    setConcurrency: (name, n) => {
+      const ex = state.executors.get(name);
+      if (!ex) return false;
+      ex.concurrency = clampConcurrency(n);
+      pumpQueue(ex);
+      return true;
+    },
+    close: async () => {
+      for (const ws of wss.clients) ws.terminate();
+      wss.close();
+      await new Promise((r) => server.close(r));
+    },
+  };
+  return daemonApi;
+}

@@ -1,0 +1,159 @@
+// 执行器通道客户端：连接、配对认领、hello、指数退避重连（ADR-0002）。
+// 与宿主协议见 packages/host/src/protocol.js（常量在此复制，扩展不依赖 npm 包）。
+export const RECONNECT_BASE_MS = 1000;
+export const RECONNECT_CAP_MS = 30_000;
+
+export function detectBrowser() {
+  const ua = globalThis.navigator?.userAgent ?? '';
+  if (/Edg\//.test(ua)) return 'edge';
+  if (/Firefox\//.test(ua)) return 'firefox';
+  if (/Chrome\//.test(ua)) return 'chrome';
+  return 'unknown';
+}
+
+// storage 抽象：chrome.storage.local 的 Promise 包装（测试可注入内存实现）
+export function memoryStorage(initial = {}) {
+  const data = { ...initial };
+  return {
+    async get(keys) {
+      const out = {};
+      for (const k of [].concat(keys)) if (k in data) out[k] = data[k];
+      return out;
+    },
+    async set(obj) { Object.assign(data, obj); },
+    async remove(keys) { for (const k of [].concat(keys)) delete data[k]; },
+  };
+}
+
+export class ChannelClient {
+  constructor({ port = 19420, storage, WebSocketImpl = WebSocket, browser = detectBrowser(), onInvoke, onStatus, onPaired, logger = () => {} }) {
+    this.port = port;
+    this.storage = storage;
+    this.WebSocketImpl = WebSocketImpl;
+    this.browser = browser;
+    this.onInvoke = onInvoke ?? (() => {});
+    this.onStatus = onStatus ?? (() => {});
+    this.onPaired = onPaired ?? (() => {});
+    this.log = logger;
+    this.ws = null;
+    this.state = 'idle'; // idle | connecting | online | needs_pairing | rejected
+    this.retryDelay = RECONNECT_BASE_MS;
+    this.retryTimer = null;
+    this.capabilities = [];
+    this.concurrency = 4;
+    this.stopped = false;
+  }
+
+  async start() {
+    this.stopped = false;
+    const { credential } = await this.storage.get(['credential']);
+    if (!credential) { this.setState('needs_pairing'); return; }
+    this.connect();
+  }
+
+  stop() {
+    this.stopped = true;
+    clearTimeout(this.retryTimer);
+    this.ws?.close();
+    this.setState('idle');
+  }
+
+  setState(s) { this.state = s; this.onStatus(s); }
+
+  setCapabilities(capabilities, concurrency) {
+    this.capabilities = capabilities;
+    if (concurrency) this.concurrency = concurrency;
+    if (this.state === 'online') this.sendHello();
+  }
+
+  connect() {
+    if (this.stopped) return;
+    this.setState('connecting');
+    let ws;
+    try {
+      ws = new this.WebSocketImpl(`ws://127.0.0.1:${this.port}/executor`);
+    } catch (e) { this.scheduleRetry(); return; }
+    this.ws = ws;
+    ws.onopen = () => { this.retryDelay = RECONNECT_BASE_MS; this.sendHello(); };
+    ws.onmessage = async (ev) => {
+      let msg;
+      try { msg = JSON.parse(ev.data); } catch { return; }
+      await this.handleMessage(msg);
+    };
+    ws.onclose = () => {
+      if (this.ws !== ws) return;
+      this.ws = null;
+      if (this.state === 'rejected') return; // 凭据失效：停止重试，等人重新配对
+      if (!this.stopped) this.scheduleRetry();
+    };
+    ws.onerror = () => { try { ws.close(); } catch {} };
+  }
+
+  scheduleRetry() {
+    if (this.stopped || this.state === 'rejected' || this.state === 'needs_pairing') return;
+    this.setState('offline_wait');
+    const delay = this.retryDelay;
+    this.retryDelay = Math.min(this.retryDelay * 2, RECONNECT_CAP_MS);
+    this.log(`reconnect in ${delay}ms`);
+    this.retryTimer = setTimeout(() => this.connect(), delay);
+  }
+
+  async sendHello() {
+    const { credential } = await this.storage.get(['credential']);
+    if (!credential) { this.setState('needs_pairing'); this.ws?.close(); return; }
+    this.send({ type: 'hello', credential, capabilities: this.capabilities, concurrency: this.concurrency });
+  }
+
+  send(msg) {
+    if (this.ws?.readyState === 1) this.ws.send(JSON.stringify(msg));
+  }
+
+  async handleMessage(msg) {
+    switch (msg.type) {
+      case 'hello_ok':
+        this.setState('online');
+        await this.storage.set({ executorName: msg.name });
+        break;
+      case 'hello_rejected':
+        this.log('credential rejected');
+        await this.storage.remove(['credential']);
+        this.setState('rejected');
+        this.ws?.close();
+        break;
+      case 'paired':
+        await this.storage.set({ credential: msg.credential, executorName: msg.name });
+        this.onPaired(msg.name);
+        this.sendHello();
+        break;
+      case 'pair_rejected':
+        this.log('pair rejected: ' + msg.message);
+        this.onStatus('pair_failed', msg.message);
+        break;
+      case 'invoke':
+        this.onInvoke(msg);
+        break;
+      case 'cancel':
+        this.onInvoke({ ...msg, cancelled: true });
+        break;
+    }
+  }
+
+  // 认领用户已在配对页确认的令牌（扩展侧发起，Origin 为扩展）
+  claimPairToken(token) {
+    const doClaim = () => this.send({ type: 'pair', token, browser: this.browser });
+    if (this.state === 'online' || this.ws?.readyState === 1) { doClaim(); return; }
+    // 未连接（尚无凭据）时先建连接
+    const ws = new this.WebSocketImpl(`ws://127.0.0.1:${this.port}/executor`);
+    this.ws = ws;
+    ws.onopen = doClaim;
+    ws.onmessage = async (ev) => {
+      let msg; try { msg = JSON.parse(ev.data); } catch { return; }
+      await this.handleMessage(msg);
+    };
+    ws.onclose = () => { if (this.ws === ws) { this.ws = null; if (!this.stopped && this.state !== 'rejected') this.scheduleRetry(); } };
+    ws.onerror = () => { try { ws.close(); } catch {} };
+  }
+
+  sendResult(id, result) { this.send({ type: 'result', id, result }); }
+  sendError(id, code, message) { this.send({ type: 'invoke_error', id, code, message }); }
+}

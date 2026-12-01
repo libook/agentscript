@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>AgentScript 配对</title>
+<style>
+body { font-family: system-ui, sans-serif; max-width: 32rem; margin: 4rem auto; padding: 0 1rem; line-height: 1.6; }
+button { font-size: 1rem; padding: .5rem 1.5rem; cursor: pointer; }
+code { background: #f0f0f0; padding: .1rem .4rem; border-radius: 4px; }
+#status { margin-top: 1rem; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<h1>连接 AgentScript 桌面端</h1>
+<p>此页面由本机 AgentScript 宿主进程提供，用于确认这次配对是你本人发起的。</p>
+<ol>
+<li>确认已安装 AgentScript 浏览器扩展。</li>
+<li>点击下方<strong>确认连接</strong>。</li>
+<li>打开 AgentScript 扩展的选项页，配对会自动完成（扩展在本机监听此确认）。</li>
+</ol>
+<button id="confirm">确认连接</button>
+<div id="status"></div>
+<script>
+(function () {
+  var status = document.getElementById('status');
+  var btn = document.getElementById('confirm');
+  if (window.top !== window.self) {
+    btn.disabled = true;
+    status.textContent = '此页面不允许被嵌入其他页面。';
+    return;
+  }
+  var token = new URLSearchParams(location.hash.slice(1)).get('token');
+  if (!token) {
+    btn.disabled = true;
+    status.textContent = '链接中没有配对令牌。请运行 agentscript pair 获取新链接。';
+    return;
+  }
+  btn.addEventListener('click', function () {
+    btn.disabled = true;
+    // 经宿主 WebSocket 提交确认（配对页 Origin 仅允许 pair 消息）。
+    var ws = new WebSocket('ws://' + location.host + '/executor');
+    ws.onopen = function () {
+      ws.send(JSON.stringify({ type: 'pair', token: token, browser: 'pair-page' }));
+    };
+    ws.onmessage = function (ev) {
+      var msg = JSON.parse(ev.data);
+      if (msg.type === 'pair_confirmed') {
+        // 通知已安装扩展的 content script 认领令牌（window.postMessage 跨 world 可达）
+        window.postMessage({ agentscriptPairToken: token }, window.location.origin);
+        status.textContent = '已确认。等待浏览器扩展完成连接…\n若长时间无响应，请打开扩展选项页检查连接状态。';
+        poll();
+      } else if (msg.type === 'pair_rejected') {
+        status.textContent = msg.message;
+        ws.close();
+      }
+    };
+    ws.onerror = function () { status.textContent = '无法连接宿主进程。'; btn.disabled = false; };
+  });
+  function poll() {
+    var start = Date.now();
+    var timer = setInterval(function () {
+      fetch('/pair-status?token=' + encodeURIComponent(token)).then(function (r) { return r.json(); }).then(function (s) {
+        if (s.paired) {
+          clearInterval(timer);
+          status.textContent = '配对成功：' + s.name + '。可以关闭此页面。';
+        } else if (Date.now() - start > 300000) {
+          clearInterval(timer);
+          status.textContent = '等待扩展超时。请打开扩展选项页重试，或重新运行 agentscript pair。';
+        }
+      }).catch(function () {});
+    }, 1500);
+  }
+})();
+</script>
+</body>
+</html>

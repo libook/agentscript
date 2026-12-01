@@ -1,0 +1,100 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import WebSocket from 'ws';
+import { once } from 'node:events';
+
+const exec = promisify(execFile);
+const CLI = fileURLToPath(new URL('../bin/agentscript.js', import.meta.url));
+const CAP = {
+  name: 'get-item', matches: ['https://example.com/items/*'],
+  entry: 'https://example.com/items/{{id}}', timeoutSeconds: 30, visible: false,
+  contract: { params: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] }, returns: null },
+};
+
+async function cli(args, env) {
+  try {
+    const { stdout } = await exec(process.execPath, [CLI, ...args], { env: { ...process.env, ...env }, timeout: 30000 });
+    return { json: JSON.parse(stdout), code: 0 };
+  } catch (e) {
+    return { json: JSON.parse(e.stdout ?? '{}'), code: e.code };
+  }
+}
+
+test('CLI 全链路：自动拉起宿主 → pair → 执行器接入 → list → run', async (t) => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentscript-test-'));
+  const port = 20000 + Math.floor(Math.random() * 20000);
+  const env = { AGENTSCRIPT_STATE_DIR: stateDir, AGENTSCRIPT_PORT: String(port) };
+  t.after(async () => {
+    // 停掉守护进程
+    try {
+      const pid = Number(fs.readFileSync(path.join(stateDir, 'daemon.pid'), 'utf8'));
+      process.kill(pid);
+    } catch {}
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  });
+
+  // status 自动拉起宿主
+  const st = await cli(['status'], env);
+  assert.equal(st.code, 0);
+  assert.deepEqual(st.json.result, []);
+
+  // pair 生成链接
+  const pair = await cli(['pair'], env);
+  assert.equal(pair.code, 0);
+  const url = new URL(pair.json.result.url);
+  const token = new URLSearchParams(url.hash.slice(1)).get('token');
+  assert.ok(token);
+
+  // 模拟用户页面确认 + 扩展认领 + hello
+  const page = new WebSocket(`ws://127.0.0.1:${port}/executor`, { origin: `http://127.0.0.1:${port}` });
+  await once(page, 'open');
+  page.send(JSON.stringify({ type: 'pair', token }));
+  await once(page, 'message');
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/executor`, { origin: 'chrome-extension://testext' });
+  await once(ws, 'open');
+  const msgs = [];
+  const waiters = [];
+  ws.on('message', (raw) => { const m = JSON.parse(raw); const w = waiters.shift(); if (w) w(m); else msgs.push(m); });
+  const next = () => msgs.length ? Promise.resolve(msgs.shift()) : new Promise((r) => waiters.push(r));
+  ws.send(JSON.stringify({ type: 'pair', token, browser: 'chrome', name: 'chrome' }));
+  const paired = await next();
+  assert.equal(paired.type, 'paired');
+  ws.send(JSON.stringify({ type: 'hello', credential: paired.credential, capabilities: [CAP], concurrency: 4 }));
+  await next();
+  page.close();
+
+  // list
+  const list = await cli(['list'], env);
+  assert.equal(list.code, 0);
+  assert.equal(list.json.result[0].name, 'get-item');
+
+  // run（异步回结果）
+  const runP = cli(['run', 'get-item', '--params', '{"id":"a1"}'], env);
+  const invoke = await next();
+  assert.equal(invoke.type, 'invoke');
+  ws.send(JSON.stringify({ type: 'result', id: invoke.id, result: { title: 'T' } }));
+  const run = await runP;
+  assert.equal(run.code, 0);
+  assert.deepEqual(run.json, { ok: true, result: { title: 'T' } });
+
+  // 参数非法 JSON → INVALID_PARAMS 退出码 1
+  const bad = await cli(['run', 'get-item', '--params', '{oops'], env);
+  assert.equal(bad.code, 1);
+  assert.equal(bad.json.error.code, 'INVALID_PARAMS');
+
+  // 能力不存在 → 退出码 1
+  const missing = await cli(['run', 'nope'], env);
+  assert.equal(missing.code, 1);
+  assert.equal(missing.json.error.code, 'CAPABILITY_NOT_FOUND');
+
+  // unpair
+  const un = await cli(['unpair', 'chrome'], env);
+  assert.equal(un.code, 0);
+  ws.close();
+});

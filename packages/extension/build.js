@@ -1,0 +1,35 @@
+// 构建：esbuild 打包 background/options/pair-listener，复制 manifest 与 html。
+// 产物 dist/chrome 与 dist/firefox（manifest 差异：userScripts 权限位置、background 形态）。
+import esbuild from 'esbuild';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = path.dirname(fileURLToPath(import.meta.url));
+const src = path.join(root, 'src');
+
+for (const target of ['chrome', 'firefox']) {
+  const out = path.join(root, 'dist', target);
+  fs.mkdirSync(out, { recursive: true });
+  await esbuild.build({
+    entryPoints: ['options.js', 'pair-listener.js'].map((f) => path.join(src, f)),
+    outdir: out,
+    bundle: true,
+    format: 'esm',
+    target: target === 'firefox' ? 'firefox136' : 'chrome135',
+    logLevel: 'info',
+  });
+  // MV3 service worker 对 ESM 支持不一（Firefox 后台脚本用 import 需 type:module，
+  // Chrome SW 支持 module 但打包成 iife 最稳）：background 统一 iife 单文件。
+  await esbuild.build({
+    entryPoints: [path.join(src, 'background.js')],
+    outdir: out,
+    bundle: true,
+    format: 'iife',
+    target: target === 'firefox' ? 'firefox136' : 'chrome135',
+    logLevel: 'info',
+  });
+  fs.copyFileSync(path.join(src, `manifest.${target}.json`), path.join(out, 'manifest.json'));
+  fs.copyFileSync(path.join(src, 'options.html'), path.join(out, 'options.html'));
+}
+console.log('built dist/chrome and dist/firefox');

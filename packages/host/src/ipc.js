@@ -1,0 +1,72 @@
+// CLI 与宿主的本地 IPC：HTTP over 127.0.0.1，与 WebSocket 同端口。
+// 仅回环 + 随机 IPC 令牌（stateDir/ipc-token，CLI 与宿主同用户可读）。
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+
+export function ensureIpcToken(stateDir) {
+  const file = path.join(stateDir, 'ipc-token');
+  if (fs.existsSync(file)) return fs.readFileSync(file, 'utf8').trim();
+  const token = crypto.randomBytes(24).toString('base64url');
+  fs.writeFileSync(file, token, { mode: 0o600 });
+  return token;
+}
+
+// 挂到 createDaemon 返回的 http server 上（在 daemon.js 内调用）
+export function handleIpcRequest(req, res, url, daemon, ipcToken) {
+  if (req.headers['x-agentscript-ipc'] !== ipcToken) {
+    res.writeHead(403, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: false, error: { code: 'SYSTEM', message: 'IPC 令牌无效' } }));
+    return true;
+  }
+  const reply = (obj) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(obj));
+  };
+  if (url.pathname === '/ipc/list' && req.method === 'GET') {
+    reply({ ok: true, result: daemon.listCapabilities() });
+    return true;
+  }
+  if (url.pathname === '/ipc/status' && req.method === 'GET') {
+    reply({ ok: true, result: daemon.status() });
+    return true;
+  }
+  if (url.pathname === '/ipc/pair' && req.method === 'POST') {
+    const token = daemon.createPairToken();
+    reply({ ok: true, result: { url: daemon.pairUrl(token), expiresInMinutes: 5 } });
+    return true;
+  }
+  if (url.pathname === '/ipc/unpair' && req.method === 'POST') {
+    readBody(req).then((body) => {
+      const removed = daemon.unpair(body.name);
+      reply(removed
+        ? { ok: true, result: { unpaired: body.name } }
+        : { ok: false, error: { code: 'SYSTEM', message: `没有名为 ${body.name} 的配对` } });
+    });
+    return true;
+  }
+  if (url.pathname === '/ipc/run' && req.method === 'POST') {
+    readBody(req).then(async (body) => {
+      const r = await daemon.runCapability(body.name, body.params ?? {}, body.browser);
+      reply(r);
+    });
+    return true;
+  }
+  if (url.pathname === '/ipc/concurrency' && req.method === 'POST') {
+    readBody(req).then((body) => {
+      const ok = daemon.setConcurrency(body.name, body.concurrency);
+      reply(ok ? { ok: true, result: true } : { ok: false, error: { code: 'SYSTEM', message: '执行器不存在' } });
+    });
+    return true;
+  }
+  return false;
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let data = '';
+    req.on('data', (c) => { data += c; if (data.length > 4 * 1024 * 1024) req.destroy(); });
+    req.on('end', () => { try { resolve(JSON.parse(data || '{}')); } catch (e) { reject(e); } });
+    req.on('error', reject);
+  });
+}

@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "AgentScript Executor",
+  "version": "0.1.0",
+  "description": "受控执行用户预配置脚本，供桌面 Agent 经 AgentScript 宿主调用。",
+  "permissions": ["tabs", "storage", "alarms", "userScripts"],
+  "host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "background.js" },
+  "options_ui": { "page": "options.html", "open_in_tab": true },
+  "action": { "default_title": "AgentScript" },
+  "content_scripts": [
+    {
+      "matches": ["http://127.0.0.1/*"],
+      "js": ["pair-listener.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "browser_specific_settings": {
+    "gecko": { "id": "agentscript@agentscript.local", "strict_min_version": "136.0" }
+  }
+}

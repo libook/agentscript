@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>AgentScript</title>
+<style>
+body { font-family: system-ui, sans-serif; max-width: 46rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.6; }
+section { border: 1px solid #ccc; border-radius: 8px; padding: 1rem; margin-bottom: 1rem; }
+textarea { width: 100%; height: 10rem; font-family: monospace; font-size: .85rem; box-sizing: border-box; }
+button { padding: .4rem 1rem; cursor: pointer; margin-right: .5rem; }
+table { border-collapse: collapse; width: 100%; }
+td, th { border: 1px solid #ddd; padding: .3rem .6rem; text-align: left; font-size: .9rem; }
+.card { background: #f7f7f7; border-radius: 6px; padding: .8rem; margin-top: .6rem; }
+.warn { color: #a00; font-weight: bold; }
+pre { background: #f0f0f0; padding: .6rem; overflow: auto; max-height: 20rem; font-size: .8rem; }
+#conn.online { color: #0a0; } #conn.offline { color: #a00; }
+</style>
+</head>
+<body>
+<h1>AgentScript 执行器</h1>
+
+<section>
+<h2>连接状态</h2>
+<p>状态：<span id="conn">检查中…</span>　执行中任务：<span id="queue">-</span></p>
+<button id="reconnect">重新连接</button>
+<button id="openPair">打开配对页</button>
+<p id="setupHint" hidden class="warn"></p>
+</section>
+
+<section>
+<h2>安装脚本</h2>
+<p>选择本地 <code>.user.js</code> 文件或粘贴内容。<strong>任何内容变更都需要重新批准。</strong></p>
+<input type="file" id="file" accept=".js,.user.js">
+<textarea id="source" placeholder="// ==UserScript== ..."></textarea>
+<button id="parse">解析并预览批准卡片</button>
+<div id="approval" hidden class="card">
+  <h3>批准安装</h3>
+  <table id="approvalTable"></table>
+  <p class="warn" id="visibleWarn" hidden>此脚本声明 @visible true：执行时会在前台打开页面。</p>
+  <details><summary>查看完整代码</summary><pre id="approvalCode"></pre></details>
+  <p>请阅读代码并确认你信任其作者。批准即允许 Agent 在匹配站点上调用此脚本。</p>
+  <button id="approve">批准安装</button>
+  <button id="reject">取消</button>
+</div>
+<p id="installMsg"></p>
+</section>
+
+<section>
+<h2>已安装脚本</h2>
+<table id="scripts"><thead><tr><th>名称</th><th>站点</th><th>入口</th><th>超时</th><th></th></tr></thead><tbody></tbody></table>
+</section>
+
+<section>
+<h2>设置</h2>
+<label>并发上限：<input type="number" id="concurrency" min="1" max="64" value="4"></label>
+<button id="saveConcurrency">保存</button>
+</section>
+
+<script src="options.js"></script>
+</body>
+</html>

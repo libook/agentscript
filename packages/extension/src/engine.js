@@ -1,0 +1,145 @@
+// 临时页面执行引擎（票 05，ADR-0003）。
+// 依赖注入 browser API 抽象，便于在 Node 中以 mock 测试全流程；
+// 真实环境传 globalThis.chrome / browser。
+import { checkInvocation, urlMatchesPattern, parseScript } from '@agentscript/core';
+import { RESULT_LIMIT_BYTES } from './protocol.js';
+
+export class ExecutionEngine {
+  constructor({ api, store, channel, logger = () => {} }) {
+    this.api = api;         // { tabs, userScripts, scripting? }
+    this.store = store;     // ScriptStore
+    this.channel = channel; // ChannelClient（sendResult/sendError）
+    this.log = logger;
+    this.active = new Map(); // invocationId -> { tabId, timer, cancelled }
+  }
+
+  // 通道 onInvoke 入口
+  async handleInvoke(msg) {
+    if (msg.cancelled) return this.cancel(msg.id);
+    const { id, name, params } = msg;
+    const scripts = await this.store.list();
+    const script = scripts.find((s) => s.name === name);
+    if (!script) return this.channel.sendError(id, 'CAPABILITY_NOT_FOUND', `脚本 ${name} 不存在`);
+
+    // 1-2. 参数校验 + 入口渲染 + match 校验（不开页）
+    const check = checkInvocation(script, params);
+    if (!check.ok) return this.channel.sendError(id, check.error.code, check.error.message);
+
+    let tabId = null;
+    const record = { tabId: null, timer: null, cancelled: false };
+    this.active.set(id, record);
+    try {
+      // 3. 开 tab
+      const tab = await this.api.tabs.create({ url: check.url, active: script.visible === true });
+      tabId = tab.id;
+      record.tabId = tabId;
+      await this.rememberTab(id, tabId);
+
+      // 4. 等加载完成
+      await this.waitForLoad(tabId, script.timeoutSeconds * 1000);
+      if (record.cancelled) return;
+
+      // 注入前一刻复核实际 URL
+      const current = await this.api.tabs.get(tabId);
+      if (!script.matches.some((p) => urlMatchesPattern(current.url ?? '', p))) {
+        return this.fail(id, 'URL_MISMATCH', `页面实际 URL ${current.url} 不在 @match 范围内（可能被重定向到登录页）`);
+      }
+
+      // 5. 注入执行，等 Promise
+      const wrapped = this.wrapScript(script, params);
+      const execPromise = this.api.userScripts.execute({
+        target: { tabId },
+        js: [{ code: wrapped }],
+        world: 'USER_SCRIPT',
+      });
+      const results = await this.withTimeout(execPromise, script.timeoutSeconds * 1000, id, record);
+      if (record.cancelled) return;
+
+      // 6. 结果处理
+      const first = Array.isArray(results) ? results[0] : results;
+      if (first?.error) return this.fail(id, 'SCRIPT_ERROR', String(first.error));
+      const value = first?.result ?? null;
+      const json = JSON.stringify(value);
+      if (json === undefined) return this.fail(id, 'SCRIPT_ERROR', '返回值不可 JSON 序列化');
+      if (new TextEncoder().encode(json).length > RESULT_LIMIT_BYTES)
+        return this.fail(id, 'RESULT_TOO_LARGE', '结果超过 1 MiB 上限');
+      this.channel.sendResult(id, value);
+      this.active.delete(id);
+    } catch (e) {
+      if (record.cancelled) return;
+      if (e?.code === 'TIMEOUT') return this.fail(id, 'TIMEOUT', `执行超过 ${script.timeoutSeconds}s 超时`);
+      this.fail(id, 'SCRIPT_ERROR', String(e?.message ?? e));
+    } finally {
+      // 7. 无论成败关页
+      clearTimeout(record.timer);
+      if (tabId != null) {
+        try { await this.api.tabs.remove(tabId); } catch {}
+        await this.forgetTab(id);
+      }
+      this.active.delete(id);
+    }
+  }
+
+  wrapScript(script, params) {
+    // 脚本体约定：async (params) => result。包成 IIFE，返回 Promise 由 userScripts.execute 等待。
+    // 入库的是完整 source；执行时重新解析取脚本体，并去掉尾随分号避免 (expr;) 语法错误。
+    const body = parseScript(script.source).body.replace(/;\s*$/, '');
+    return `(${body})(${JSON.stringify(params)})`;
+  }
+
+  async waitForLoad(tabId, timeoutMs) {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      const tab = await this.api.tabs.get(tabId);
+      if (tab.status === 'complete') return;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    const e = new Error('页面加载超时');
+    e.code = 'TIMEOUT';
+    throw e;
+  }
+
+  withTimeout(promise, ms, id, record) {
+    return new Promise((resolve, reject) => {
+      record.timer = setTimeout(() => {
+        const e = new Error('timeout'); e.code = 'TIMEOUT';
+        reject(e);
+      }, ms);
+      promise.then((v) => { clearTimeout(record.timer); resolve(v); },
+                   (e) => { clearTimeout(record.timer); reject(e); });
+    });
+  }
+
+  fail(id, code, message) {
+    this.channel.sendError(id, code, message);
+  }
+
+  cancel(id) {
+    const record = this.active.get(id);
+    if (record) record.cancelled = true;
+  }
+
+  // 孤儿 tab 记账：重连后清理（ADR-0002）
+  async rememberTab(id, tabId) {
+    const { orphanTabs = {} } = await this.store.storage.get(['orphanTabs']);
+    orphanTabs[id] = tabId;
+    await this.store.storage.set({ orphanTabs });
+  }
+  async forgetTab(id) {
+    const { orphanTabs = {} } = await this.store.storage.get(['orphanTabs']);
+    delete orphanTabs[id];
+    await this.store.storage.set({ orphanTabs });
+  }
+  async cleanupOrphans() {
+    const { orphanTabs = {} } = await this.store.storage.get(['orphanTabs']);
+    for (const [id, tabId] of Object.entries(orphanTabs)) {
+      try { await this.api.tabs.remove(tabId); } catch {}
+      delete orphanTabs[id];
+    }
+    await this.store.storage.set({ orphanTabs });
+  }
+
+  queueSnapshot() {
+    return [...this.active.entries()].map(([id, r]) => ({ id, tabId: r.tabId }));
+  }
+}
