@@ -3,6 +3,7 @@ import { ScriptStore } from './store.js';
 import { groupScripts, formatSubtitle } from './library.js';
 import { NEW_SCRIPT_SKELETON, isRename, exportFileName } from './editor.js';
 import { diffLines, toHunks, metaDiff, versionUnchanged } from './diff.js';
+import { buildPack, packFileName, parsePack, FORMAT_VERSION } from './config-pack.js';
 import { EditorView, basicSetup } from 'codemirror';
 import { javascript } from '@codemirror/lang-javascript';
 
@@ -249,18 +250,24 @@ $('parse').addEventListener('click', () => {
   $('visibleWarn').hidden = !prepared.visible;
   $('approvalCode').textContent = prepared.source;
   // 覆盖安装才显示差异；全新安装没有"旧版本"可比（票 11）
-  renderApprovalDiff(scripts.find((s) => s.id === prepared.id), prepared);
+  const area = $('diffArea');
+  area.textContent = '';
+  const existing = scripts.find((s) => s.id === prepared.id);
+  if (existing) area.appendChild(buildDiffArea(existing, prepared));
   $('approval').hidden = false;
 });
 
 // 覆盖安装的差异视图：元数据逐项对比在上（@match 变化高亮），脚本体用行级 diff。
-function renderApprovalDiff(existing, next) {
-  const area = $('diffArea');
-  if (!existing) { area.hidden = true; return; }
-  area.hidden = false;
+// 返回节点而不是写进固定容器——导入配置包时每一行都要嵌一份（票 13）。
+function buildDiffArea(existing, next) {
+  const area = document.createElement('div');
 
-  const table = $('metaDiff');
-  table.textContent = '';
+  const heading = document.createElement('h4');
+  heading.textContent = '与已安装版本的差异';
+  area.appendChild(heading);
+
+  const table = document.createElement('table');
+  table.className = 'metaDiff';
   const head = document.createElement('tr');
   for (const label of ['项', '原值', '新值']) {
     const th = document.createElement('th');
@@ -287,17 +294,19 @@ function renderApprovalDiff(existing, next) {
     tr.appendChild(td);
     table.appendChild(tr);
   }
+  area.appendChild(table);
 
-  const note = $('versionNote');
-  note.hidden = !versionUnchanged(existing, next);
-  note.textContent = '版本号未变，但源码已改动。';
-
-  const host = $('lineDiff');
-  host.textContent = '';
-  const hunks = toHunks(diffLines(existing.source, next.source));
-  if (hunks.length === 0) {
-    host.textContent = '源码完全相同（元数据或格式可能有变化）';
+  if (versionUnchanged(existing, next)) {
+    const note = document.createElement('p');
+    note.className = 'muted';
+    note.textContent = '版本号未变，但源码已改动。';
+    area.appendChild(note);
   }
+
+  const host = document.createElement('div');
+  host.className = 'diff';
+  const hunks = toHunks(diffLines(existing.source, next.source));
+  if (hunks.length === 0) host.textContent = '源码完全相同（元数据或格式可能有变化）';
   for (const hunk of hunks) {
     if (hunk.type === 'fold') {
       const details = document.createElement('details');
@@ -311,6 +320,8 @@ function renderApprovalDiff(existing, next) {
     }
     for (const line of hunk.lines) host.appendChild(diffLine(line));
   }
+  area.appendChild(host);
+  return area;
 }
 
 function diffLine(line) {
@@ -376,6 +387,149 @@ async function checkSetup() {
     hint.textContent = '浏览器的用户脚本 API（userScripts）不可用——这是执行器需要的平台能力，与脚本格式无关。Chrome/Edge 138+：扩展详情页开启「允许用户脚本」；旧版本：开启开发者模式。Firefox：在扩展权限中允许用户脚本。';
   }
 }
+
+// ---- 配置包（票 13）：导出全部源码与启用状态；导入时逐条或批量批准 ----
+let importEntries = [];
+let importSettings = {};
+
+$('exportPack').addEventListener('click', async () => {
+  const { concurrency = 4 } = await storage.get(['concurrency']);
+  const pack = buildPack(await store.list(), { concurrency });
+  const url = URL.createObjectURL(new Blob([JSON.stringify(pack, null, 2)], { type: 'application/json' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = packFileName();
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  $('packMsg').textContent = `已导出 ${pack.scripts.length} 个脚本`;
+});
+
+$('packFile').addEventListener('change', async (ev) => {
+  const file = ev.target.files[0];
+  ev.target.value = ''; // 允许连续选同一个文件
+  if (!file) return;
+  const parsed = parsePack(await file.text());
+  if (!parsed.ok) {
+    $('packMsg').textContent = parsed.reason === 'unsupported-version'
+      ? `配置包格式版本 ${parsed.got ?? '未知'} 不受支持（当前只认 ${FORMAT_VERSION}）`
+      : '不是合法的配置包（JSON 解析失败或结构不对）';
+    return;
+  }
+  importSettings = parsed.settings ?? {};
+  // 默认全不勾选：批量批准必须是显式动作，不能是导入的默认结果
+  importEntries = parsed.entries.map((e) => ({ ...e, selected: false }));
+  $('packMsg').textContent = '';
+  renderImportList();
+});
+
+function renderImportList() {
+  $('importArea').hidden = false;
+  const host = $('importList');
+  host.textContent = '';
+  const bad = importEntries.filter((e) => e.error).length;
+  $('importSummary').textContent = `包内 ${importEntries.length} 个脚本`
+    + (bad ? `，其中 ${bad} 个无法解析（已标红，不参与批准）` : '')
+    + '。默认全不勾选——勾选谁就批准谁，批准后才进能力清单。';
+  for (const entry of importEntries) host.appendChild(importRow(entry));
+  updateApproveButton();
+}
+
+function importRow(entry) {
+  const wrap = document.createElement('div');
+  wrap.className = 'importEntry' + (entry.error ? ' bad' : '');
+
+  const head = document.createElement('div');
+  head.className = 'head';
+  const cb = document.createElement('input');
+  cb.type = 'checkbox';
+  cb.disabled = Boolean(entry.error);
+  cb.checked = entry.selected;
+  cb.onchange = () => { entry.selected = cb.checked; updateApproveButton(); };
+  entry.checkbox = cb;
+  const name = document.createElement('span');
+  name.className = 'name';
+  name.textContent = entry.error ? `第 ${entry.index + 1} 项（无法解析）` : entry.id;
+  head.append(cb, name);
+  if (!entry.error) {
+    const existing = scripts.find((s) => s.id === entry.id);
+    const tag = document.createElement('span');
+    tag.className = 'badge';
+    tag.textContent = existing ? '覆盖' : '新增';
+    head.appendChild(tag);
+    if (entry.enabled === false) {
+      const off = document.createElement('span');
+      off.className = 'badge';
+      off.textContent = '导入后停用';
+      head.appendChild(off);
+    }
+  }
+  wrap.appendChild(head);
+
+  const detail = document.createElement('div');
+  detail.className = 'detail';
+  if (entry.error) {
+    const p = document.createElement('p');
+    p.className = 'warn';
+    p.textContent = entry.error;
+    detail.appendChild(p);
+  } else {
+    const existing = scripts.find((s) => s.id === entry.id);
+    if (existing) {
+      detail.appendChild(buildDiffArea(existing, entry));
+    } else {
+      const p = document.createElement('p');
+      p.className = 'muted';
+      p.textContent = [entry.description || '（无描述）', entry.matches.join(', ')].join(' · ');
+      detail.appendChild(p);
+    }
+  }
+  wrap.appendChild(detail);
+  return wrap;
+}
+
+function updateApproveButton() {
+  const n = importEntries.filter((e) => e.selected && !e.error).length;
+  const btn = $('approveSelected');
+  btn.textContent = `批准选中（${n}）`; // 数量写在按钮上，误点也点不出"我批准了 N 个"
+  btn.disabled = n === 0;
+}
+
+function cancelImport() {
+  importEntries = [];
+  importSettings = {};
+  $('importArea').hidden = true;
+  $('importList').textContent = '';
+}
+
+$('selectAll').addEventListener('click', () => {
+  for (const e of importEntries) { if (!e.error) { e.selected = true; e.checkbox.checked = true; } }
+  updateApproveButton();
+});
+$('selectNone').addEventListener('click', () => {
+  for (const e of importEntries) { e.selected = false; e.checkbox.checked = false; }
+  updateApproveButton();
+});
+$('cancelImport').addEventListener('click', cancelImport);
+
+$('approveSelected').addEventListener('click', async () => {
+  const chosen = importEntries.filter((e) => e.selected && !e.error);
+  if (chosen.length === 0) return;
+  for (const e of chosen) {
+    await store.install({
+      id: e.id, namespace: e.namespace, name: e.name, description: e.description,
+      version: e.version, matches: e.matches, entry: e.entry,
+      timeoutSeconds: e.timeoutSeconds, visible: e.visible, contract: e.contract, source: e.source,
+    }, { enabled: e.enabled }); // 导入覆盖本机状态（导出带状态、导入覆盖）
+  }
+  if (Number.isInteger(importSettings?.concurrency)) {
+    await storage.set({ concurrency: importSettings.concurrency });
+    $('concurrency').value = importSettings.concurrency;
+  }
+  await api.runtime.sendMessage({ type: 'refresh' });
+  $('packMsg').textContent = `已批准并安装 ${chosen.length} 个脚本`;
+  cancelImport();
+  await refreshScripts();
+});
 
 (async () => {
   const { concurrency = 4 } = await storage.get(['concurrency']);

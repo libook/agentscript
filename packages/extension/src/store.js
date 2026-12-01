@@ -46,13 +46,14 @@ export class ScriptStore {
   }
 
   // 用户批准后调用。同标识已存在 → 视为覆盖，仍须走批准（调用方保证已批准）。
-  // 覆盖时保留原有的启用状态：换代码不等于重置用户的选择（票 13 的覆盖规则同此）。
-  async install(prepared) {
+  // 默认保留原有启用状态（换代码不等于重置用户的选择）；导入配置包时由调用方
+  // 显式传入包内的状态覆盖（票 13：导出带状态、导入覆盖状态）。
+  async install(prepared, { enabled } = {}) {
     const { [KEY]: scripts = {} } = await this.storage.get([KEY]);
     const replacing = prepared.id in scripts;
     scripts[prepared.id] = {
       ...prepared,
-      enabled: scripts[prepared.id]?.enabled ?? true,
+      enabled: enabled ?? scripts[prepared.id]?.enabled ?? true,
       installedAt: new Date().toISOString(),
     };
     await this.storage.set({ [KEY]: scripts });

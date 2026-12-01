@@ -43,6 +43,13 @@ button.danger { color: #a00; }
 .diff-line.add { background: #e6ffed; }
 .diff-line.del { background: #ffeef0; }
 .diff-fold { color: #888; background: #fafafa; padding: .1rem .5rem; cursor: pointer; }
+label.btn { display: inline-block; padding: .4rem 1rem; border: 1px solid #bbb; border-radius: 4px; cursor: pointer; font-size: .9rem; background: #f7f7f7; }
+label.btn:hover { background: #eee; }
+.importEntry { border-bottom: 1px solid #eee; padding: .4rem .2rem; }
+.importEntry .head { display: flex; align-items: center; gap: .5rem; }
+.importEntry.bad .name { color: #a00; }
+.importEntry .detail { margin-left: 1.6rem; }
+.importActions { margin-top: .6rem; }
 </style>
 </head>
 <body>
@@ -65,12 +72,7 @@ button.danger { color: #a00; }
 <div id="approval" hidden class="card">
   <h3>批准安装</h3>
   <table id="approvalTable"></table>
-  <div id="diffArea" hidden>
-    <h4>与已安装版本的差异</h4>
-    <table id="metaDiff" class="metaDiff"></table>
-    <p class="muted" id="versionNote" hidden></p>
-    <div id="lineDiff" class="diff"></div>
-  </div>
+  <div id="diffArea"></div>
   <p class="warn" id="visibleWarn" hidden>此脚本声明 @visible true：执行时会在前台打开页面。</p>
   <details><summary>查看完整代码</summary><pre id="approvalCode"></pre></details>
   <p>请阅读代码并确认你信任其作者。批准即允许 Agent 在匹配站点上调用此脚本。</p>
@@ -101,6 +103,24 @@ button.danger { color: #a00; }
 <h2>设置</h2>
 <label>并发上限：<input type="number" id="concurrency" min="1" max="64" value="4"></label>
 <button id="saveConcurrency">保存</button>
+</section>
+
+<section>
+<h2>配置包</h2>
+<p class="muted">导出全部脚本源码与启用状态。<strong>不含</strong>宿主端配对信息，也不含批准记录——导入方必须在本机重新批准。</p>
+<button id="exportPack">导出配置包</button>
+<label class="btn"><input type="file" id="packFile" accept=".json,application/json" hidden>导入配置包</label>
+<div id="importArea" hidden>
+  <p id="importSummary" class="muted"></p>
+  <div id="importList"></div>
+  <div class="importActions">
+    <button id="selectAll" class="small">全选</button>
+    <button id="selectNone" class="small">全不选</button>
+    <button id="approveSelected" disabled>批准选中（0）</button>
+    <button id="cancelImport" class="small">取消</button>
+  </div>
+</div>
+<p id="packMsg"></p>
 </section>
 
 <script src="options.js"></script>
