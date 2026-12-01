@@ -27,14 +27,14 @@ async function refreshScripts() {
   tbody.innerHTML = '';
   for (const s of scripts) {
     const tr = document.createElement('tr');
-    for (const text of [s.name, s.matches.join(', '), s.entry, s.timeoutSeconds + 's']) {
+    for (const text of [s.id, s.matches.join(', '), s.entry, s.timeoutSeconds + 's']) {
       const td = document.createElement('td'); td.textContent = text; tr.appendChild(td);
     }
     const td = document.createElement('td');
     const btn = document.createElement('button');
     btn.textContent = '删除';
     btn.onclick = async () => {
-      await store.remove(s.name);
+      await store.remove(s.id);
       await api.runtime.sendMessage({ type: 'refresh' });
       refreshScripts();
     };
@@ -129,6 +129,8 @@ async function checkSetup() {
   const { concurrency = 4 } = await storage.get(['concurrency']);
   $('concurrency').value = concurrency;
   await checkSetup();
+  const legacyResetAt = await store.takeLegacyResetNotice();
+  if (legacyResetAt) $('installMsg').textContent = '检测到旧版本脚本数据（缺少命名空间标识），已按 1.0.0 之前的策略清空，请重新安装脚本。';
   await refreshScripts();
   await refreshStatus();
   setInterval(refreshStatus, 3000);

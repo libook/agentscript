@@ -101,7 +101,7 @@ test('run：结果回传', async (t) => {
   const resultP = daemon.runCapability('get-item', { id: 'a1' });
   const invoke = await nextMsg(ws);
   assert.equal(invoke.type, 'invoke');
-  assert.equal(invoke.name, 'get-item');
+  assert.equal(invoke.capability, '/get-item'); // 无命名空间的短名，标识前缀留空
   ws.send(JSON.stringify({ type: 'result', id: invoke.id, result: { title: 'hello' } }));
   const r = await resultP;
   assert.deepEqual(r, { ok: true, result: { title: 'hello' } });
@@ -305,4 +305,20 @@ test('stop：排队中的调用立即失败并明示可安全重试', async (t) 
   const r1 = await p1;
   assert.equal(r1.error.code, 'EXECUTOR_OFFLINE');
   assert.match(r1.error.message, /结果未知/);
+});
+test('短名歧义：两个命名空间都有同名能力 → 列出全部标识，全名可消歧', async (t) => {
+  const daemon = await startDaemon(t);
+  const capOf = (name, ns) => ({ ...CAP, id: `${ns ?? ''}/${name}`, namespace: ns ?? null, name });
+  const { ws } = await pairedExecutor(daemon, { capabilities: [capOf('todos', 'alice'), capOf('todos', 'bob')] });
+
+  const amb = await daemon.runCapability('todos', {});
+  assert.equal(amb.error.code, 'AMBIGUOUS_CAPABILITY');
+  assert.match(amb.error.message, /alice\/todos/);
+  assert.match(amb.error.message, /bob\/todos/);
+
+  const p = daemon.runCapability('bob/todos', { id: 'x' });
+  const invoke = await nextMsg(ws);
+  assert.equal(invoke.capability, 'bob/todos');
+  ws.send(JSON.stringify({ type: 'result', id: invoke.id, result: { ok: 1 } }));
+  assert.deepEqual(await p, { ok: true, result: { ok: 1 } });
 });

@@ -19,10 +19,18 @@ export class ExecutionEngine {
   // 通道 onInvoke 入口
   async handleInvoke(msg) {
     if (msg.cancelled) return this.cancel(msg.id);
-    const { id, name, params } = msg;
+    const { id, capability, name, params } = msg;
+    // 宿主按能力标识派发；短名兜底只为兼容旧宿主（同一版本两端一起换）
     const scripts = await this.store.list();
-    const script = scripts.find((s) => s.name === name);
-    if (!script) return this.channel.sendError(id, 'CAPABILITY_NOT_FOUND', `能力 ${name} 不存在`);
+    const script = capability
+      ? scripts.find((s) => s.id === capability)
+      : scripts.find((s) => s.name === name);
+    const label = capability ?? name;
+    if (!script) return this.channel.sendError(id, 'CAPABILITY_NOT_FOUND', `能力 ${label} 不存在`);
+    // 停用的脚本不进能力清单，但可能有人拿着过期清单直接点名调用——按同样语义拒绝，
+    // 并说明"已停用"，Agent 才能给出正确建议（去选项页启用，而不是去装一个）
+    if (script.enabled === false)
+      return this.channel.sendError(id, 'CAPABILITY_NOT_FOUND', `能力 ${script.id} 已停用，可在扩展选项页启用`);
 
     // 1-2. 参数校验 + 入口渲染 + match 校验（不开页）
     const check = checkInvocation(script, params);

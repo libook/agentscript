@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseScript } from '../src/index.js';
+import { parseScript, capabilityId, capabilityMatchesQuery } from '../src/index.js';
 
 const MINIMAL = `// ==AgentScript==
 // @name    get-item
@@ -25,4 +25,25 @@ test('解析最小合法脚本：元数据、契约、脚本体', () => {
   assert.equal(cap.visible, false); // 默认后台
   assert.equal(cap.contract.params.required[0], 'id');
   assert.match(cap.body, /async \(params\)/);
+});
+test('能力标识：命名空间参与身份，缺省时前缀留空', () => {
+  assert.equal(parseScript(minimal()).id, '/get-item');
+  const withNs = parseScript(minimal().replace('// @match', '// @namespace alice\n// @match'));
+  assert.equal(withNs.id, 'alice/get-item');
+  assert.equal(withNs.namespace, 'alice');
+});
+
+test('寻址：全名精确匹配，短名只在唯一时降级', () => {
+  const bare = parseScript(minimal());
+  const alice = parseScript(minimal().replace('// @match', '// @namespace alice\n// @match'));
+  assert.equal(capabilityMatchesQuery(alice, 'alice/get-item'), true);
+  assert.equal(capabilityMatchesQuery(alice, 'get-item'), true);   // 短名可用
+  assert.equal(capabilityMatchesQuery(alice, '/get-item'), false); // /get-item 是另一个能力
+  assert.equal(capabilityMatchesQuery(bare, '/get-item'), true);
+  assert.equal(capabilityMatchesQuery(bare, 'get-item'), true);
+  // 带分隔符的查询不得被当成短名
+  assert.equal(capabilityMatchesQuery(alice, 'bob/get-item'), false);
+  assert.equal(capabilityId(null, 'x'), '/x');
+  assert.equal(capabilityId('', 'x'), '/x');
+  assert.equal(capabilityId('ns', 'x'), 'ns/x');
 });

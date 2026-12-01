@@ -12,6 +12,7 @@ import {
 } from './protocol.js';
 import { pairPageHtml } from './pair-page.js';
 import { ensureIpcToken, handleIpcRequest } from './ipc.js';
+import { capabilityMatchesQuery, capabilityId } from '@agentscript/core';
 
 const EXTENSION_ORIGIN_RE = /^(chrome-extension|moz-extension|safari-web-extension):\/\/[a-z0-9-]+$/i;
 
@@ -256,11 +257,13 @@ export async function createDaemon({ port = DEFAULT_PORT, stateDir = defaultStat
     return out;
   }
 
-  async function resolveExecutor(name, browser) {
+  // 能力寻址（ADR-0007）：调用方给的可能是完整标识，也可能是短名。
+  // 完整标识唯一；短名只在全库唯一时可用，重名就报歧义并列出全部候选，
+  // 绝不"随便挑一个"——那会让 Agent 调到别人的脚本。
+  async function resolveExecutor(query, browser) {
     const online = [...state.executors.values()].filter((e) => e.online);
-    if (browser) {
-      const ex = online.find((e) => e.name === browser || e.browser === browser);
-      if (ex) return { executor: ex };
+    const targets = browser ? online.filter((e) => e.name === browser || e.browser === browser) : online;
+    if (browser && targets.length === 0) {
       // "没配对过这个名字"和"配对过但掉线了"对 Agent 是两件事：前者重试永远失败，
       // 不该给一个 EXECUTOR_OFFLINE 让它以为等一会儿就好。
       const known = [...state.credentials.values()].some((c) => c.name === browser || c.browser === browser);
@@ -271,27 +274,53 @@ export async function createDaemon({ port = DEFAULT_PORT, stateDir = defaultStat
       }
       return { error: { code: 'EXECUTOR_OFFLINE', message: `执行器 ${browser} 未连接` } };
     }
-    const lists = await Promise.all(online.map((e) => queryCapabilities(e)));
-    const matches = online.filter((_, i) => lists[i].some((c) => c.name === name));
-    if (matches.length === 0) {
+    const lists = await Promise.all(targets.map((e) => queryCapabilities(e)));
+    const hits = [];
+    targets.forEach((executor, i) => {
+      for (const cap of lists[i]) if (capabilityMatchesQuery(cap, query)) hits.push({ executor, caps: lists[i], cap });
+    });
+
+    if (hits.length === 0) {
       const anyOffline = [...state.executors.values()].some((e) => !e.online);
-      return { error: { code: 'CAPABILITY_NOT_FOUND', message: `没有已连接执行器提供能力 ${name}${anyOffline ? '（有执行器离线）' : ''}` } };
+      return {
+        error: {
+          code: 'CAPABILITY_NOT_FOUND',
+          message: `没有已连接执行器提供能力 ${query}${anyOffline ? '（有执行器离线）' : ''}`,
+        },
+      };
     }
-    if (matches.length > 1)
-      return { error: { code: 'AMBIGUOUS_CAPABILITY', message: `能力 ${name} 在多个执行器上可用：${matches.map((e) => e.name).join(', ')}，请用 --browser 指定` } };
-    return { executor: matches[0], caps: lists[online.indexOf(matches[0])] };
+    const ids = [...new Set(hits.map((h) => h.cap.id ?? capabilityId(h.cap.namespace ?? null, h.cap.name)))];
+    if (ids.length > 1)
+      return {
+        error: {
+          code: 'AMBIGUOUS_CAPABILITY',
+          message: `短名 ${query} 对应多个能力：${ids.join('、')}，请用完整标识（命名空间/名称）指定`,
+        },
+      };
+    const executors = [...new Set(hits.map((h) => h.executor))];
+    if (executors.length > 1)
+      return {
+        error: {
+          code: 'AMBIGUOUS_CAPABILITY',
+          message: `能力 ${ids[0]} 在多个执行器上可用：${executors.map((e) => e.name).join(', ')}，请用 --browser 指定`,
+        },
+      };
+    return { executor: hits[0].executor, caps: hits[0].caps, cap: hits[0].cap };
   }
 
-  function runCapability(name, params, browser) {
+  function runCapability(query, params, browser) {
     return new Promise(async (resolve) => {
       // 停止过程中接受的调用会变成"派发了但没人接"，比直接拒绝危险
       if (state.stopping)
         return resolve({ ok: false, error: { code: 'HOST_STOPPING', message: '宿主正在停止，调用未执行，可安全重试' } });
-      const { executor, error, caps } = await resolveExecutor(name, browser);
+      const { executor, error, cap } = await resolveExecutor(query, browser);
       if (error) return resolve({ ok: false, error });
       const id = crypto.randomUUID();
-      const cap = caps?.find((c) => c.name === name);
-      const pending = { id, name, params, executor, resolve, timer: null, graceTimer: null, dispatched: false, timeoutSeconds: cap?.timeoutSeconds ?? 30 };
+      const capability = cap.id ?? capabilityId(cap.namespace ?? null, cap.name);
+      const pending = {
+        id, capability, name: cap.name, params, executor, resolve,
+        timer: null, graceTimer: null, dispatched: false, timeoutSeconds: cap.timeoutSeconds ?? 30,
+      };
       state.pending.set(id, pending);
       executor.queue.push(pending);
       pumpQueue(executor);
@@ -307,7 +336,7 @@ export async function createDaemon({ port = DEFAULT_PORT, stateDir = defaultStat
         finish(pending.id, { ok: false, error: { code: 'TIMEOUT', message: `能力执行超过超时上限` } });
         send(executor.ws, { type: 'cancel', id: pending.id });
       }, (pending.timeoutSeconds ?? 30) * 1000 + 15_000); // 页面开销余量
-      send(executor.ws, { type: 'invoke', id: pending.id, name: pending.name, params: pending.params });
+      send(executor.ws, { type: 'invoke', id: pending.id, capability: pending.capability, params: pending.params });
     }
   }
 

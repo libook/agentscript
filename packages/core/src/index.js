@@ -94,6 +94,7 @@ export function parseScript(source) {
   if (!body) throw new ScriptParseError('缺少脚本体');
 
   return {
+    id: capabilityId(meta.namespace ?? null, meta.name),
     name: meta.name,
     namespace: meta.namespace ?? null,
     description: meta.description ?? '',
@@ -105,6 +106,21 @@ export function parseScript(source) {
     contract: { params: schema.params, returns: schema.returns ?? null },
     body,
   };
+}
+
+// 能力标识 = 命名空间 + '/' + 名称（ADR-0007）。命名空间缺省时前缀留空，写作 `/name`，
+// 这样"有没有命名空间"在字符串层面就分得清，不必让调用方猜分隔符。
+export function capabilityId(namespace, name) {
+  return `${namespace ? String(namespace) : ''}/${name}`;
+}
+
+// 调用方可能给全名（`ns/name`、`/name`），也可能只给短名。全名精确匹配；
+// 短名只在"不含分隔符"时降级为按名称匹配——否则 `a/b` 会被误当成短名 b。
+export function capabilityMatchesQuery(cap, query) {
+  const id = cap.id ?? capabilityId(cap.namespace ?? null, cap.name);
+  const q = String(query ?? '');
+  if (id === q) return true;
+  return !q.includes('/') && cap.name === q;
 }
 
 // URL 匹配模式（WebExtension match pattern 子集）：<scheme>://<host><path>

@@ -1,21 +1,38 @@
-// 脚本仓库：安装（人工批准后才入库）、变更重新批准、删除。
+// 脚本仓库：安装（人工批准后才入库）、删除、启停。
 // 权威副本只存执行器（ADR-0001）。storage 为 chrome.storage.local 抽象。
+// 键是能力标识 `namespace/name`（ADR-0007）：同名不同命名空间是两个独立脚本。
+//
+// 1.0.0 之前不做旧数据迁移：老版本以 name 为键、没有 id 记录，读到就整块清空，
+// 由用户重新安装。宁可让人重装一遍，也不背一段只服务于开发期的迁移代码。
 import { parseScript } from '@agentscript/core';
 
 const KEY = 'scripts';
+const LEGACY_RESET_KEY = 'legacyResetAt';
 
 export class ScriptStore {
   constructor(storage) { this.storage = storage; }
 
   async list() {
     const { [KEY]: scripts = {} } = await this.storage.get([KEY]);
+    const legacy = Object.values(scripts).filter((s) => !s.id);
+    if (legacy.length > 0) {
+      // 老记录没有 id（键还是 name）：整块丢弃，并留下痕迹好让选项页说明原因
+      await this.storage.set({ [KEY]: {}, [LEGACY_RESET_KEY]: new Date().toISOString() });
+      return [];
+    }
     return Object.values(scripts);
+  }
+
+  async get(id) {
+    return (await this.list()).find((s) => s.id === id) ?? null;
   }
 
   // 解析并生成批准卡片数据；不入库。
   prepare(source) {
     const cap = parseScript(source);
     return {
+      id: cap.id,
+      namespace: cap.namespace,
       name: cap.name,
       description: cap.description,
       version: cap.version,
@@ -28,27 +45,51 @@ export class ScriptStore {
     };
   }
 
-  // 用户批准后调用。同名已存在 → 视为变更，仍须走批准（调用方保证已批准）。
+  // 用户批准后调用。同标识已存在 → 视为覆盖，仍须走批准（调用方保证已批准）。
+  // 覆盖时保留原有的启用状态：换代码不等于重置用户的选择（票 13 的覆盖规则同此）。
   async install(prepared) {
     const { [KEY]: scripts = {} } = await this.storage.get([KEY]);
-    const replacing = prepared.name in scripts;
-    scripts[prepared.name] = { ...prepared, installedAt: new Date().toISOString() };
+    const replacing = prepared.id in scripts;
+    scripts[prepared.id] = {
+      ...prepared,
+      enabled: scripts[prepared.id]?.enabled ?? true,
+      installedAt: new Date().toISOString(),
+    };
     await this.storage.set({ [KEY]: scripts });
-    return { name: prepared.name, replacing };
+    return { id: prepared.id, name: prepared.name, replacing };
   }
 
-  async remove(name) {
+  async remove(id) {
     const { [KEY]: scripts = {} } = await this.storage.get([KEY]);
-    const existed = name in scripts;
-    delete scripts[name];
+    const existed = id in scripts;
+    delete scripts[id];
     await this.storage.set({ [KEY]: scripts });
     return existed;
   }
 
-  // hello 用的能力摘要（不含脚本体——代码不出执行器）
+  async setEnabled(id, enabled) {
+    const { [KEY]: scripts = {} } = await this.storage.get([KEY]);
+    if (!(id in scripts)) return false;
+    scripts[id].enabled = Boolean(enabled);
+    await this.storage.set({ [KEY]: scripts });
+    return true;
+  }
+
+  // 旧数据被清空的痕迹：选项页读一次就消费掉，避免长期挂着一条过期提示
+  async takeLegacyResetNotice() {
+    const { [LEGACY_RESET_KEY]: at } = await this.storage.get([LEGACY_RESET_KEY]);
+    if (!at) return null;
+    await this.storage.remove([LEGACY_RESET_KEY]);
+    return at;
+  }
+
+  // hello 用的能力摘要（不含脚本体——代码不出执行器）。停用的脚本不进清单：
+  // Agent 看到的清单就是"现在能调什么"。
   async capabilitySummaries() {
     const scripts = await this.list();
-    return scripts.map(({ name, description, matches, entry, timeoutSeconds, visible, contract, version }) =>
-      ({ name, description, matches, entry, timeoutSeconds, visible, contract, version }));
+    return scripts
+      .filter((s) => s.enabled !== false)
+      .map(({ id, namespace, name, description, matches, entry, timeoutSeconds, visible, contract, version }) =>
+        ({ id, namespace, name, description, matches, entry, timeoutSeconds, visible, contract, version }));
   }
 }
