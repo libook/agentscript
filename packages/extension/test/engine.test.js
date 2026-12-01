@@ -22,8 +22,14 @@ function mockApi({ finalUrl, executeImpl, loadStatus = 'complete', blankReads = 
   const calls = { created: [], removed: [], executed: [] };
   let nextId = 1;
   const tabs = new Map();
+  const updatedListeners = new Set();
   return {
     calls,
+    // 模拟浏览器广播标签页更新（导航、加载状态变化）
+    emitUpdated(id, info) {
+      for (const f of [...updatedListeners]) f(id, info, { id });
+    },
+    listenerCount() { return updatedListeners.size; },
     tabs: {
       async create({ url, active }) {
         const id = nextId++;
@@ -42,6 +48,10 @@ function mockApi({ finalUrl, executeImpl, loadStatus = 'complete', blankReads = 
         return { id, url: tab.url, status: tab.status };
       },
       async remove(id) { tabs.delete(id); calls.removed.push(id); },
+      onUpdated: {
+        addListener(f) { updatedListeners.add(f); },
+        removeListener(f) { updatedListeners.delete(f); },
+      },
     },
     userScripts: {
       async execute(injection) {
@@ -139,7 +149,28 @@ test('竞态：导航提交前读到 about:blank+complete，不得误判为已�
   assert.equal(api.calls.executed.length, 1);
 });
 
-// 回归：孤儿账本是整块读改写，并发记账若不串行会互相覆盖。
+test('执行中页面导航 → 立刻 SCRIPT_ERROR，不干等到 @timeout', async (t) => {
+  // 执行上下文随之销毁，execute 的 Promise 永远不 settle（实测就是这样挂 15s 报 TIMEOUT）
+  const { api, channel, engine } = await setup(t, { executeImpl: () => new Promise(() => {}) });
+  const started = Date.now();
+
+  const running = engine.handleInvoke({ id: 'invNav', name: 'get-item', params: { id: 'a1' } });
+  // 等脚本真的开始执行（此前引擎还在等页面加载，监听尚未注册）
+  for (let i = 0; i < 200 && api.calls.executed.length === 0; i++)
+    await new Promise((r) => setTimeout(r, 10));
+  assert.equal(api.calls.executed.length, 1, '脚本始终没有开始执行');
+  api.emitUpdated(1, { status: 'loading', url: 'https://example.com/elsewhere' });
+  await running;
+
+  assert.equal(channel.sent[0].type, 'error');
+  assert.equal(channel.sent[0].code, 'SCRIPT_ERROR', '不能报 TIMEOUT：那不是"太慢"，是环境被换掉了');
+  assert.match(channel.sent[0].message, /导航/);
+  assert.ok(Date.now() - started < 1500, `不该等到 @timeout（2s），实际 ${Date.now() - started}ms`);
+  assert.deepEqual(api.calls.removed, [1]); // 仍然关页
+  assert.equal(api.listenerCount(), 0); // 监听必须摘掉，否则每次调用漏一个
+});
+
+
 // 实测症状：4 个并发掉线后只清掉 1 个标签页，剩下 3 个永久残留。
 test('孤儿账本：并发记账不丢条目，重连后逐个清理', async (t) => {
   const { api, engine, storage } = await setup(t);

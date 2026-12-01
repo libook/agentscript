@@ -57,7 +57,7 @@ export class ExecutionEngine {
         js: [{ code: wrapped }],
         world: 'USER_SCRIPT',
       });
-      const results = await this.withTimeout(execPromise, deadline, record);
+      const results = await this.waitExecution(execPromise, tabId, deadline, record);
       if (record.cancelled) return;
 
       // 6. 结果处理
@@ -115,6 +115,32 @@ export class ExecutionEngine {
     const e = new Error('页面加载超时');
     e.code = 'TIMEOUT';
     throw e;
+  }
+
+  // 执行期间盯住本标签页的导航。页面被换掉时，脚本所在的执行上下文一起销毁，
+  // userScripts.execute 返回的 Promise 从此永远不 settle —— 只靠 @timeout 收场的话，
+  // "环境被换掉了"会被报成 TIMEOUT（"跑得太慢"），Agent 会据此调大超时重试，
+  // 而这条路永远不会成功。导航一发生就当场收场，语义准确、也不必干等。
+  async waitExecution(promise, tabId, deadline, record) {
+    let onUpdated;
+    const navigated = new Promise((_, reject) => {
+      onUpdated = (id, info) => {
+        if (id !== tabId) return;
+        // 任何一次文档替换（status=loading 或 URL 变化）都会毁掉执行上下文
+        if (info?.status === 'loading' || info?.url) {
+          const e = new Error('脚本执行期间页面发生导航，执行上下文已销毁');
+          e.code = 'NAVIGATED';
+          reject(e);
+        }
+      };
+      this.api.tabs.onUpdated?.addListener(onUpdated);
+    });
+    try {
+      return await Promise.race([this.withTimeout(promise, deadline, record), navigated]);
+    } finally {
+      this.api.tabs.onUpdated?.removeListener(onUpdated);
+      clearTimeout(record.timer);
+    }
   }
 
   withTimeout(promise, deadline, record) {
