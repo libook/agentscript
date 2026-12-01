@@ -2,6 +2,7 @@
 import { ScriptStore } from './store.js';
 import { groupScripts, formatSubtitle } from './library.js';
 import { NEW_SCRIPT_SKELETON, isRename, exportFileName } from './editor.js';
+import { diffLines, toHunks, metaDiff, versionUnchanged } from './diff.js';
 import { EditorView, basicSetup } from 'codemirror';
 import { javascript } from '@codemirror/lang-javascript';
 
@@ -247,8 +248,85 @@ $('parse').addEventListener('click', () => {
   }
   $('visibleWarn').hidden = !prepared.visible;
   $('approvalCode').textContent = prepared.source;
+  // 覆盖安装才显示差异；全新安装没有"旧版本"可比（票 11）
+  renderApprovalDiff(scripts.find((s) => s.id === prepared.id), prepared);
   $('approval').hidden = false;
 });
+
+// 覆盖安装的差异视图：元数据逐项对比在上（@match 变化高亮），脚本体用行级 diff。
+function renderApprovalDiff(existing, next) {
+  const area = $('diffArea');
+  if (!existing) { area.hidden = true; return; }
+  area.hidden = false;
+
+  const table = $('metaDiff');
+  table.textContent = '';
+  const head = document.createElement('tr');
+  for (const label of ['项', '原值', '新值']) {
+    const th = document.createElement('th');
+    th.textContent = label;
+    head.appendChild(th);
+  }
+  table.appendChild(head);
+  const changes = metaDiff(existing, next);
+  for (const d of changes) {
+    const tr = document.createElement('tr');
+    if (d.important) tr.className = 'important';
+    for (const text of [d.label, d.from, d.to]) {
+      const td = document.createElement('td');
+      td.textContent = text === '' ? '（空）' : text;
+      tr.appendChild(td);
+    }
+    table.appendChild(tr);
+  }
+  if (changes.length === 0) {
+    const tr = document.createElement('tr');
+    const td = document.createElement('td');
+    td.colSpan = 3;
+    td.textContent = '元数据无变化';
+    tr.appendChild(td);
+    table.appendChild(tr);
+  }
+
+  const note = $('versionNote');
+  note.hidden = !versionUnchanged(existing, next);
+  note.textContent = '版本号未变，但源码已改动。';
+
+  const host = $('lineDiff');
+  host.textContent = '';
+  const hunks = toHunks(diffLines(existing.source, next.source));
+  if (hunks.length === 0) {
+    host.textContent = '源码完全相同（元数据或格式可能有变化）';
+  }
+  for (const hunk of hunks) {
+    if (hunk.type === 'fold') {
+      const details = document.createElement('details');
+      const summary = document.createElement('summary');
+      summary.className = 'diff-fold';
+      summary.textContent = `⋯ ${hunk.lines.length} 行未变更`;
+      details.appendChild(summary);
+      for (const line of hunk.lines) details.appendChild(diffLine(line));
+      host.appendChild(details);
+      continue;
+    }
+    for (const line of hunk.lines) host.appendChild(diffLine(line));
+  }
+}
+
+function diffLine(line) {
+  const row = document.createElement('div');
+  row.className = `diff-line ${line.type}`;
+  for (const no of [line.oldNo, line.newNo]) {
+    const span = document.createElement('span');
+    span.className = 'ln';
+    span.textContent = no ?? '';
+    row.appendChild(span);
+  }
+  const text = document.createElement('span');
+  text.textContent = (line.type === 'add' ? '+' : line.type === 'del' ? '-' : ' ') + line.text;
+  row.appendChild(text);
+  return row;
+}
 
 $('approve').addEventListener('click', async () => {
   if (!prepared) return;

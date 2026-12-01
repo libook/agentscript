@@ -34,6 +34,15 @@ button.danger { color: #a00; }
 .editor { border: 1px solid #ddd; border-radius: 6px; margin-bottom: .6rem; }
 .editor .cm-editor { max-height: 30rem; font-size: .85rem; }
 .editor .cm-scroller { overflow: auto; }
+#diffArea { margin-top: .8rem; border-top: 1px dashed #ccc; padding-top: .6rem; }
+.metaDiff td { font-family: monospace; font-size: .78rem; white-space: pre-wrap; }
+.metaDiff tr.important td { background: #fff4e5; }
+.diff { font-family: monospace; font-size: .78rem; border: 1px solid #e2e2e2; border-radius: 4px; margin-top: .4rem; max-height: 22rem; overflow: auto; }
+.diff-line { display: flex; white-space: pre-wrap; word-break: break-all; }
+.diff-line .ln { color: #aaa; width: 2.6em; text-align: right; padding-right: .5em; user-select: none; flex: none; }
+.diff-line.add { background: #e6ffed; }
+.diff-line.del { background: #ffeef0; }
+.diff-fold { color: #888; background: #fafafa; padding: .1rem .5rem; cursor: pointer; }
 </style>
 </head>
 <body>
@@ -56,6 +65,12 @@ button.danger { color: #a00; }
 <div id="approval" hidden class="card">
   <h3>批准安装</h3>
   <table id="approvalTable"></table>
+  <div id="diffArea" hidden>
+    <h4>与已安装版本的差异</h4>
+    <table id="metaDiff" class="metaDiff"></table>
+    <p class="muted" id="versionNote" hidden></p>
+    <div id="lineDiff" class="diff"></div>
+  </div>
   <p class="warn" id="visibleWarn" hidden>此脚本声明 @visible true：执行时会在前台打开页面。</p>
   <details><summary>查看完整代码</summary><pre id="approvalCode"></pre></details>
   <p>请阅读代码并确认你信任其作者。批准即允许 Agent 在匹配站点上调用此脚本。</p>
