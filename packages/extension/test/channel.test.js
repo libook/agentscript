@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ChannelClient, memoryStorage } from '../src/channel.js';
+import { ChannelClient, memoryStorage, RECONNECT_CAP_MS } from '../src/channel.js';
 import { createDaemon } from '../../host/src/daemon.js';
 import WebSocket from 'ws';
 
@@ -129,4 +129,59 @@ test('宿主主动停止：状态是 host_stopped，不是普通掉线', async (
   // 断线后 scheduleRetry 不得把它抹成 offline_wait：用户看到的应是"宿主已停止"
   await new Promise((r) => setTimeout(r, 300));
   assert.equal(client.state, 'host_stopped');
+});
+
+// 退避上限和 CLI 的冷启动等待是一对必须配套的数字：封顶大于等待预算时，
+// "宿主刚起来就 run" 会稳定地白失败一次，而重跑同一条命令又能过——最难查的那种。
+test('重连退避上限必须落在 CLI 冷启动等待（10s）之内', () => {
+  assert.ok(RECONNECT_CAP_MS <= 5000, `封顶 ${RECONNECT_CAP_MS}ms 会让冷启动的第一条命令白等一场`);
+});
+
+// 休眠唤醒的唯一救命绳：事件页被挂起时重连定时器一并蒸发，只有 alarm 能把它叫醒。
+// alarm 若按"状态白名单"挑着连，一旦状态停在 host_stopped 就永远回不来（实测 Firefox）。
+test('alarm 兜底：开着但没连上的状态都算"该连一下"', async (t) => {
+  const { client } = await setup(t);
+  for (const s of ['idle', 'offline_wait', 'host_stopped']) {
+    client.setState(s);
+    assert.equal(client.needsConnection(), true, `${s} 被漏掉了，扩展会永久离线`);
+  }
+  for (const s of ['needs_pairing', 'rejected', 'online', 'connecting']) {
+    client.setState(s);
+    assert.equal(client.needsConnection(), false, `${s} 不该重连`);
+  }
+  client.stop();
+  assert.equal(client.needsConnection(), false); // 用户/浏览器主动停掉的不算
+});
+
+// 宿主 stop 有个优雅期：在途调用还能跑完。这个宽限期在扩展这边必须"透明"——
+// 收到 shutting_down 就抢先断线的话，跑完的结果无处可交，调用方只会等到一句
+// "结果未知"，白白浪费掉本来可以准确收场的 10 秒。
+test('宿主停止期间：不抢先断线，在途调用的结果仍能交回去', async (t) => {
+  const daemon = await createDaemon({ port: 0, stateDir: null, stopGraceMs: 3000 });
+  t.after(() => daemon.close());
+  const storage = memoryStorage();
+  const client = new ChannelClient({
+    port: daemon.port, storage, WebSocketImpl: OriginWebSocket, browser: 'chrome',
+  });
+  t.after(() => client.stop());
+  await client.start();
+  client.setCapabilities([CAP], 4);
+  const token = daemon.createPairToken();
+  const page = new WebSocket(`ws://127.0.0.1:${daemon.port}/executor`, { origin: `http://127.0.0.1:${daemon.port}` });
+  await new Promise((r) => page.on('open', r));
+  page.send(JSON.stringify({ type: 'pair', token }));
+  await new Promise((r) => page.on('message', r));
+  page.close();
+  client.claimPairToken(token);
+  await waitFor(() => client.state === 'online');
+
+  const runP = daemon.runCapability('get-item', {});
+  await waitFor(() => daemon.state.pending.size > 0);
+  const id = [...daemon.state.pending.keys()][0];
+
+  daemon.requestStop();
+  await waitFor(() => client.state === 'host_stopped');
+  assert.equal(client.ws?.readyState, 1, '收到 shutting_down 立刻断线，宽限期就形同虚设');
+  client.sendResult(id, { done: true });
+  assert.deepEqual(await runP, { ok: true, result: { done: true } });
 });

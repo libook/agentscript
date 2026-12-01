@@ -3,7 +3,13 @@
 import { HOST_STOPPED_RETRY_MS, HOST_STOPPED_FAST_MS } from './protocol.js';
 
 export const RECONNECT_BASE_MS = 1000;
-export const RECONNECT_CAP_MS = 30_000;
+// 封顶 5s，不是 30s：对端是回环上的本地守护进程，连不上是"它没起"，不是"网络不好"。
+// 封顶 30s 时，宿主刚被拉起的那条命令有相当概率撞进退避空档——同一条命令过 20 秒再跑
+// 就成功，看起来像随机失败（实测 Firefox 重载后 45s 才回线）。失败连接在回环上一次是
+// 微秒级，5s 一轮的代价可以忽略；真正需要休眠时靠 alarms 唤醒。
+export const RECONNECT_CAP_MS = 5000;
+// 宿主优雅期 10s（SHUTDOWN_GRACE_MS）+ 余量：万一宿主没按剧本关连接，我们也不能一直干等
+export const STOP_WATCHDOG_MS = 15_000;
 
 export function detectBrowser() {
   const ua = globalThis.navigator?.userAgent ?? '';
@@ -41,6 +47,7 @@ export class ChannelClient {
     this.state = 'idle'; // idle | connecting | online | needs_pairing | rejected | host_stopped
     this.retryDelay = RECONNECT_BASE_MS;
     this.retryTimer = null;
+    this.stopWatchdog = null;
     // 宿主被用户主动停止后的加速重连窗口（见 scheduleRetry）
     this.hostStoppedUntil = 0;
     this.capabilities = [];
@@ -59,8 +66,19 @@ export class ChannelClient {
   stop() {
     this.stopped = true;
     clearTimeout(this.retryTimer);
+    clearTimeout(this.stopWatchdog);
     this.ws?.close();
     this.setState('idle');
+  }
+
+  // 收到 shutting_down 后等宿主自己收起连接；等不到就自救（宿主僵死/被强杀）
+  armStopWatchdog() {
+    clearTimeout(this.stopWatchdog);
+    this.stopWatchdog = setTimeout(() => {
+      if (this.state !== 'host_stopped') return;
+      this.log('host did not close the connection, closing it ourselves');
+      try { this.ws?.close(); } catch {}
+    }, STOP_WATCHDOG_MS);
   }
 
   setState(s) { this.state = s; this.onStatus(s); }
@@ -75,6 +93,14 @@ export class ChannelClient {
   // CLI 命令叫回来，"停掉后马上又用"是最常见的序列。窗口过了再回到常规退避。
   inHostStoppedWindow() {
     return this.hostStoppedUntil > Date.now();
+  }
+
+  // "现在该去连一下"的状态集合。宿主被 stop 过之后状态会停在 host_stopped——
+  // 若把它排除在外，事件页被浏览器挂起、重连定时器随之蒸发之后，扩展就再也
+  // 走不回线上（实测 Firefox：宿主重启后 firefox 永久离线，只能靠点图标救命）。
+  needsConnection() {
+    if (this.stopped) return false;
+    return this.state === 'idle' || this.state === 'offline_wait' || this.state === 'host_stopped';
   }
 
   connect() {
@@ -129,16 +155,20 @@ export class ChannelClient {
     switch (msg.type) {
       case 'hello_ok':
         this.hostStoppedUntil = 0;
+        clearTimeout(this.stopWatchdog);
         this.setState('online');
         await this.storage.set({ executorName: msg.name });
         await this.flushOutbox(); // 重连补交在途结果
         break;
       case 'shutting_down':
-        // 用户主动停止了宿主（不是掉线）：显示可解释的状态，并把重连调快（ADR-0008）
+        // 用户主动停止了宿主（不是掉线）：显示可解释的状态，并把重连调快（ADR-0008）。
+        // 但**不主动断线**——宿主那边还有优雅期，在途调用正等着把结果交回去；
+        // 我们先断，结果就无处可投，调用方只能等到一句"结果未知"。
+        // 连接由宿主在优雅期满后关闭，onclose 会走 host_stopped 的加速重连。
         this.log('host stopped by user');
         this.hostStoppedUntil = Date.now() + HOST_STOPPED_FAST_MS;
         this.setState('host_stopped');
-        this.ws?.close();
+        this.armStopWatchdog();
         break;
       case 'hello_rejected':
         this.log('credential rejected');
@@ -159,7 +189,8 @@ export class ChannelClient {
         this.onInvoke(msg);
         break;
       case 'query_capabilities': {
-        const caps = this.onQueryCapabilities ? await this.onQueryCapabilities() : this.capabilities;
+        // 透传请求参数：includeDisabled 用于"调不到时再问一次"，把停用说清楚
+        const caps = this.onQueryCapabilities ? await this.onQueryCapabilities(msg) : this.capabilities;
         this.send({ type: 'capabilities', requestId: msg.requestId, capabilities: caps });
         break;
       }

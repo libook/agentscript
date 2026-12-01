@@ -23,7 +23,9 @@ function attach(ws) {
     const m = JSON.parse(raw);
     // mock 执行器自动应答实时能力查询（ADR-0001）
     if (m.type === 'query_capabilities') {
-      ws.send(JSON.stringify({ type: 'capabilities', requestId: m.requestId, capabilities: ws.__caps ?? [CAP] }));
+      // includeDisabled 是"调不到时再问一次"的排障查询：真实执行器这时会把停用的也报上来
+      const list = m.includeDisabled ? (ws.__capsAll ?? ws.__caps ?? [CAP]) : (ws.__caps ?? [CAP]);
+      ws.send(JSON.stringify({ type: 'capabilities', requestId: m.requestId, capabilities: list }));
       return;
     }
     const w = ws.__waiters.shift();
@@ -321,4 +323,23 @@ test('短名歧义：两个命名空间都有同名能力 → 列出全部标识
   assert.equal(invoke.capability, 'bob/todos');
   ws.send(JSON.stringify({ type: 'result', id: invoke.id, result: { ok: 1 } }));
   assert.deepEqual(await p, { ok: true, result: { ok: 1 } });
+});
+
+// 停用的脚本不在常规清单里。只说"没有这个能力"，Agent 会去装一个同名的；
+// 真相是"你把它停了"，该做的是去选项页打开开关。两条行动建议相反。
+test('调用已停用的能力：说"已停用"，不是"没有这个能力"', async (t) => {
+  const daemon = await startDaemon(t);
+  const disabledCap = { ...CAP, id: 'alice/todos', namespace: 'alice', name: 'todos', enabled: false };
+  const { ws } = await pairedExecutor(daemon, { capabilities: [] });
+  ws.__capsAll = [disabledCap]; // 全量查询时才看得见它
+
+  const r = await daemon.runCapability('todos', {});
+  assert.equal(r.ok, false);
+  assert.equal(r.error.code, 'CAPABILITY_NOT_FOUND');
+  assert.match(r.error.message, /已停用/);
+  assert.match(r.error.message, /alice\/todos/);
+
+  // 真的不存在的能力，仍然说"没有提供"
+  const none = await daemon.runCapability('nope', {});
+  assert.match(none.error.message, /没有已连接执行器提供能力/);
 });

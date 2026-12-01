@@ -72,3 +72,21 @@ test('能力摘要带 id / namespace / name 三个字段', async () => {
   assert.equal(cap.name, 'todos');
   assert.equal(cap.source, undefined, '代码不出执行器');
 });
+
+// 宿主查不到能力时会再问一次全量：只有这条路径能回答"是没有，还是被你停了"
+test('停用的脚本：默认清单里没有，全量查询里带 enabled:false', async () => {
+  const { store } = setup();
+  const { id } = await store.install(store.prepare(src('todos', 'alice')));
+  await store.setEnabled(id, false);
+
+  assert.deepEqual(await store.capabilitySummaries(), [], '停用的不该进常规清单');
+  const [all] = await store.capabilitySummaries({ includeDisabled: true });
+  assert.equal(all.id, 'alice/todos');
+  assert.equal(all.enabled, false);
+  assert.equal(all.source, undefined);
+
+  const { id: liveId } = await store.install(store.prepare(src('todos', 'bob')));
+  await store.setEnabled(liveId, true);
+  const all2 = await store.capabilitySummaries({ includeDisabled: true });
+  assert.equal(all2.find((c) => c.id === 'bob/todos').enabled, true);
+});

@@ -194,6 +194,23 @@ test('孤儿账本：清理只删已清理的条目，期间新记的保留', as
   assert.deepEqual(orphanTabs, { new: 201 });
 });
 
+// 实测症状：宿主 `stop` 时正好有调用在跑，扩展 5 秒后重连，重连清理把"还在跑的那一页"
+// 当成孤儿关掉，脚本当场炸成 SCRIPT_ERROR "An unexpected error occurred"——调用方拿到的
+// 是"脚本自己出错了"，跟"用户停了宿主"完全不是一回事。孤儿 = 没有活着的调用认领的页。
+test('孤儿清理：正在执行的调用，它的页不是孤儿', async (t) => {
+  const { api, engine, storage } = await setup(t, { executeImpl: () => new Promise(() => {}) });
+  const running = engine.handleInvoke({ id: 'inv-live', name: 'get-item', params: { id: 'a1' } });
+  while (api.calls.executed.length === 0) await new Promise((r) => setTimeout(r, 5));
+
+  api.calls.removed.length = 0;
+  await engine.cleanupOrphans();
+
+  assert.deepEqual(api.calls.removed, [], '在途调用的页被当成孤儿关了');
+  const { orphanTabs } = await storage.get(['orphanTabs']);
+  assert.deepEqual(orphanTabs, { 'inv-live': 1 }, '账本条目必须留着，等它自己收尾时再删');
+  void running; // 永不 settle：本用例只关心清理阶段
+});
+
 test('执行超时 → TIMEOUT，仍关页', async (t) => {
   const { api, channel, engine } = await setup(t, { executeImpl: () => new Promise(() => {}) });
   await engine.handleInvoke({ id: 'inv5', name: 'get-item', params: { id: 'a1' } });

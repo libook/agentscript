@@ -197,7 +197,10 @@ export class ExecutionEngine {
   }
   async cleanupOrphans() {
     const { orphanTabs = {} } = await this.store.storage.get(['orphanTabs']);
-    const ids = Object.keys(orphanTabs);
+    // 在途调用认领的页不算孤儿。重连清理把它们一起关掉，正在跑的脚本会当场炸成
+    // SCRIPT_ERROR——调用方以为脚本写坏了，实际只是我们自己把页面抽走了。
+    const live = new Set(this.queueSnapshot().map((r) => r.tabId).filter((tabId) => tabId != null));
+    const ids = Object.keys(orphanTabs).filter((id) => !live.has(orphanTabs[id]));
     for (const id of ids) {
       try { await this.api.tabs.remove(orphanTabs[id]); } catch {}
     }

@@ -225,7 +225,7 @@ export async function createDaemon({ port = DEFAULT_PORT, stateDir = defaultStat
 
   // ---- 调用 ----
   // ADR-0001：宿主不维护契约镜像。list 实时向在线执行器查询。
-  function queryCapabilities(executor, timeoutMs = 3000) {
+  function queryCapabilities(executor, { timeoutMs = 3000, includeDisabled = false } = {}) {
     return new Promise((resolve) => {
       if (!executor.online || !executor.ws) return resolve([]);
       const requestId = crypto.randomUUID();
@@ -243,7 +243,7 @@ export async function createDaemon({ port = DEFAULT_PORT, stateDir = defaultStat
         }
       };
       executor.ws.on('message', listener);
-      send(executor.ws, { type: 'query_capabilities', requestId });
+      send(executor.ws, { type: 'query_capabilities', requestId, includeDisabled });
     });
   }
 
@@ -272,7 +272,9 @@ export async function createDaemon({ port = DEFAULT_PORT, stateDir = defaultStat
         const hint = names.length ? `可用：${names.join(', ')}` : '尚未配对任何浏览器';
         return { error: { code: 'EXECUTOR_NOT_FOUND', message: `没有名为 ${browser} 的执行器，${hint}` } };
       }
-      return { error: { code: 'EXECUTOR_OFFLINE', message: `执行器 ${browser} 未连接` } };
+      // 浏览器挂起扩展后只能靠 alarm 唤醒（约 25s 一轮），冷启动等不到它很正常。
+      // 明说是"唤醒问题"，别让调用方把它当脚本/网络故障去重试。
+      return { error: { code: 'EXECUTOR_OFFLINE', message: `执行器 ${browser} 未连接。若浏览器开着，扩展可能正在重连或已被挂起：点一下浏览器里的 AgentScript 图标即可立刻唤醒` } };
     }
     const lists = await Promise.all(targets.map((e) => queryCapabilities(e)));
     const hits = [];
@@ -281,6 +283,23 @@ export async function createDaemon({ port = DEFAULT_PORT, stateDir = defaultStat
     });
 
     if (hits.length === 0) {
+      // 停用的脚本不在常规清单里，光看清单只能说"没有这个能力"；但"被停用"和"不存在"
+      // 对 Agent 的行动建议正好相反（去选项页启用 vs 去装/换名字），所以要再问一次全量。
+      const disabledLists = await Promise.all(targets.map((e) => queryCapabilities(e, { includeDisabled: true })));
+      const disabled = [];
+      targets.forEach((executor, i) => {
+        for (const cap of disabledLists[i])
+          if (cap.enabled === false && capabilityMatchesQuery(cap, query)) disabled.push(cap);
+      });
+      if (disabled.length) {
+        const ids = [...new Set(disabled.map((c) => c.id ?? capabilityId(c.namespace ?? null, c.name)))];
+        return {
+          error: {
+            code: 'CAPABILITY_NOT_FOUND',
+            message: `能力 ${ids.join('、')} 已停用，可在扩展选项页重新启用后调用`,
+          },
+        };
+      }
       const anyOffline = [...state.executors.values()].some((e) => !e.online);
       return {
         error: {
@@ -410,6 +429,9 @@ export async function createDaemon({ port = DEFAULT_PORT, stateDir = defaultStat
         error: { code: 'EXECUTOR_OFFLINE', message: '宿主停止时调用仍未完成。结果未知：副作用可能已发生，请勿盲目重试写操作' },
       });
     await new Promise((r) => setTimeout(r, 80)); // 让 shutting_down 帧飞出去再断
+    // 主动收起连接，别指望"进程马上就退了"：执行器要靠这次 close 才知道可以走
+    // host_stopped 的加速重连（扩展侧只在收到 close 后才安排重试）。
+    for (const ws of wss.clients) { try { ws.close(); } catch {} }
     try { await daemonApi.close(); } catch {}
     log('daemon_stopped', `pid=${process.pid}`);
     onStop();

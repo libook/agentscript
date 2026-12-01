@@ -86,11 +86,19 @@ export class ScriptStore {
 
   // hello 用的能力摘要（不含脚本体——代码不出执行器）。停用的脚本不进清单：
   // Agent 看到的清单就是"现在能调什么"。
-  async capabilitySummaries() {
+  // includeDisabled 只给"找一个调不到的能力"这种排障路径用：宿主平时拿到的是启用清单，
+  // 调用失败时再问一次全量，才能把"没有这个能力"和"你把它停用了"分开——对 Agent 来说
+  // 这两件事的行动建议相反（去装/换个名字 vs 去选项页启用）。
+  async capabilitySummaries({ includeDisabled = false } = {}) {
     const scripts = await this.list();
     return scripts
-      .filter((s) => s.enabled !== false)
-      .map(({ id, namespace, name, description, matches, entry, timeoutSeconds, visible, contract, version }) =>
-        ({ id, namespace, name, description, matches, entry, timeoutSeconds, visible, contract, version }));
+      .filter((s) => includeDisabled || s.enabled !== false)
+      .map((s) => {
+        const { id, namespace, name, description, matches, entry, timeoutSeconds, visible, contract, version } = s;
+        const summary = { id, namespace, name, description, matches, entry, timeoutSeconds, visible, contract, version };
+        // 常规清单保持原样：enabled 只在排障查询里出现，免得 list 每条都多一个恒为 true 的字段
+        if (includeDisabled) summary.enabled = s.enabled !== false;
+        return summary;
+      });
   }
 }

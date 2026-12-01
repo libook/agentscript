@@ -27,7 +27,7 @@ const channel = new ChannelClient({
   logger: (m) => console.log('[agentscript]', m),
 });
 engine = new ExecutionEngine({ api, store, channel, logger: (m) => console.log('[agentscript]', m) });
-channel.onQueryCapabilities = () => store.capabilitySummaries();
+channel.onQueryCapabilities = (req) => store.capabilitySummaries({ includeDisabled: req?.includeDisabled === true });
 
 async function refreshCapabilities() {
   const caps = await store.capabilitySummaries();
@@ -35,11 +35,13 @@ async function refreshCapabilities() {
   channel.setCapabilities(caps, concurrency);
 }
 
-// 保活 + 断线兜底重连：alarms 每 25s 唤醒 SW
+// 保活 + 断线兜底重连：alarms 每 25s 唤醒 SW。
+// 这条兜底是最后一根线——事件页/Service Worker 被挂起时，重连定时器会跟着蒸发，
+// 只有 alarm 能把它叫醒，所以"该连却没连"的每种状态都必须在这里覆盖到。
 api.alarms.create('keepalive', { periodInMinutes: 0.4 });
 api.alarms.onAlarm.addListener(async (alarm) => {
   if (alarm.name !== 'keepalive') return;
-  if (channel.state === 'offline_wait' || channel.state === 'idle') {
+  if (channel.needsConnection()) {
     const { credential } = await storage.get(['credential']);
     if (credential) channel.connect();
   }

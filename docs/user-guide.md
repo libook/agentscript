@@ -224,7 +224,7 @@ agentscript stop                                    # 结束宿主（下次实�
 
 ## 断线与重连
 
-- 执行器自动指数退避重连（1s→30s），两端重启不丢配对。
+- 执行器自动指数退避重连（1s→5s 封顶），两端重启不丢配对。
 - 宿主进程由 CLI 拉起：宿主没运行时执行器会一直等待，任何实际命令（`list`/`run`/`pair`/`unpair`）都会把它拉起来。
 - **`stop` 是主动退出，不是关机**：结束后进程退出，但下一条实际命令会照常把它叫回来。在途调用有 10 秒优雅期，超时按「结果未知」返回；排队中的调用立即返回「未执行，可安全重试」。
 - **`status` 不会拉起宿主**——观察不该有副作用。宿主没跑时它返回 `HOST_NOT_RUNNING` 并说明下一次实际调用会自动启动，这样你敲 `status` 确认"停了没有"时不会把它弄醒。
@@ -242,13 +242,22 @@ npm run build -w @agentscript/extension
 ```
 
 **选项页显示「等待重连（宿主未启动？）」。**
-宿主由 CLI 拉起，跑任意一条命令即可：`agentscript status`。之后执行器会在下一次退避周期内连上（最长约 30 秒）。
+宿主由 CLI 拉起，跑任意一条命令即可：`agentscript status`。之后执行器通常 5 秒内连上（退避封顶 5s）。若浏览器把扩展的后台页挂起了（Firefox 的事件页、Chrome 的 Service Worker 都会），重连定时器随页面一起消失，只剩 `alarms` 心跳能把它叫醒——这条兜底是分钟级的：解包加载约 30 秒一轮，商店版被钳到 1 分钟以上。嫌慢就点一下工具栏里的 AgentScript 图标，立刻唤醒。
 
 **`agentscript run` 报 `CAPABILITY_NOT_FOUND`。**
 先 `agentscript list` 确认扩展里装了对应脚本、没有被停用、且 `@match` 覆盖目标站点；宿主不缓存脚本清单，离线执行器不提供任何能力。
 
 **升级后发现装的脚本全没了。**
 1.0.0 之前不做数据迁移：脚本库的键从 `name` 改成 `namespace/name`，旧记录被整块清空。选项页会提示一次「旧版本脚本数据已清空」。重新安装即可——配置包是迁移的正路：升级前导出一份，升级后导入并批量批准。
+
+**`agentscript run /hello` 报 `CAPABILITY_NOT_FOUND`，但 message 里的名字变成了 `C:/Program Files/.../hello`。**
+不是能力寻址错了，是 Windows 上的 Git Bash（MSYS）把以 `/` 开头的参数当路径展开了。加环境变量或改用 `//hello`：
+
+```bash
+MSYS_NO_PATHCONV=1 agentscript run /hello --params '{}'
+```
+
+（PowerShell 与 cmd 没有这个问题。无命名空间的脚本按 ADR-0007 就写作 `/name`，短名 `hello` 也照样能调。）
 
 **安装脚本时报 `call to Function() blocked by CSP`。**
 扩展页面的 CSP 禁止 eval，而旧构建里含 Ajv（运行时要 `new Function` 编译 Schema）。当前源码已换成纯解释执行的校验器，重新构建并「重新载入」扩展即可：
