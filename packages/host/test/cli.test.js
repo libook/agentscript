@@ -19,10 +19,10 @@ const CAP = {
 
 async function cli(args, env) {
   try {
-    const { stdout } = await exec(process.execPath, [CLI, ...args], { env: { ...process.env, ...env }, timeout: 30000 });
-    return { json: JSON.parse(stdout), code: 0 };
+    const { stdout, stderr } = await exec(process.execPath, [CLI, ...args], { env: { ...process.env, ...env }, timeout: 30000 });
+    return { json: JSON.parse(stdout), code: 0, stderr };
   } catch (e) {
-    return { json: JSON.parse(e.stdout ?? '{}'), code: e.code };
+    return { json: JSON.parse(e.stdout ?? '{}'), code: e.code, stderr: e.stderr ?? '' };
   }
 }
 
@@ -39,10 +39,12 @@ test('CLI 全链路：自动拉起宿主 → pair → 执行器接入 → list �
     fs.rmSync(stateDir, { recursive: true, force: true });
   });
 
-  // status 自动拉起宿主
+  // status 自动拉起宿主（stderr 必须干净：process.exit 与 keep-alive 句柄
+  // 在 Windows 上会在退出时打 libuv 断言，这里把它钉住）
   const st = await cli(['status'], env);
   assert.equal(st.code, 0);
   assert.deepEqual(st.json.result, []);
+  assert.equal(st.stderr, '', 'CLI 不应向 stderr 输出任何内容');
 
   // pair 生成链接
   const pair = await cli(['pair'], env);
@@ -100,8 +102,14 @@ test('CLI 全链路：自动拉起宿主 → pair → 执行器接入 → list �
   assert.equal(missing.code, 1);
   assert.equal(missing.json.error.code, 'CAPABILITY_NOT_FOUND');
 
+  // 未知命令 → 退出码 2
+  const unknown = await cli(['nope'], env);
+  assert.equal(unknown.code, 2);
+  assert.equal(unknown.json.error.code, 'SYSTEM');
+
   // unpair
   const un = await cli(['unpair', 'chrome'], env);
   assert.equal(un.code, 0);
+  assert.equal(un.stderr, '');
   ws.close();
 });

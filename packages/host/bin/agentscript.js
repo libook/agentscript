@@ -3,6 +3,7 @@
 // 输出契约：stdout 单 JSON；退出码 0 成功 / 1 能力错误 / 2 系统错误。
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_PORT } from '../src/protocol.js';
@@ -12,21 +13,46 @@ import { ensureIpcToken } from '../src/ipc.js';
 const STATE_DIR = process.env.AGENTSCRIPT_STATE_DIR || defaultStateDir();
 const PORT = Number(process.env.AGENTSCRIPT_PORT || DEFAULT_PORT);
 
-function out(obj, exitCode) {
+// 输出后不调用 process.exit()：Windows 上在 stdout 尚未刷出、句柄仍在关闭时
+// 强制退出会触发 libuv 断言（async.c: !(handle->flags & UV_HANDLE_CLOSING)）。
+// 改为返回退出码、由事件循环自然收尾——这要求没有残留句柄，见 ipc() 的 agent:false。
+function emit(obj, exitCode) {
   process.stdout.write(JSON.stringify(obj) + '\n');
-  process.exit(exitCode);
+  return exitCode;
 }
-const sysError = (message) => out({ ok: false, error: { code: 'SYSTEM', message } }, 2);
+const fail = (message, code = 2) => emit({ ok: false, error: { code: 'SYSTEM', message } }, code);
 
-async function ipc(method, pathname, body) {
+function ipc(method, pathname, body) {
   const token = ensureIpcToken(STATE_DIR);
-  const res = await fetch(`http://127.0.0.1:${PORT}${pathname}`, {
-    method,
-    headers: { 'Content-Type': 'application/json', 'x-agentscript-ipc': token },
-    body: body ? JSON.stringify(body) : undefined,
-    signal: AbortSignal.timeout(120_000),
+  const payload = body ? JSON.stringify(body) : null;
+  const headers = { 'Content-Type': 'application/json', 'x-agentscript-ipc': token };
+  if (payload) headers['Content-Length'] = Buffer.byteLength(payload);
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        host: '127.0.0.1',
+        port: PORT,
+        method,
+        path: pathname,
+        headers,
+        agent: false, // 每次新建连接并随即关闭，不留 keep-alive 句柄
+        timeout: 120_000,
+      },
+      (res) => {
+        let data = '';
+        res.setEncoding('utf8');
+        res.on('data', (c) => { data += c; });
+        res.on('end', () => {
+          try { resolve(JSON.parse(data)); }
+          catch (e) { reject(new Error(`IPC 返回非 JSON：${e.message}`)); }
+        });
+      },
+    );
+    req.on('timeout', () => req.destroy(new Error('IPC 超时')));
+    req.on('error', reject);
+    if (payload) req.write(payload);
+    req.end();
   });
-  return res.json();
 }
 
 async function daemonAlive() {
@@ -37,7 +63,7 @@ async function daemonAlive() {
 }
 
 async function ensureDaemon() {
-  if (await daemonAlive()) return;
+  if (await daemonAlive()) return true;
   fs.mkdirSync(STATE_DIR, { recursive: true });
   ensureIpcToken(STATE_DIR); // 先写令牌，守护进程启动时读同一份
   const daemonEntry = fileURLToPath(new URL('../src/daemon-main.js', import.meta.url));
@@ -50,9 +76,9 @@ async function ensureDaemon() {
   // 等宿主就绪（最多 5s）
   for (let i = 0; i < 50; i++) {
     await new Promise((r) => setTimeout(r, 100));
-    if (await daemonAlive()) return;
+    if (await daemonAlive()) return true;
   }
-  sysError('宿主守护进程启动失败（端口被占用？查看 ' + STATE_DIR + '）');
+  return false;
 }
 
 function parseArgs(argv) {
@@ -81,9 +107,12 @@ const HELP = `agentscript — Agent 受控页面执行工具
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   const cmd = args._[0];
-  if (!cmd || args.help) { process.stdout.write(HELP + '\n'); process.exit(cmd ? 0 : 2); }
+  if (!cmd || args.help) {
+    process.stdout.write(HELP + '\n');
+    return cmd ? 0 : 2;
+  }
 
-  await ensureDaemon();
+  if (!(await ensureDaemon())) return fail('宿主守护进程启动失败（端口被占用？查看 ' + STATE_DIR + '）');
 
   let r;
   switch (cmd) {
@@ -91,22 +120,25 @@ async function main() {
     case 'status': r = await ipc('GET', '/ipc/status'); break;
     case 'pair': r = await ipc('POST', '/ipc/pair'); break;
     case 'unpair':
-      if (!args._[1]) sysError('用法: agentscript unpair <name>');
+      if (!args._[1]) return fail('用法: agentscript unpair <name>');
       r = await ipc('POST', '/ipc/unpair', { name: args._[1] });
       break;
     case 'run': {
-      if (!args._[1]) sysError('用法: agentscript run <name> --params \'<json>\'');
+      if (!args._[1]) return fail("用法: agentscript run <name> --params '<json>'");
       let params = {};
       if (args.params) {
         try { params = JSON.parse(args.params); }
-        catch { out({ ok: false, error: { code: 'INVALID_PARAMS', message: '--params 不是合法 JSON' } }, 1); }
+        catch { return emit({ ok: false, error: { code: 'INVALID_PARAMS', message: '--params 不是合法 JSON' } }, 1); }
       }
       r = await ipc('POST', '/ipc/run', { name: args._[1], params, browser: args.browser });
       break;
     }
-    default: sysError(`未知命令 ${cmd}，运行 agentscript --help`);
+    default: return fail(`未知命令 ${cmd}，运行 agentscript --help`);
   }
-  out(r, r.ok ? 0 : (r.error?.code === 'SYSTEM' ? 2 : 1));
+  return emit(r, r.ok ? 0 : (r.error?.code === 'SYSTEM' ? 2 : 1));
 }
 
-main().catch((e) => sysError(String(e?.message ?? e)));
+main().then(
+  (code) => { process.exitCode = code ?? 0; },
+  (e) => { process.exitCode = fail(String(e?.message ?? e)); },
+);
