@@ -16,6 +16,7 @@ const files = fs.readdirSync(examplesDir).filter((f) => f.endsWith('.agent.js'))
 const SAMPLE_PARAMS = {
   'list-items': {},
   'get-item': { id: 'apple' },
+  'item-by-id': { id: 'pear' },
   'wait-late': {},
   'submit-note': { note: '一条测试备注' },
   hold: { ms: 100 },
@@ -25,12 +26,16 @@ const SAMPLE_PARAMS = {
 
 test('示例脚本：全部可解析、必填标签齐全、@entry 占位符有声明', () => {
   assert.ok(files.length >= 4, '示例脚本数量不足');
+  const namespaces = new Set();
   for (const file of files) {
     const script = parseScript(fs.readFileSync(path.join(examplesDir, file), 'utf8'));
-    assert.equal(script.namespace, 'agentscript-examples', `${file} 缺 @namespace`);
+    // 同一族命名空间即可；另有一个不同前缀的示例，用来演示分组
+    assert.match(script.namespace ?? '', /^agentscript-examples/, `${file} 缺 @namespace`);
+    namespaces.add(script.namespace);
     assert.ok(script.description, `${file} 缺 @description`);
     assert.ok(script.entry.startsWith(`http://127.0.0.1:${DEFAULT_PORT}/`), `${file} 的 @entry 没指向演示站点`);
   }
+  assert.ok(namespaces.size >= 2, '示例里应至少有两个命名空间，用于验证分组');
 });
 
 test('示例脚本：用样例参数能通过参数校验与入口匹配', () => {

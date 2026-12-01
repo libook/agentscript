@@ -62,9 +62,12 @@ agentscript run hold --params '{"ms":25000}'                         # 占住槽
 agentscript run hold-visible --params '{"ms":3000}'                  # @visible true：标签页切到前台，3s 后关闭
 agentscript run limits --params '{"mode":"huge"}'                     # 返回 1.1 MiB → RESULT_TOO_LARGE
 agentscript run limits --params '{"mode":"navigate"}'                 # 执行中页面导航 → SCRIPT_ERROR（不会挂到超时）
+agentscript run agentscript-examples-alice/item-by-id --params '{"id":"pear"}'  # 完整标识调用（另一个命名空间）
 ```
 
-六个脚本分别覆盖：只读列表 → 下游参数串联 → 异步等待 → 写操作 → 超时/掉线语义 → 前台开页。Agent 的典型用法就是第一条的 `ids` 喂给第二条，由 Agent 自己编排循环。`hold`、`hold-visible`、`limits` 是测试夹具，用来验证 `@timeout`、掉线宽限期、`@visible` 和结果上限，不是真实业务脚本。
+八个脚本覆盖：只读列表 → 下游参数串联 → 异步等待 → 写操作 → 超时/掉线语义 → 前台开页 → 结果上限 → 跨命名空间寻址。Agent 的典型用法就是第一条的 `ids` 喂给第二条，由 Agent 自己编排循环。`hold`、`hold-visible`、`limits` 是测试夹具，用来验证 `@timeout`、掉线宽限期、`@visible` 和结果上限，不是真实业务脚本。
+
+装好之后选项页会看到**两个分组**（`agentscript-examples` 与 `agentscript-examples-alice`）：这就是命名空间的作用——同一位作者的脚本归为一家，不同作者的同名脚本互不覆盖。
 
 演示站点只是测试替身，脚本换到真实站点时改 `@match`/`@entry` 与选择器即可，其余结构照抄。
 
@@ -119,14 +122,18 @@ async (params) => {
 
 | 标签 | 必填 | 作用 |
 |---|---|---|
-| `@name` | 是 | 能力名，即 `agentscript run` 的第一个参数；执行器内唯一 |
+| `@name` | 是 | 能力名。与 `@namespace` 一起构成**标识**（见下） |
 | `@match` | 是 | 注入范围 + 入口 URL 的校验边界；可写多条 |
 | `@entry` | 是 | 入口 URL 模板，`{{占位符}}` 用参数填充 |
-| `@description` | 否 | 给人和 Agent 看的一句话说明（`agentscript list` 会显示） |
-| `@namespace` | 否 | 同名脚本的消歧前缀 |
+| `@description` | 否 | 给人和 Agent 看的一句话说明（`agentscript list` 与选项页都会显示） |
+| `@namespace` | 否 | 身份前半部分，通常写作者主页或项目标识。同名不同命名空间是**两个独立脚本** |
 | `@version` | 否 | 仅展示，不构成自动更新依据 |
 | `@timeout` | 否 | 秒，默认 30；开页 + 执行共用这一个预算 |
 | `@visible` | 否 | `true` 时前台开页（默认后台，不抢焦点） |
+
+**标识 = `@namespace` + `@name`**，写作 `命名空间/名称`；没有 `@namespace` 时前缀留空，写作 `/get-item`。这与 Userscript 规范一致：同名同命名空间即覆盖，否则新增。
+
+调用时可以用完整标识，也可以只给短名——短名在**全库唯一**时可用，重名会报 `AMBIGUOUS_CAPABILITY` 并列出全部候选，绝不会替你随便挑一个。
 
 规则：
 
@@ -142,17 +149,45 @@ async (params) => {
 
 ## 安装脚本（人工批准）
 
-扩展选项页 → 选择/粘贴 `.agent.js` → 「解析并预览批准卡片」→ 阅读匹配站点、入口、契约与**完整代码** → 「批准安装」。
+三种来源，都要过同一张批准卡片：
 
-**任何内容变更都视为新安装，必须重新批准。** 没有 URL 订阅、没有自动更新——这是安全模型的一部分：你批准的代码就是执行的代码。
+1. **本地文件**：选项页 → 选择/粘贴 `.agent.js` → 「解析并预览批准卡片」。
+2. **直达安装**：在浏览器里打开一个以 `.agent.js` 结尾的 URL，页面顶部会出现横幅「这是 AgentScript 脚本 —— 查看并安装」。点它会在**新标签页**打开安装流程，你正在看的源码页保持不动。
+3. **配置包**：见下节。
+
+批准卡片展示：标识、描述、版本、匹配站点、入口模板、参数契约、`@visible` 提示，以及完整代码。
+
+**覆盖同标识脚本时，卡片顶部会多出差异区**：元数据逐项对比（`@match` 变化整行高亮——匹配范围扩大意味着脚本能碰到更多站点），脚本体给行级 diff，未变区块默认折叠。全新安装没有差异区。
+
+批准只发生在"代码从外部进来"的那一刻，是一个事件、不是状态：库里不保存"已批准"标记，配置包里也不带。**你自己在编辑器里写或改的代码不需要批准**。
+
+## 脚本库
+
+选项页的「已安装脚本」按 `@namespace` 分组（无命名空间归「未分组」置底），组内按名称排序，组标题带数量。每行显示名称、`v1.2.0 · 描述`、匹配站点；`@visible true` 与已停用的脚本有角标。顶部搜索框按名称 / 命名空间 / 描述过滤。
+
+- **启用 / 停用**：停用的脚本仍然留在库里、可查看可编辑，但不进能力清单，`agentscript list` 看不到它。直接点名调用会得到 `CAPABILITY_NOT_FOUND`，message 会说明「已停用」——Agent 因此能建议你去启用，而不是建议你重装。
+- **编辑**：点行内「编辑」进入编辑器（CodeMirror，带高亮、行号、折叠）。保存时只做格式校验，**不走批准**——这是你自己的笔。改了 `@name` 或 `@namespace` 会先问一句「标识从 A 改为 B，将删除旧脚本并新建」。
+- **新建**：标题栏「新建脚本」给一份能直接跑的骨架。
+- **导出**：编辑器里「导出 .agent.js」下载当前源码，可拿去分享或在别处安装。
+- **删除**：行内二次确认。
+
+## 配置包
+
+「配置包」一节可以导出/导入全部脚本。
+
+- **导出**：`agentscript-config-20261201-1540.json`，含每个脚本的源码与启用状态、并发上限。**不含**宿主端任何信息（配对凭据、端口、状态目录），也**不含**批准记录。
+- **导入**：列出包里全部脚本，逐条显示「新增 / 覆盖」，覆盖项给元数据对比与行级 diff；解析失败的条目单独标红且不参与批准。**默认全不勾选**，底部按钮始终写着「批准选中（N）」，N=0 时不可点——批量批准是一次显式动作，不是导入的默认结果。
+- 覆盖同标识脚本时用包内的启用状态（导出带状态、导入覆盖）；本机有而包里没有的脚本不会被删除。
 
 ## Agent 调用
 
 ```bash
-agentscript list                                    # 发现能力（实时查询，无缓存）
-agentscript run get-item --params '{"id":"apple"}'  # 调用
-agentscript run get-item --params '{"id":"apple"}' --browser firefox   # 多浏览器同名时消歧
-agentscript status                                  # 连接与队列状态
+agentscript list                                    # 发现能力（实时查询，无缓存；只列启用的脚本）
+agentscript run get-item --params '{"id":"apple"}'                             # 短名（全库唯一时可用）
+agentscript run agentscript-examples/get-item --params '{"id":"apple"}'       # 完整标识
+agentscript run get-item --params '{"id":"apple"}' --browser firefox          # 多浏览器同名时消歧
+agentscript status                                  # 连接与队列状态（不自动启动宿主）
+agentscript stop                                    # 结束宿主（下次实际调用会自动启动）
 ```
 
 输出 stdout 单 JSON：
@@ -169,14 +204,16 @@ agentscript status                                  # 连接与队列状态
 | 码 | 含义 | Agent 应对 |
 |---|---|---|
 | `INVALID_PARAMS` | 参数不合 Schema | 修参数重试 |
-| `CAPABILITY_NOT_FOUND` | 无已连接执行器提供该能力 | 检查 list / 让用户装脚本 |
-| `AMBIGUOUS_CAPABILITY` | 多执行器同名 | 加 `--browser` |
+| `CAPABILITY_NOT_FOUND` | 无已连接执行器提供该能力；或脚本已停用 | 先 `list`；message 说「已停用」就去选项页启用，否则让用户装脚本 |
+| `AMBIGUOUS_CAPABILITY` | 短名对应多个脚本，或多执行器同名 | message 里会列出全部候选：同名不同命名空间用完整标识，跨浏览器用 `--browser` |
 | `URL_MISMATCH` | 入口渲染越界或页面被重定向（如跳登录） | 看 message 里的实际 URL；登录问题需用户处理 |
 | `TIMEOUT` | 超过 `@timeout` | 可重试；页面可能没加载完 |
 | `SCRIPT_ERROR` | 脚本抛错 / 导航中断 / 返回值不可序列化 | 修脚本 |
 | `RESULT_TOO_LARGE` | 结果超 1 MiB | 让脚本返回更精简的数据 |
 | `EXECUTOR_OFFLINE` | 执行器离线 | **注意**：排队中掉线=未执行，可重试；**执行中掉线（10s 宽限后）=结果未知，副作用可能已发生，写操作勿盲目重试** |
 | `EXECUTOR_NOT_FOUND` | `--browser` 指定的名字从未配对过（区别于掉线） | 重试无用；用 `agentscript status` 看可用名字，或去掉 `--browser` |
+| `HOST_NOT_RUNNING` | `status` 时宿主没在跑（唯一不自动拉起宿主的命令） | 不是错误：下一条 `list`/`run`/`pair`/`unpair` 会自动启动宿主 |
+| `HOST_STOPPING` | 宿主正在停止，调用未派发 | 一定是"没执行"，可安全重试；下一条命令会重新拉起宿主 |
 | `SYSTEM` | 宿主/端口等系统问题 | 查看 `~/.agentscript/daemon.log` |
 
 ### 并发
@@ -186,7 +223,11 @@ agentscript status                                  # 连接与队列状态
 ## 断线与重连
 
 - 执行器自动指数退避重连（1s→30s），两端重启不丢配对。
-- 宿主进程由 CLI 拉起：宿主没运行时执行器会一直等待，任何 `agentscript` 命令都会把它拉起来。
+- 宿主进程由 CLI 拉起：宿主没运行时执行器会一直等待，任何实际命令（`list`/`run`/`pair`/`unpair`）都会把它拉起来。
+- **`stop` 是主动退出，不是关机**：结束后进程退出，但下一条实际命令会照常把它叫回来。在途调用有 10 秒优雅期，超时按「结果未知」返回；排队中的调用立即返回「未执行，可安全重试」。
+- **`status` 不会拉起宿主**——观察不该有副作用。宿主没跑时它返回 `HOST_NOT_RUNNING` 并说明下一次实际调用会自动启动，这样你敲 `status` 确认"停了没有"时不会把它弄醒。
+- 执行器收到 `shutting_down` 后显示「宿主已停止（下次 CLI 调用会自动启动）」，并在接下来 3 分钟内每 5 秒重试一次，好让"停掉后马上又用"的那条命令接得上；之后回落到常规退避。
+- 宿主是被这条命令刚拉起来的话，`run` 会先等目标执行器上线，最多 10 秒——避免"宿主刚起来、执行器还在退避窗口"的假离线。
 - 凭据被 `unpair` 后执行器停止重试并提示重新配对——这是唯一需要人再介入的断线场景。
 
 ## 排障
@@ -202,7 +243,10 @@ npm run build -w @agentscript/extension
 宿主由 CLI 拉起，跑任意一条命令即可：`agentscript status`。之后执行器会在下一次退避周期内连上（最长约 30 秒）。
 
 **`agentscript run` 报 `CAPABILITY_NOT_FOUND`。**
-先 `agentscript list` 确认扩展里装了对应脚本且 `@match` 覆盖目标站点；宿主不缓存脚本清单，离线执行器不提供任何能力。
+先 `agentscript list` 确认扩展里装了对应脚本、没有被停用、且 `@match` 覆盖目标站点；宿主不缓存脚本清单，离线执行器不提供任何能力。
+
+**升级后发现装的脚本全没了。**
+1.0.0 之前不做数据迁移：脚本库的键从 `name` 改成 `namespace/name`，旧记录被整块清空。选项页会提示一次「旧版本脚本数据已清空」。重新安装即可——配置包是迁移的正路：升级前导出一份，升级后导入并批量批准。
 
 **安装脚本时报 `call to Function() blocked by CSP`。**
 扩展页面的 CSP 禁止 eval，而旧构建里含 Ajv（运行时要 `new Function` 编译 Schema）。当前源码已换成纯解释执行的校验器，重新构建并「重新载入」扩展即可：
@@ -218,3 +262,5 @@ npm run build -w @agentscript/extension
 - 不做登录流程；不读页面 JS 变量（无 MAIN world）；无 GM API。
 - Safari 支持在 v2（需 macOS 容器 App）。
 - 本地恶意进程可窃取配对凭据——本工具不防御已沦陷的本机环境。
+- **直达安装只认"浏览器真的把它当代码显示"**：被下载（`Content-Disposition: attachment`）的链接不触发；PDF 查看器、`file://` 页面里不触发。这类情况用文件安装。
+- 脚本库的数据格式在 1.0.0 前不稳定，升级可能需要重装（见「排障」）。
