@@ -17,7 +17,8 @@ async (params) => ({ id: params.id, title: document.title });
 `;
 
 // mock browser API：可编程的 tabs / userScripts
-function mockApi({ finalUrl, executeImpl, loadStatus = 'complete' } = {}) {
+// blankReads：前 N 次 tabs.get 返回 about:blank + complete，模拟"导航尚未提交"的竞态窗口。
+function mockApi({ finalUrl, executeImpl, loadStatus = 'complete', blankReads = 0 } = {}) {
   const calls = { created: [], removed: [], executed: [] };
   let nextId = 1;
   const tabs = new Map();
@@ -26,13 +27,19 @@ function mockApi({ finalUrl, executeImpl, loadStatus = 'complete' } = {}) {
     tabs: {
       async create({ url, active }) {
         const id = nextId++;
-        tabs.set(id, { id, url: finalUrl ?? url, status: loadStatus });
+        tabs.set(id, { id, url: finalUrl ?? url, status: loadStatus, reads: 0 });
         calls.created.push({ id, url, active });
         return { id };
       },
       async get(id) {
         if (!tabs.has(id)) throw new Error('no tab');
-        return tabs.get(id);
+        const tab = tabs.get(id);
+        if (tab.reads < blankReads) {
+          tab.reads++;
+          return { id, url: 'about:blank', status: 'complete' };
+        }
+        tab.reads++;
+        return { id, url: tab.url, status: tab.status };
       },
       async remove(id) { tabs.delete(id); calls.removed.push(id); },
     },
@@ -121,6 +128,15 @@ test('脚本抛错 → SCRIPT_ERROR，仍关页', async (t) => {
   await engine.handleInvoke({ id: 'inv4', name: 'get-item', params: { id: 'a1' } });
   assert.equal(channel.sent[0].code, 'SCRIPT_ERROR');
   assert.deepEqual(api.calls.removed, [1]);
+});
+
+// 回归：about:blank 竞态。新建 tab 的初始文档也是 status='complete'，
+// 若在导航提交前读到它就把"未开始导航"当成"已加载"，会误报 URL_MISMATCH。
+test('竞态：导航提交前读到 about:blank+complete，不得误判为已加载', async (t) => {
+  const { api, channel, engine } = await setup(t, { blankReads: 2 });
+  await engine.handleInvoke({ id: 'invBlank', name: 'get-item', params: { id: 'a1' } });
+  assert.equal(channel.sent[0].type, 'result', `意外失败：${JSON.stringify(channel.sent[0])}`);
+  assert.equal(api.calls.executed.length, 1);
 });
 
 test('执行超时 → TIMEOUT，仍关页', async (t) => {

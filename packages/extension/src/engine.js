@@ -4,6 +4,9 @@
 import { checkInvocation, urlMatchesPattern, parseScript } from '@agentscript/core';
 import { RESULT_LIMIT_BYTES } from './protocol.js';
 
+// 加载轮询间隔。判定"稳定"需要连续两次读到同一 URL，故实际比页面就绪多花一个间隔。
+const LOAD_POLL_MS = 50;
+
 export class ExecutionEngine {
   constructor({ api, store, channel, logger = () => {} }) {
     this.api = api;         // { tabs, userScripts, scripting? }
@@ -38,7 +41,7 @@ export class ExecutionEngine {
       await this.rememberTab(id, tabId);
 
       // 4. 等加载完成
-      await this.waitForLoad(tabId, deadline);
+      await this.waitForLoad(tabId, deadline, check.url);
       if (record.cancelled) return;
 
       // 注入前一刻复核实际 URL
@@ -89,11 +92,25 @@ export class ExecutionEngine {
     return `(${body})(${JSON.stringify(params)})`;
   }
 
-  async waitForLoad(tabId, deadline) {
+  // 4. 等加载完成。
+  // 坑：新建 tab 的初始 about:blank 文档本身也是 status='complete'。只判 status 的话，
+  // 轮询一旦抢在导航提交之前读到它，就会误判"已加载"，紧接着的 URL 复核读到 about:blank，
+  // 报出一个假的 URL_MISMATCH（并发开页时几乎必现）。故要求同时满足：
+  //   ① 已离开 about:blank —— 导航确实提交了；
+  //   ② 连续两次轮询读到同一 URL —— 不把重定向链的中间页当成终点。
+  async waitForLoad(tabId, deadline, expectedUrl) {
+    let settledUrl = null;
     while (Date.now() < deadline) {
       const tab = await this.api.tabs.get(tabId);
-      if (tab.status === 'complete') return;
-      await new Promise((r) => setTimeout(r, 100));
+      const url = tab.url ?? '';
+      const committed = url !== '' && (url !== 'about:blank' || expectedUrl === 'about:blank');
+      if (tab.status === 'complete' && committed) {
+        if (url === settledUrl) return; // 同一 URL 连续两次都 complete：判定稳定
+        settledUrl = url;
+      } else {
+        settledUrl = null; // 又开始加载了（重定向/新导航），重新计数
+      }
+      await new Promise((r) => setTimeout(r, LOAD_POLL_MS));
     }
     const e = new Error('页面加载超时');
     e.code = 'TIMEOUT';
