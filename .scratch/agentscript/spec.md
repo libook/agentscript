@@ -1,8 +1,8 @@
 # AgentScript v1
 
-让 Agent 以受控方式在浏览器页面上执行预配置脚本的工具。核心不变量：**代码只经人工批准进入系统，调用通道只流动"能力名 + JSON 参数"**。
+让 Agent 以受控方式在浏览器页面上执行预配置脚本的工具。核心不变量：**代码只经人工批准进入系统，调用通道只流动"能力标识 + JSON 参数"**。
 
-术语见根目录 `GLOSSARY.md`；架构决策见 `docs/adr/0001`–`0004`。本 spec 是设计访谈（2026-12-01）的最终共识，议题拆分见 `issues/`。
+术语见根目录 `GLOSSARY.md`；架构决策见 `docs/adr/0001`–`0009`。本 spec 是设计访谈（2026-12-01）的最终共识，议题拆分见 `issues/`。v1.1 增补（2026-12-01 下午）见文末「v1.1 增补」——身份、启停、编辑、直达安装、配置包、宿主停止。
 
 ## 组件
 
@@ -13,13 +13,13 @@
 
 AgentScript 单文件（`.agent.js`），两部分声明 + 脚本体：
 
-1. **元数据块**（`// ==AgentScript==` 至 `// ==/AgentScript==` 之间的单行 `@标签`；标签语义参考 Userscript 规范，定界符与扩展名是本格式自己的）：`@name`（执行器内唯一，即能力名）、`@namespace`（可选消歧）、`@description`、`@version`（仅展示）、`@match`（URL 模式，注入范围 + 入口校验边界）、`@entry`（带 `{{param}}` 占位符的 URL 模板）、`@timeout`（秒，默认 30）、`@visible`（可选，true 时前台开页，默认后台）。
+1. **元数据块**（`// ==AgentScript==` 至 `// ==/AgentScript==` 之间的单行 `@标签`；标签语义参考 Userscript 规范，定界符与扩展名是本格式自己的）：`@name`、`@namespace`、`@description`、`@version`（仅展示）、`@match`（URL 模式，注入范围 + 入口校验边界）、`@entry`（带 `{{param}}` 占位符的 URL 模板）、`@timeout`（秒，默认 30）、`@visible`（可选，true 时前台开页，默认后台）。**身份 = `@namespace` + `@name`**（ADR-0007）：组合唯一即标识，同名不同命名空间是两个互不相干的能力；`@namespace` 缺省时标识写作 `/name`（前缀留空）。
 2. **Schema 块**：一个 `/* @schema ... */` 块注释，内含 JSON（draft 2020-12）：`params`（必填）与 `returns`（选填）两个 JSON Schema。规则：位于元数据块之后、代码之前；全文仅一个；内容不得含 `*/`；解析失败 = 安装失败（报错带行号）。
 3. **脚本体**：异步入口 `async (params) => result`，返回值必须 JSON 可序列化。
 
 **无 `@effect`**：不做运行时无法强制的声明（ADR-0004）。
 
-安装校验：Schema 合法性；`@entry` 占位符必须全部在 `params` 中声明；`@name` 冲突检测（同名视为变更，重新批准）。
+安装校验：Schema 合法性；`@entry` 占位符必须全部在 `params` 中声明；标识冲突检测（同 `命名空间/名称` 视为覆盖，见「安装与批准」）。
 
 ## 执行模型（ADR-0003）
 
@@ -37,11 +37,11 @@ AgentScript 单文件（`.agent.js`），两部分声明 + 脚本体：
 
 ## CLI 与结果契约
 
-- `agentscript list`：实时向所有已连接执行器查询，输出能力元数据 + 所在浏览器。
-- `agentscript run <name> --params '<json>' [--browser <name>]`：名字歧义（多浏览器同名）报错并提示 `--browser`；唯一则直接执行。
-- `agentscript pair` / `status` / `unpair <name>`。
+- `agentscript list`：实时向所有已连接执行器查询，输出能力元数据 + 所在浏览器。只列**启用**的脚本。每条含 `namespace`、`name`、`id`（`命名空间/名称`）三个字段，避免调用方自己拼分隔符。
+- `agentscript run <id|name> --params '<json>' [--browser <name>]`：优先按 `命名空间/名称` 精确匹配；只给短名时在全库唯一则可用，重名报 `AMBIGUOUS_CAPABILITY` 并列出全部候选 `id`；跨浏览器同名同样报歧义并提示 `--browser`。
+- `agentscript pair` / `status` / `unpair <name>` / `stop`。
 - stdout 单 JSON：`{"ok":true,"result":...}` 或 `{"ok":false,"error":{"code","message"}}`；退出码区分成功/能力错误/系统错误。
-- 错误码 v1 定死：`EXECUTOR_OFFLINE` `CAPABILITY_NOT_FOUND` `INVALID_PARAMS` `TIMEOUT` `SCRIPT_ERROR` `RESULT_TOO_LARGE` `URL_MISMATCH`（外加实现需要的 `AMBIGUOUS_CAPABILITY`、`EXECUTOR_NOT_FOUND`、`QUEUE`/系统类错误，见议题）。
+- 错误码 v1 定死：`EXECUTOR_OFFLINE` `CAPABILITY_NOT_FOUND` `INVALID_PARAMS` `TIMEOUT` `SCRIPT_ERROR` `RESULT_TOO_LARGE` `URL_MISMATCH`（v1.1 增补 `AMBIGUOUS_CAPABILITY`、`EXECUTOR_NOT_FOUND`、`HOST_NOT_RUNNING`、`HOST_STOPPING` 及系统类错误，见议题）。
 
 ## 通道、配对与重连（ADR-0002）
 
@@ -57,9 +57,38 @@ AgentScript 单文件（`.agent.js`），两部分声明 + 脚本体：
 
 ## 安装与批准
 
-仅本地文件安装（选择/粘贴 `.agent.js`）。批准卡片展示事实：名称、描述、`@match`、`@entry`、参数契约摘要、`@visible` 标注、完整代码可查看。任何内容变更 = 新安装，重新批准。无 URL 订阅安装。
+来源有三种：选择本地文件、从 `.agent.js` 的 URL 直达安装、从配置包导入。**批准只在代码从外部进入执行器的那一刻发生**（ADR-0006）：它是事件，不是状态，存储里没有 `approved` 字段，包里也不带。用户自己在编辑器里写或改的代码，保存即视为已授权，只做格式校验。
+
+批准卡片展示事实：`命名空间/名称`、描述、版本、`@match`、`@entry`、参数契约摘要、`@visible` 标注、完整代码可查看。覆盖已存在标识时，卡片顶部额外给出**元数据逐项对比 + 脚本体行级 unified diff（未变区块折叠）**——匹配范围是否扩大，是批准时最该看的一行。
 
 ## 部署事实（写进用户文档）
 
 - Chrome/Edge 138+：扩展详情页开启 "Allow User Scripts"；138 之前：开发者模式。
 - Firefox 136+：`userScripts` 为 optional permission，运行时请求。
+
+## v1.1 增补（2026-12-01）
+
+### 脚本库（执行器选项页）
+
+- **身份与分组**：标识 = `命名空间/名称`（ADR-0007）。列表按 `@namespace` 字母序分组，无命名空间者归「未分组」置底；组内按 `@name` 字母序。每行主标题 `name`，副标题 `v1.2.0 · 描述`（单行截断，悬停看全文）。顶部搜索框按 name / namespace / description 过滤。旧记录（只有 `name` 键）在读取时用源码重新解析补齐命名空间，无需用户操作。
+- **启用 / 停用**：两态，与批准无关。停用的脚本仍在库中、可查看可编辑，但不进能力清单，`run` 得到 `CAPABILITY_NOT_FOUND`，message 追加"脚本已停用，可在扩展选项页启用"——Agent 需要的是"要不要建议用户去装"，不是"为什么不可用"。
+- **编辑**：全源码可编辑（元数据 + 脚本体本就是一个文件），CodeMirror 6 提供高亮、行号、折叠。保存时跑完整解析校验，不过则拒绝。`@name` 或 `@namespace` 变更导致标识改变时，保存前确认「标识从 A 改为 B，将删除旧脚本并新建」，确认即重命名。
+
+### 直达安装（ADR-0009）
+
+- 判据：`tabs.onUpdated` 的 `status === 'complete'` 且 URL 路径以 `.agent.js` 结尾 → `scripting.executeScript` 探针 → `document.contentType` 非 HTML/XHTML **且** `parseScript` 通过。
+- 命中后在当前页顶部注入横幅「这是 AgentScript 脚本 —— 查看并安装」；点击**保留当前标签页**，新开一个选项页走安装流程。同一 `(tabId, url)` 去重。探针失败一律静默。
+- 需新增 `scripting` 权限。
+
+### 配置包
+
+- 导出：`{ formatVersion: 1, exportedAt, scripts: [{ source, enabled, installedAt }] }`，文件名 `agentscript-config-<YYYYMMDD-HHmm>.json`。**不含**宿主端任何信息（凭据、端口、状态目录、pid），也不含批准信息。
+- 导入：每个脚本都要批准。界面列出全部脚本，可展开看元数据与 diff；默认**全不勾选**，底部按钮始终写明「批准选中（N）」，N=0 时不可点。批准后才入库。
+- 覆盖规则：同 `命名空间/名称` 覆盖源码，**并采用包内的启用状态**（导出带状态、导入覆盖状态）；本机有而包里没有的脚本一律保留，不删除。
+
+### 宿主停止
+
+- `agentscript stop`：拒绝新调用（`HOST_STOPPING`），在途调用 10 秒优雅期，超时按 `EXECUTOR_OFFLINE`「结果未知」返回；关闭前广播 `shutting_down`。不落停止标记——下一次实际调用（`list`/`run`/`pair`/`unpair`）会正常拉起宿主（ADR-0008）。
+- `agentscript status` **不拉起**宿主：未运行时 `HOST_NOT_RUNNING`（退出码 1），message 说明下一次实际调用会自动启动。
+- 执行器收到 `shutting_down` → 状态 `host_stopped`（选项页文案「宿主已停止（下次 CLI 调用会自动启动）」），重试间隔压到 5 秒、3 分钟后回落到常规退避。
+- 冷启动补偿：若宿主是本次命令亲手拉起的，`run` 先等目标执行器上线，最多 10 秒，避免"宿主刚起来、执行器还在退避窗口"的假离线。
