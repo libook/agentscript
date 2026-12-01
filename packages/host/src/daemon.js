@@ -53,9 +53,18 @@ export async function createDaemon({ port = DEFAULT_PORT, stateDir = defaultStat
       JSON.stringify(Object.fromEntries(state.credentials), null, 2),
     );
   };
+  // 事件同时进内存环形缓冲和磁盘。只写内存时，"进程死了/刚才发生过什么"这类事后回溯
+  // 完全无从查起（内存随进程消失），而这正是最难查的一类故障。落盘失败不能影响主流程。
+  const logFile = stateDir ? path.join(stateDir, 'daemon.log') : null;
   const log = (event, detail) => {
-    state.log.push({ at: new Date().toISOString(), event, detail });
+    const at = new Date().toISOString();
+    state.log.push({ at, event, detail });
     if (state.log.length > 500) state.log.shift();
+    if (logFile) {
+      try {
+        fs.appendFileSync(logFile, `${at} ${event}${detail == null ? '' : ' ' + detail}\n`);
+      } catch {}
+    }
   };
 
   const ipcToken = stateDir ? ensureIpcToken(stateDir) : null;

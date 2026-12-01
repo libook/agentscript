@@ -172,7 +172,27 @@ test('连接被粗暴掐断（ECONNRESET）不能带走守护进程', async (t) 
   assert.equal(daemon.status().length, 1);
 });
 
-test('--browser 指向没配对过的名字：EXECUTOR_NOT_FOUND，不是 OFFLINE', async (t) => {  const daemon = await startDaemon(t);
+test('事件日志落盘：进程没了也能事后回溯', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'as-log-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const daemon = await createDaemon({ port: 0, stateDir: dir });
+  t.after(() => daemon.close());
+
+  const ws = await openWs(daemon.port);
+  ws.send(JSON.stringify({ type: 'hello', credential: 'stale' }));
+  await once(ws, 'message'); // hello_rejected
+  ws.close();
+  await new Promise((r) => setTimeout(r, 50));
+
+  // 只写内存时，守护进程一退出这些事件就永久消失——恰恰是查故障时最需要的部分
+  const logFile = path.join(dir, 'daemon.log');
+  assert.ok(fs.existsSync(logFile), 'daemon.log 未生成');
+  const lines = fs.readFileSync(logFile, 'utf8').trim().split('\n');
+  assert.ok(lines.some((l) => l.includes('hello_rejected')), `事件未落盘：${lines.join(' | ')}`);
+});
+
+test('--browser 指向没配对过的名字：EXECUTOR_NOT_FOUND，不是 OFFLINE', async (t) => {
+  const daemon = await startDaemon(t);
   const { ws } = await pairedExecutor(daemon, { name: 'chrome' });
   // 没配对过 safari：重试永远不会成功，必须区别于"配对过但掉线"
   const r = await daemon.runCapability('get-item', { id: 'a' }, 'safari');
