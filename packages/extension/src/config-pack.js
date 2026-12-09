@@ -50,7 +50,9 @@ export function parsePack(raw) {
         error: null,
       };
     } catch (e) {
-      return { index, source, enabled, id: null, error: e.message };
+      // code 供界面按码取本地化文案（ADR-0012）；message 保留原文作详情，
+      // 只在文案缺映射时兜底——否则英文界面里会冒出一句中文解析器报错。
+      return { index, source, enabled, id: null, error: e.message, errorCode: e.code ?? null };
     }
   });
   return { ok: true, entries, settings: data.settings ?? {} };

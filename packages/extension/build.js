@@ -33,5 +33,8 @@ for (const target of ['chrome', 'firefox']) {
   fs.copyFileSync(path.join(src, `manifest.${target}.json`), path.join(out, 'manifest.json'));
   fs.copyFileSync(path.join(src, 'options.html'), path.join(out, 'options.html'));
   fs.cpSync(path.join(src, 'icons'), path.join(out, 'icons'), { recursive: true });
+  // _locales 是原生位置：manifest 的 __MSG_*__ 与商店本地化都认它，缺了扩展直接装不上。
+  // 选项页与后台自己也 fetch 同一批文件（设置页要能覆盖浏览器语言）。
+  fs.cpSync(path.join(src, '_locales'), path.join(out, '_locales'), { recursive: true });
 }
 console.log('built dist/chrome and dist/firefox');

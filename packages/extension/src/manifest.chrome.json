@@ -1,8 +1,9 @@
 {
   "manifest_version": 3,
-  "name": "AgentScript Executor",
+  "name": "__MSG_ext_name__",
   "version": "0.3.1",
-  "description": "受控执行用户预配置脚本，供桌面 Agent 经 AgentScript 宿主调用。",
+  "description": "__MSG_ext_description__",
+  "default_locale": "zh_CN",
   "icons": {
     "16": "icons/icon-16.png",
     "32": "icons/icon-32.png",

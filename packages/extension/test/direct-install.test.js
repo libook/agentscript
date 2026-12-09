@@ -45,6 +45,7 @@ test('披着 JS 外衣的网页（SPA 兜底返回 HTML 但声明 text/plain）�
   assert.equal(v.ok, false);
   assert.equal(v.reason, 'parse-failed');
   assert.ok(v.message, '要保留解析错误原文，便于排查');
+  assert.ok(v.code, '要带上稳定错误码，界面才能按码本地化（ADR-0012）');
 });
 
 test('路径不匹配 / 内容为空：都不进安装流程', () => {
@@ -54,18 +55,20 @@ test('路径不匹配 / 内容为空：都不进安装流程', () => {
 
 // 横幅策略：什么时候出声、出声说什么。沉默的两类必须沉默——GitHub blob 页、
 // 普通网页里冒出一条"装不了"的横幅，比不出声更糟。
+// 这里只判"出不出声、给不给按钮、属于哪一类"，不拼文案（文案由调用方走 i18n）。
 test('横幅策略：该沉默的沉默，该解释的解释', () => {
   assert.deepEqual(installBannerPlan({ ok: true }), { show: true, installable: true });
   assert.deepEqual(installBannerPlan({ ok: false, reason: 'html-document' }), { show: false });
   assert.deepEqual(installBannerPlan({ ok: false, reason: 'not-agent-script-url' }), { show: false });
 
-  const broken = installBannerPlan({ ok: false, reason: 'parse-failed', message: '缺少 /* @schema */ 块\n   第 9 行' });
+  const broken = installBannerPlan({ ok: false, reason: 'parse-failed', code: 'PARSE_MISSING_SCHEMA', message: '缺少 /* @schema */ 块\n   第 9 行' });
   assert.equal(broken.show, true);
   assert.equal(broken.installable, false, '装不了就不能给安装按钮，点了也只会失败');
-  assert.match(broken.text, /缺少 \/\* @schema \*\/ 块/);
-  assert.ok(!broken.text.includes('第 9 行'), '横幅只放一行');
+  assert.equal(broken.reason, 'parse-failed');
+  assert.equal(broken.code, 'PARSE_MISSING_SCHEMA', '码要原样带出去，界面按码取文案');
+  assert.equal(broken.detail, '缺少 /* @schema */ 块', '详情只放一行');
+  assert.ok(!broken.detail.includes('第 9 行'), '横幅只放一行');
 
   const empty = installBannerPlan({ ok: false, reason: 'empty' });
-  assert.equal(empty.show, true);
-  assert.match(empty.text, /没有内容/);
+  assert.deepEqual(empty, { show: true, installable: false, reason: 'empty' });
 });

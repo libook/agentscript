@@ -1,10 +1,15 @@
-// 选项页：安装批准、脚本管理、连接状态、并发设置。
+// 选项页：状态区、脚本库、调用记录、设置，以及三个覆盖层（添加脚本、批准卡片、配置包导入）
+// 和全屏编辑器。文案一律走 i18n（ADR-0012），颜色与间距走设计令牌（ADR-0011），
+// 破坏性操作需要显式意图（ADR-0013）。
 import { ScriptStore } from './store.js';
 import { groupScripts, formatSubtitle } from './library.js';
 import { NEW_SCRIPT_SKELETON, isRename, exportFileName } from './editor.js';
 import { diffLines, toHunks, metaDiff, versionUnchanged } from './diff.js';
 import { buildPack, packFileName, parsePack, FORMAT_VERSION } from './config-pack.js';
 import { InvocationLog, logFileName } from './invocation-log.js';
+import { I18n } from './i18n.js';
+import { bcp47, fmtTime, fmtDateTime, fmtDate, fmtRelative, fmtDuration, fmtBytes, localDayKey } from './format.js';
+import { describeError, statusTextKey, nextStepKey } from './error-text.js';
 import { EditorView, basicSetup } from 'codemirror';
 import { javascript } from '@codemirror/lang-javascript';
 
@@ -15,50 +20,213 @@ const storage = {
   async remove(keys) { return api.storage.local.remove(keys); },
 };
 const store = new ScriptStore(storage);
+const log = new InvocationLog(storage);
 const $ = (id) => document.getElementById(id);
-let prepared = null;
-let pendingFilled = false; // 输入框里的内容是不是直达安装塞进来的（决定拒绝时该不该清空）
-let scripts = []; // 最近一次读取的脚本库快照，供渲染与搜索过滤
-let editorView = null; // CodeMirror 实例（复用，避免每次打开重建）
-let editingId = null;  // 正在编辑的标识；null 表示新建
+const t = (key, subs) => i18n.t(key, subs);
+
+const LOG_PAGE = 200;
+const PAIR_URL = 'http://127.0.0.1:19420/pair';
+const DOCS_URL = 'https://github.com/agentscript/agentscript';
+
+let i18n;
+let lastStatus = null;      // { state, queue, executor }
+let scripts = [];           // 最近一次读取的脚本库快照
+let prepared = null;        // 待批准的脚本（批准卡片里那份）
+let pendingFilled = false;  // 输入框里的内容是不是直达安装塞进来的
+let importEntries = [];
+let importSettings = {};
+let logLimit = LOG_PAGE;
+let lastLogSig = '';
+const knownStatuses = new Set(['ok', 'UNKNOWN']);
+let editorView = null;
+let editingId = null;
+let editorInitial = '';
+
+// ---------- 文案与静态文本 ----------
+
+async function loadMessages(lang) {
+  const res = await fetch(api.runtime.getURL(`_locales/${lang}/messages.json`));
+  if (!res.ok) throw new Error(`locale ${lang}: ${res.status}`);
+  return res.json();
+}
+
+// 静态节点用 data-i18n 标键，切换语言时整体重刷一遍。
+function applyStaticText() {
+  document.documentElement.lang = bcp47(i18n.lang);
+  document.title = t('app_title');
+  for (const el of document.querySelectorAll('[data-i18n]')) el.textContent = t(el.dataset.i18n);
+  for (const el of document.querySelectorAll('[data-i18n-placeholder]')) el.placeholder = t(el.dataset.i18nPlaceholder);
+  // title 不是可见文本，但读屏与悬停提示都靠它，同样得跟随语言
+  for (const el of document.querySelectorAll('[data-i18n-title]')) el.title = t(el.dataset.i18nTitle);
+}
+
+// ---------- 覆盖层与焦点 ----------
+
+let activeOverlay = null;
+
+function focusables(root) {
+  return [...root.querySelectorAll('button, [href], input, select, textarea, summary, [tabindex]')]
+    .filter((el) => !el.disabled && el.getAttribute('aria-disabled') !== 'true' && el.offsetParent !== null);
+}
+
+function openOverlay(el, { focus, onEscape } = {}) {
+  el.hidden = false;
+  activeOverlay = { el, opener: document.activeElement, onEscape };
+  const target = (focus && el.querySelector(focus)) || focusables(el)[0];
+  target?.focus();
+}
+
+function closeOverlay(el) {
+  el.hidden = true;
+  if (activeOverlay?.el === el) {
+    activeOverlay.opener?.focus?.();
+    activeOverlay = null;
+  }
+}
+
+document.addEventListener('keydown', (e) => {
+  if (!activeOverlay) return;
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    activeOverlay.onEscape?.();
+    return;
+  }
+  if (e.key !== 'Tab') return;
+  const items = focusables(activeOverlay.el);
+  if (!items.length) return;
+  const first = items[0];
+  const last = items[items.length - 1];
+  if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+});
+
+// ---------- 标签页 ----------
+
+const TABS = ['scripts', 'log', 'settings'];
+const tabEl = (name) => $(`tab${name[0].toUpperCase()}${name.slice(1)}`);
+const panelEl = (name) => $(`panel${name[0].toUpperCase()}${name.slice(1)}`);
+
+function selectTab(name, { focus = false } = {}) {
+  for (const n of TABS) {
+    const selected = n === name;
+    tabEl(n).setAttribute('aria-selected', String(selected));
+    tabEl(n).tabIndex = selected ? 0 : -1;
+    panelEl(n).hidden = !selected;
+  }
+  if (focus) tabEl(name).focus();
+  if (name === 'log') refreshLog({ force: true });
+  if (name === 'scripts') refreshScripts();
+}
+
+for (const name of TABS) {
+  tabEl(name).addEventListener('click', () => selectTab(name));
+  tabEl(name).addEventListener('keydown', (e) => {
+    const i = TABS.indexOf(name);
+    if (e.key === 'ArrowRight') { e.preventDefault(); selectTab(TABS[(i + 1) % TABS.length], { focus: true }); }
+    if (e.key === 'ArrowLeft') { e.preventDefault(); selectTab(TABS[(i - 1 + TABS.length) % TABS.length], { focus: true }); }
+  });
+}
+
+// ---------- 状态区 ----------
 
 async function refreshStatus() {
   try {
-    const r = await api.runtime.sendMessage({ type: 'status' });
-    const el = $('conn');
-    el.textContent = { online: '已连接', connecting: '连接中…', offline_wait: '等待重连（宿主未启动？运行任意 agentscript 命令拉起）', host_stopped: '宿主已停止（下次 CLI 调用会自动启动）', needs_pairing: '未配对：运行 agentscript pair 并打开链接', rejected: '凭据失效，请重新配对', idle: '未启动' }[r.state] ?? r.state;
-    el.className = r.state === 'online' ? 'online' : 'offline';
-    $('queue').textContent = String(r.queue?.length ?? 0);
-  } catch { $('conn').textContent = '后台不可用'; }
+    lastStatus = await api.runtime.sendMessage({ type: 'status' });
+  } catch {
+    lastStatus = { state: 'background_unavailable' };
+  }
+  renderStatus();
 }
+
+function renderStatus() {
+  const s = lastStatus ?? { state: 'idle' };
+  const area = $('statusArea');
+  const tone = s.state === 'online' ? 'ok' : s.state === 'rejected' || s.state === 'background_unavailable' ? 'danger' : 'warn';
+  area.dataset.tone = tone;
+  $('statusText').textContent = i18n.has(`status_${s.state}`) ? t(`status_${s.state}`) : s.state;
+  $('statusMeta').textContent = s.state === 'online'
+    ? t('status_meta_online', { executor: s.executor ?? '—', running: s.queue?.length ?? 0 })
+    : '';
+
+  const primary = $('statusPrimary');
+  const secondary = $('statusSecondary');
+  const hint = $('statusHint');
+  primary.hidden = secondary.hidden = hint.hidden = true;
+  primary.onclick = secondary.onclick = null;
+
+  const reconnect = async () => {
+    await api.runtime.sendMessage({ type: 'reconnect' });
+    setTimeout(refreshStatus, 500);
+  };
+  const openPair = () => api.tabs.create({ url: PAIR_URL });
+  const copyCmd = async () => {
+    try { await navigator.clipboard.writeText('agentscript status'); } catch { /* 剪贴板不可用时按钮文案不变 */ }
+    primary.textContent = t('action_copied');
+    setTimeout(() => { primary.textContent = t('action_copy_cmd'); }, 1500);
+  };
+
+  if (s.state === 'online') {
+    secondary.hidden = false;
+    secondary.textContent = t('action_pairing');
+    secondary.onclick = () => selectTab('settings', { focus: true });
+  } else if (s.state === 'offline_wait' || s.state === 'host_stopped') {
+    primary.hidden = false;
+    primary.textContent = t('action_copy_cmd');
+    primary.onclick = copyCmd;
+    secondary.hidden = false;
+    secondary.textContent = t('action_reconnect');
+    secondary.onclick = reconnect;
+    hint.hidden = false;
+    hint.textContent = t('status_hint_offline');
+  } else if (s.state === 'needs_pairing' || s.state === 'rejected') {
+    primary.hidden = false;
+    primary.textContent = t('action_open_pair');
+    primary.onclick = openPair;
+    hint.hidden = false;
+    hint.textContent = t('status_hint_pairing');
+  } else {
+    primary.hidden = false;
+    primary.textContent = t('action_reconnect');
+    primary.onclick = reconnect;
+  }
+}
+
+// ---------- 脚本页 ----------
 
 async function refreshScripts() {
   scripts = await store.list();
   renderScripts();
 }
 
-// 分组渲染（票 09）：组按命名空间字母序、未分组置底；组内按名称字母序。
-// 全部用 textContent 拼装——脚本元数据是外部内容，不能进 innerHTML。
 function renderScripts() {
   const container = $('groups');
   container.textContent = '';
-  const groups = groupScripts(scripts, $('search').value);
-  for (const g of groups) {
+  for (const g of groupScripts(scripts, $('search').value)) {
     const details = document.createElement('details');
     details.className = 'group';
-    details.open = true; // 默认全部展开
+    details.open = true;
     const summary = document.createElement('summary');
-    summary.textContent = g.label;
+    summary.textContent = g.key === '' ? t('scripts_group_ungrouped') : g.key;
     const count = document.createElement('span');
-    count.className = 'count';
+    count.className = 'faint';
     count.textContent = ` · ${g.items.length}`;
     summary.appendChild(count);
     details.appendChild(summary);
     for (const s of g.items) details.appendChild(scriptRow(s));
     container.appendChild(details);
   }
-  $('emptyHint').hidden = scripts.length > 0;
-  $('scriptCount').textContent = scripts.length ? `（${scripts.length}）` : '';
+  $('scriptCount').textContent = scripts.length ? t('scripts_count', { count: scripts.length }) : '';
+  $('emptyState').hidden = scripts.length > 0;
+  renderEmptyState();
+}
+
+// 空状态三步引导：触发条件是"脚本数为 0"，不是"首次安装"。
+function renderEmptyState() {
+  const paired = lastStatus && lastStatus.state !== 'needs_pairing' && lastStatus.state !== 'rejected';
+  $('stepPair').className = `step ${paired ? 'done' : 'current'}`;
+  $('stepInstall').className = `step ${paired ? 'current' : ''}`;
+  $('emptyPair').hidden = Boolean(paired);
+  $('stepRun').className = 'step';
 }
 
 function scriptRow(s) {
@@ -73,17 +241,25 @@ function scriptRow(s) {
   name.className = 'name';
   name.textContent = s.name;
   title.appendChild(name);
+  if (s.version) {
+    // 版本徽标：规格要求行信息含"版本徽标"——覆盖安装后版本没变而源码变了，
+    // 这时只有版本号摆在那儿才看得出"它声称自己还是那个版本"
+    const v = document.createElement('span');
+    v.className = 'badge';
+    v.textContent = s.version;
+    title.appendChild(v);
+  }
   if (s.visible === true) {
     const b = document.createElement('span');
     b.className = 'badge on';
     b.textContent = '@visible';
-    b.title = '执行时会在前台打开页面';
+    b.title = t('approval_visible_warn');
     title.appendChild(b);
   }
   if (s.enabled === false) {
     const b = document.createElement('span');
-    b.className = 'badge';
-    b.textContent = '已停用';
+    b.className = 'badge off';
+    b.textContent = t('row_disabled');
     title.appendChild(b);
   }
   main.appendChild(title);
@@ -93,7 +269,7 @@ function scriptRow(s) {
     const el = document.createElement('div');
     el.className = 'sub';
     el.textContent = sub;
-    el.title = sub; // 截断后悬停看全文
+    el.title = sub;
     main.appendChild(el);
   }
   const site = document.createElement('div');
@@ -101,15 +277,19 @@ function scriptRow(s) {
   site.textContent = s.matches.join(', ');
   site.title = s.matches.join(', ');
   main.appendChild(site);
+  if (s.installedAt) {
+    const when = document.createElement('div');
+    when.className = 'when';
+    const ts = Date.parse(s.installedAt);
+    when.textContent = t('row_last_updated', { time: fmtRelative(ts, i18n.lang) });
+    when.title = fmtDateTime(ts, i18n.lang);
+    main.appendChild(when);
+  }
   row.appendChild(main);
 
-  const edit = document.createElement('button');
-  edit.className = 'small';
-  edit.textContent = '编辑';
-  edit.onclick = () => openEditor({ id: s.id, source: s.source });
-  row.appendChild(edit);
+  const actions = document.createElement('div');
+  actions.className = 'actions';
 
-  // 启用/停用：停用即从能力清单消失，但仍留在库里
   const toggle = document.createElement('label');
   toggle.className = 'toggle';
   const cb = document.createElement('input');
@@ -120,165 +300,197 @@ function scriptRow(s) {
     await api.runtime.sendMessage({ type: 'refresh' });
     await refreshScripts();
   };
-  toggle.append(cb, document.createTextNode('启用'));
-  row.appendChild(toggle);
+  toggle.append(cb, document.createTextNode(t('row_enable')));
+  actions.appendChild(toggle);
 
-  // 删除：行内二次确认，避免误点
+  const edit = document.createElement('button');
+  edit.className = 'small';
+  edit.textContent = t('row_edit');
+  edit.onclick = () => openEditor({ id: s.id, source: s.source });
+  actions.appendChild(edit);
+
+  const exportBtn = document.createElement('button');
+  exportBtn.className = 'small';
+  exportBtn.textContent = t('row_export');
+  exportBtn.onclick = () => download(s.source, exportFileName(s.name), 'text/javascript');
+  actions.appendChild(exportBtn);
+
+  // 破坏性操作：勾选表达意图，按钮才可用（ADR-0013）。勾选本身没有副作用。
+  const confirmBox = document.createElement('label');
+  confirmBox.className = 'confirm';
+  const confirmCb = document.createElement('input');
+  confirmCb.type = 'checkbox';
+  confirmBox.append(confirmCb, document.createTextNode(t('row_confirm_delete')));
   const del = document.createElement('button');
   del.className = 'small danger';
-  del.textContent = '删除';
-  del.onclick = () => {
-    const original = del.textContent;
-    del.textContent = '确认删除';
-    del.disabled = true;
-    const cancel = document.createElement('button');
-    cancel.className = 'small';
-    cancel.textContent = '取消';
-    cancel.onclick = () => { cancel.remove(); del.disabled = false; del.textContent = original; };
-    del.replaceWith(del, cancel); // 保持顺序：确认删除 取消
-    const timer = setTimeout(() => { cancel.remove(); del.disabled = false; del.textContent = original; }, 5000);
-    del.onclick = async () => {
-      clearTimeout(timer);
-      await store.remove(s.id);
-      await api.runtime.sendMessage({ type: 'refresh' });
-      await refreshScripts();
-    };
+  del.textContent = t('row_delete');
+  del.disabled = true;
+  del.setAttribute('aria-disabled', 'true');
+  confirmCb.onchange = () => {
+    del.disabled = !confirmCb.checked;
+    del.setAttribute('aria-disabled', String(!confirmCb.checked));
   };
-  row.appendChild(del);
+  del.onclick = async () => {
+    if (!confirmCb.checked) return;
+    await store.remove(s.id);
+    await api.runtime.sendMessage({ type: 'refresh' });
+    showNotice(t('row_deleted', { id: s.id }));
+    await refreshScripts();
+  };
+  actions.append(confirmBox, del);
+
+  row.appendChild(actions);
   return row;
 }
 
 $('search').addEventListener('input', renderScripts);
 
-// ---- 编辑器（票 10）：保存即生效，只校验格式，不走批准（ADR-0006）----
-function mountEditor(text) {
-  if (!editorView) {
-    editorView = new EditorView({ doc: text, extensions: [basicSetup, javascript()], parent: $('editorHost') });
-  } else {
-    editorView.dispatch({ changes: { from: 0, to: editorView.state.doc.length, insert: text } });
-  }
-}
-
-function openEditor({ id, source }) {
-  editingId = id ?? null;
-  $('editorTitle').textContent = editingId ? `编辑 ${editingId}` : '新建脚本';
-  $('editorHint').textContent = editingId
-    ? '保存即生效，不需要重新批准——这是你自己的笔。保存时会校验格式。'
-    : '从骨架开始写。保存时会校验格式，不通过则不入库。';
-  $('editorError').hidden = true;
-  $('editorSection').hidden = false;
-  mountEditor(source);
-  $('editorSection').scrollIntoView({ block: 'start', behavior: 'smooth' });
-}
-
-function closeEditor() {
-  editingId = null;
-  $('editorSection').hidden = true;
-}
-
-function editorError(message) {
-  const el = $('editorError');
-  el.textContent = message;
-  el.hidden = false;
-}
-
-$('newScript').addEventListener('click', () => openEditor({ source: NEW_SCRIPT_SKELETON }));
-$('cancelEdit').addEventListener('click', closeEditor);
-
-$('saveScript').addEventListener('click', async () => {
-  const source = editorView.state.doc.toString();
-  let preparedScript;
-  try {
-    preparedScript = store.prepare(source);
-  } catch (e) {
-    editorError(`解析失败：${e.message}`);
-    return;
-  }
-  // 标识变了 = 换了身份，不是改内容。删旧建新必须过用户这一关，否则库里会留下
-  // 一个永远不会再被调用的旧脚本。
-  if (isRename(editingId, preparedScript.id)) {
-    if (!confirm(`标识从 ${editingId} 改为 ${preparedScript.id}，将删除旧脚本并新建，继续？`)) return;
-    await store.remove(editingId);
-  }
-  const r = await store.install(preparedScript);
-  await api.runtime.sendMessage({ type: 'refresh' });
-  $('installMsg').textContent = r.replacing ? `已更新 ${r.id}` : `已保存 ${r.id}`;
-  closeEditor();
-  await refreshScripts();
-});
-
-$('exportScript').addEventListener('click', () => {
-  const source = editorView.state.doc.toString();
-  if (!source.trim()) return;
-  let name = 'script';
-  try { name = store.prepare(source).name; } catch { /* 源码不合法也允许导出，用兜底名 */ }
-  const url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
+function download(text, filename, mime) {
+  const url = URL.createObjectURL(new Blob([text], { type: mime }));
   const a = document.createElement('a');
   a.href = url;
-  a.download = exportFileName(name);
+  a.download = filename;
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
-});
+}
+
+function showNotice(text) {
+  const el = $('notice');
+  el.textContent = text;
+  el.hidden = !text;
+}
+
+// ---------- 添加脚本 ----------
+
+function openAdd() {
+  $('parseMsg').hidden = true;
+  openOverlay($('addOverlay'), { focus: '#source' });
+}
+
+function closeAdd() {
+  closeOverlay($('addOverlay'));
+}
+
+$('addScript').addEventListener('click', openAdd);
+$('emptyAdd').addEventListener('click', openAdd);
+$('addClose').addEventListener('click', closeAdd);
 
 $('file').addEventListener('change', async (ev) => {
   const file = ev.target.files[0];
-  if (file) {
-    $('source').value = await file.text();
-    pendingFilled = false; // 内容换成用户自己选的了，拒绝时不该连它一起清
-  }
+  if (!file) return;
+  $('source').value = await file.text();
+  pendingFilled = false; // 内容换成用户自己选的了，拒绝时不该连它一起清
 });
-// 用户一动手改，输入框就不再"属于"那次直达安装了
 $('source').addEventListener('input', () => { pendingFilled = false; });
 
 $('parse').addEventListener('click', () => {
-  $('installMsg').textContent = '';
   try {
     prepared = store.prepare($('source').value);
   } catch (e) {
-    $('approval').hidden = true;
-    $('installMsg').textContent = '解析失败：' + e.message;
+    showParseError($('parseMsg'), e);
     return;
   }
-  const rows = [
-    ['名称', prepared.name], ['描述', prepared.description || '（无）'], ['版本', prepared.version || '（无）'],
-    ['匹配站点', prepared.matches.join(', ')], ['入口模板', prepared.entry],
-    ['超时', prepared.timeoutSeconds + ' 秒'],
-    ['参数契约', JSON.stringify(prepared.contract.params)],
-    ['返回契约', prepared.contract.returns ? JSON.stringify(prepared.contract.returns) : '（未声明）'],
-  ];
-  const table = $('approvalTable');
-  table.innerHTML = '';
-  for (const [k, v] of rows) {
-    const tr = document.createElement('tr');
-    const th = document.createElement('th'); th.textContent = k;
-    const td = document.createElement('td'); td.textContent = v;
-    tr.append(th, td); table.appendChild(tr);
-  }
-  $('visibleWarn').hidden = !prepared.visible;
-  $('approvalCode').textContent = prepared.source;
-  // 覆盖安装才显示差异；全新安装没有"旧版本"可比（票 11）
-  const area = $('diffArea');
-  area.textContent = '';
-  const existing = scripts.find((s) => s.id === prepared.id);
-  if (existing) area.appendChild(buildDiffArea(existing, prepared));
-  $('approval').hidden = false;
+  $('parseMsg').hidden = true;
+  closeAdd();
+  openApproval();
 });
 
+function showParseError(el, e) {
+  const { text, detail } = describeError(t, e.code, e.message);
+  el.textContent = '';
+  const strong = document.createElement('strong');
+  strong.textContent = t('install_parse_failed');
+  el.append(strong, ' ', document.createTextNode(text ?? detail));
+  if (text && detail) {
+    const det = document.createElement('span');
+    det.className = 'faint';
+    det.textContent = `（${t('install_detail')}：${detail}）`;
+    el.append(' ', det);
+  }
+  el.hidden = false;
+}
+
+// ---------- 批准卡片（模态）----------
+
+function openApproval() {
+  renderApproval();
+  // 默认焦点在「取消」：回车误批是这里最贵的错误（ADR-0013 的授权分支）
+  openOverlay($('approvalOverlay'), { focus: '#reject', onEscape: rejectApproval });
+}
+
+function renderApproval() {
+  const p = prepared;
+  const rows = [
+    ['approval_meta_name', p.name],
+    ['approval_meta_desc', p.description || t('approval_none')],
+    ['approval_meta_version', p.version || t('approval_none')],
+    ['approval_meta_matches', p.matches.join(', ')],
+    ['approval_meta_entry', p.entry],
+    ['approval_meta_timeout', t('approval_timeout_value', { seconds: p.timeoutSeconds })],
+    ['approval_meta_params', JSON.stringify(p.contract.params)],
+    ['approval_meta_returns', p.contract.returns ? JSON.stringify(p.contract.returns) : t('approval_undeclared')],
+  ];
+  const table = $('approvalTable');
+  table.textContent = '';
+  for (const [key, value] of rows) {
+    const tr = document.createElement('tr');
+    const th = document.createElement('th');
+    th.textContent = t(key);
+    const td = document.createElement('td');
+    td.textContent = value;
+    tr.append(th, td);
+    table.appendChild(tr);
+  }
+  $('visibleWarn').hidden = !p.visible;
+  $('approvalCode').textContent = p.source;
+  const area = $('diffArea');
+  area.textContent = '';
+  const existing = scripts.find((s) => s.id === p.id);
+  if (existing) area.appendChild(buildDiffArea(existing, p));
+}
+
+function closeApproval() {
+  closeOverlay($('approvalOverlay'));
+}
+
+$('approve').addEventListener('click', async () => {
+  if (!prepared) return;
+  const r = await store.install(prepared);
+  await storage.remove(['pendingInstall']);
+  pendingFilled = false;
+  await api.runtime.sendMessage({ type: 'refresh' });
+  prepared = null;
+  closeApproval();
+  showNotice(r.replacing ? t('install_done_update', { id: r.id }) : t('install_done_new', { id: r.id }));
+  await refreshScripts();
+});
+
+async function rejectApproval() {
+  prepared = null;
+  // 拒绝就是拒绝：不清暂存的话，下次带 #install 打开选项页会把刚被拒的源码原样填回来
+  await storage.remove(['pendingInstall']);
+  if (pendingFilled) {
+    $('source').value = '';
+    pendingFilled = false;
+  }
+  closeApproval();
+}
+$('reject').addEventListener('click', rejectApproval);
+
 // 覆盖安装的差异视图：元数据逐项对比在上（@match 变化高亮），脚本体用行级 diff。
-// 返回节点而不是写进固定容器——导入配置包时每一行都要嵌一份（票 13）。
+// 返回节点而不是写进固定容器——导入配置包时每一行都要嵌一份。
 function buildDiffArea(existing, next) {
   const area = document.createElement('div');
-
-  const heading = document.createElement('h4');
-  heading.textContent = '与已安装版本的差异';
+  const heading = document.createElement('h3');
+  heading.textContent = t('approval_diff_title');
   area.appendChild(heading);
 
   const table = document.createElement('table');
   table.className = 'metaDiff';
   const head = document.createElement('tr');
-  for (const label of ['项', '原值', '新值']) {
+  for (const key of ['approval_diff_col_item', 'approval_diff_col_from', 'approval_diff_col_to']) {
     const th = document.createElement('th');
-    th.textContent = label;
+    th.textContent = t(key);
     head.appendChild(th);
   }
   table.appendChild(head);
@@ -288,7 +500,7 @@ function buildDiffArea(existing, next) {
     if (d.important) tr.className = 'important';
     for (const text of [d.label, d.from, d.to]) {
       const td = document.createElement('td');
-      td.textContent = text === '' ? '（空）' : text;
+      td.textContent = text === '' ? t('approval_empty_value') : text;
       tr.appendChild(td);
     }
     table.appendChild(tr);
@@ -297,7 +509,7 @@ function buildDiffArea(existing, next) {
     const tr = document.createElement('tr');
     const td = document.createElement('td');
     td.colSpan = 3;
-    td.textContent = '元数据无变化';
+    td.textContent = t('approval_diff_meta_same');
     tr.appendChild(td);
     table.appendChild(tr);
   }
@@ -305,21 +517,21 @@ function buildDiffArea(existing, next) {
 
   if (versionUnchanged(existing, next)) {
     const note = document.createElement('p');
-    note.className = 'muted';
-    note.textContent = '版本号未变，但源码已改动。';
+    note.className = 'faint';
+    note.textContent = t('approval_diff_version_unchanged');
     area.appendChild(note);
   }
 
   const host = document.createElement('div');
   host.className = 'diff';
   const hunks = toHunks(diffLines(existing.source, next.source));
-  if (hunks.length === 0) host.textContent = '源码完全相同（元数据或格式可能有变化）';
+  if (hunks.length === 0) host.textContent = t('approval_diff_same');
   for (const hunk of hunks) {
     if (hunk.type === 'fold') {
       const details = document.createElement('details');
       const summary = document.createElement('summary');
       summary.className = 'diff-fold';
-      summary.textContent = `⋯ ${hunk.lines.length} 行未变更`;
+      summary.textContent = t('approval_diff_fold', { count: hunk.lines.length });
       details.appendChild(summary);
       for (const line of hunk.lines) details.appendChild(diffLine(line));
       host.appendChild(details);
@@ -346,255 +558,13 @@ function diffLine(line) {
   return row;
 }
 
-$('approve').addEventListener('click', async () => {
-  if (!prepared) return;
-  const r = await store.install(prepared);
-  await storage.remove(['pendingInstall']);
-  pendingFilled = false;
-  await api.runtime.sendMessage({ type: 'refresh' });
-  $('approval').hidden = true;
-  $('installMsg').textContent = r.replacing ? `已更新 ${r.id}（重新批准）` : `已安装 ${r.id}`;
-  prepared = null;
-  refreshScripts();
-});
-$('reject').addEventListener('click', async () => {
-  $('approval').hidden = true;
-  prepared = null;
-  // 拒绝就是拒绝。不清 pendingInstall 的话，下次带 #install 打开选项页会把刚被
-  // 拒掉的源码原样填回来、又自动进批准流程——用户以为点了取消，其实只是延后。
-  await storage.remove(['pendingInstall']);
-  if (pendingFilled) {
-    $('source').value = ''; // 只有直达安装塞进来的内容才清；自己粘进来改到一半的不动
-    pendingFilled = false;
-  }
-  $('installMsg').textContent = '';
-});
-
-$('reconnect').addEventListener('click', async () => {
-  await api.runtime.sendMessage({ type: 'reconnect' });
-  setTimeout(refreshStatus, 500);
-});
-$('openPair').addEventListener('click', () => {
-  api.tabs.create({ url: 'http://127.0.0.1:19420/pair' });
-});
-
-$('saveConcurrency').addEventListener('click', async () => {
-  const n = Number($('concurrency').value);
-  if (Number.isInteger(n) && n >= 1 && n <= 64) {
-    await storage.set({ concurrency: n });
-    await api.runtime.sendMessage({ type: 'refresh' });
-  }
-});
-
-// ---- 调用记录（票 15 / ADR-0010）----
-// 只读：写入在后台（Service Worker）里排队，选项页直接改会和追加撞车。
-const log = new InvocationLog(storage);
-const LOG_PAGE = 200;
-const STATUS_TEXT = { ok: '成功', UNKNOWN: '结果未知' };
-const knownStatuses = new Set(['ok', 'UNKNOWN']);
-let logLimit = LOG_PAGE;
-let lastLogSig = '';
-
-const fmtTime = (ts) => {
-  const d = new Date(ts);
-  const p = (n) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
-};
-
-function fmtDuration(ms) {
-  if (ms == null) return '—';
-  return ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`;
-}
-
-// 被拒收的超限结果动辄上百万字节，原始数字读不出量级
-function formatBytes(n) {
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
-  return `${(n / 1024 / 1024).toFixed(1)} MB`;
-}
-
-// 参数列：截断过就显示前缀并标省略号，脱敏过就明说"未记录"——不能让人把
-// "没记参数"读成"这次调用没带参数"。
-function paramsSummary(r) {
-  if (r.paramsRedacted) return '（按规定未记录参数）';
-  if (r.paramsTruncated !== undefined) return r.paramsTruncated + '…';
-  if (r.params === undefined) return '—';
-  try { return JSON.stringify(r.params); } catch { return '—'; }
-}
-
-function statusOptionLabel(s) { return STATUS_TEXT[s] ?? s; }
-
-function syncStatusOptions() {
-  const sel = $('logStatus');
-  const current = sel.value;
-  if (current) knownStatuses.add(current);
-  const all = [...knownStatuses].sort((a, b) => {
-    const rank = (s) => (s === 'ok' ? 0 : s === 'UNKNOWN' ? 1 : 2);
-    return rank(a) - rank(b) || a.localeCompare(b);
-  });
-  const sig = all.join(',');
-  if (sel.dataset.sig === sig) return;
-  sel.textContent = '';
-  const head = document.createElement('option');
-  head.value = '';
-  head.textContent = '全部状态';
-  sel.appendChild(head);
-  for (const s of all) {
-    const o = document.createElement('option');
-    o.value = s;
-    o.textContent = statusOptionLabel(s);
-    sel.appendChild(o);
-  }
-  sel.dataset.sig = sig;
-  sel.value = all.includes(current) ? current : '';
-}
-
-async function refreshLog({ force = false } = {}) {
-  const capability = $('logSearch').value.trim();
-  const status = $('logStatus').value;
-  let r;
-  try { r = await log.list({ capability, status, limit: logLimit }); }
-  catch { $('logHint').textContent = '读取记录失败'; return; }
-
-  const newest = r.records[0];
-  // 数据没变就不重绘：3 秒一次轮询，重绘会打断正在看的行与悬停提示
-  const sig = [r.total, r.matched, newest?.id, newest?.status, newest?.durationMs, capability, status, logLimit].join('|');
-  if (!force && sig === lastLogSig) return;
-  lastLogSig = sig;
-
-  for (const rec of r.records) knownStatuses.add(rec.status);
-  syncStatusOptions();
-
-  $('logCount').textContent = r.total ? `（共 ${r.total} 条）` : '';
-  const bits = [`保留最近 30 天或 1000 条，先到先淘汰`];
-  if (r.total && r.matched !== r.total) bits.push(`筛出 ${r.matched} 条`);
-  if (r.droppedCount) bits.push(`已因容量淘汰 ${r.droppedCount} 条`);
-  $('logHint').textContent = bits.join('　·　');
-
-  const tbody = $('logRows');
-  tbody.textContent = '';
-  for (const rec of r.records) tbody.appendChild(logRow(rec));
-  $('logEmpty').hidden = r.total > 0;
-  $('moreLog').hidden = r.matched <= r.records.length;
-  $('moreLog').textContent = `再显示 ${LOG_PAGE} 条`;
-}
-
-function logRow(rec) {
-  const tr = document.createElement('tr');
-  if (rec.status === 'UNKNOWN') tr.className = 'unknown';
-
-  const time = document.createElement('td');
-  time.className = 'time';
-  time.textContent = fmtTime(rec.at);
-  if (rec.executor) time.title = `执行器：${rec.executor}`;
-
-  const cap = document.createElement('td');
-  cap.textContent = rec.capability || rec.name || '—';
-  if (rec.name && rec.capability && rec.capability !== rec.name) cap.title = rec.name;
-  if (rec.version) {
-    const v = document.createElement('span');
-    v.className = 'badge';
-    v.textContent = rec.version;
-    cap.append(' ', v);
-  }
-  if (rec.id) cap.title = [cap.title, `调用 ${rec.id}`].filter(Boolean).join('　');
-
-  const params = document.createElement('td');
-  params.className = 'params';
-  const summary = paramsSummary(rec);
-  params.textContent = summary;
-  params.title = summary;
-
-  const status = document.createElement('td');
-  const st = document.createElement('span');
-  st.className = rec.status === 'ok' ? 'st-ok' : rec.status === 'UNKNOWN' ? 'st-unknown' : 'st-err';
-  st.textContent = statusOptionLabel(rec.status);
-  if (rec.status === 'UNKNOWN') st.title = '调用跑起来了但结果没回来（扩展被中断或宿主放弃等待）——副作用可能已发生，需要人工确认';
-  status.appendChild(st);
-  if (rec.resultBytes != null) {
-    const bytes = document.createElement('span');
-    bytes.className = 'muted';
-    bytes.textContent = ' · ' + formatBytes(rec.resultBytes);
-    status.appendChild(bytes);
-  }
-
-  const dur = document.createElement('td');
-  dur.className = 'time';
-  dur.textContent = fmtDuration(rec.durationMs);
-
-  tr.append(time, cap, params, status, dur);
-  return tr;
-}
-
-$('logSearch').addEventListener('input', () => { logLimit = LOG_PAGE; refreshLog({ force: true }); });
-$('logStatus').addEventListener('change', () => { logLimit = LOG_PAGE; refreshLog({ force: true }); });
-$('moreLog').addEventListener('click', () => { logLimit += LOG_PAGE; refreshLog({ force: true }); });
-
-$('exportLog').addEventListener('click', async () => {
-  const text = await log.exportJsonl({
-    capability: $('logSearch').value.trim(),
-    status: $('logStatus').value,
-  });
-  if (!text) { $('logMsg').textContent = '没有可导出的记录'; return; }
-  const url = URL.createObjectURL(new Blob([text], { type: 'application/x-ndjson' }));
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = logFileName();
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-  $('logMsg').textContent = `已导出 ${text.trimEnd().split('\n').length} 条（JSONL：一行一条，可直接用 jq 读）`;
-});
-
-$('clearLog').addEventListener('click', async () => {
-  if (!confirm('清空本机全部调用记录？导出的文件不受影响，此操作不可撤销。')) return;
-  await api.runtime.sendMessage({ type: 'log_clear' });
-  $('logMsg').textContent = '已清空';
-  logLimit = LOG_PAGE;
-  await refreshLog({ force: true });
-});
-
-$('logParams').addEventListener('change', async () => {
-  await storage.set({ logParams: $('logParams').checked });
-  $('logMsg').textContent = $('logParams').checked ? '之后的调用将记录参数' : '之后的新调用不再记录参数（已有记录不变）';
-});
-
-window.addEventListener('focus', () => refreshLog());
-
-// 浏览器用户脚本 API（userScripts）可用性探测：这是平台的注入能力，与 AgentScript 脚本格式无关。
-// Chrome 需 Allow User Scripts / 开发者模式；Firefox 为 optional permission，运行时请求。
-async function checkSetup() {
-  try {
-    const us = api.userScripts;
-    if (!us) throw new Error('no api');
-    await us.getScripts();
-  } catch {
-    // Firefox：userScripts 是 optional permission，尝试运行时请求
-    if (api.permissions?.request) {
-      try {
-        const granted = await api.permissions.request({ permissions: ['userScripts'] });
-        if (granted) { $('setupHint').hidden = true; return; }
-      } catch {}
-    }
-    const hint = $('setupHint');
-    hint.hidden = false;
-    hint.textContent = '浏览器的用户脚本 API（userScripts）不可用——这是执行器需要的平台能力，与脚本格式无关。Chrome/Edge 138+：扩展详情页开启「允许用户脚本」；旧版本：开启开发者模式。Firefox：在扩展权限中允许用户脚本。';
-  }
-}
-
-// ---- 配置包（票 13）：导出全部源码与启用状态；导入时逐条或批量批准 ----
-let importEntries = [];
-let importSettings = {};
+// ---------- 配置包 ----------
 
 $('exportPack').addEventListener('click', async () => {
   const { concurrency = 4 } = await storage.get(['concurrency']);
   const pack = buildPack(await store.list(), { concurrency });
-  const url = URL.createObjectURL(new Blob([JSON.stringify(pack, null, 2)], { type: 'application/json' }));
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = packFileName();
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-  $('packMsg').textContent = `已导出 ${pack.scripts.length} 个脚本`;
+  download(JSON.stringify(pack, null, 2), packFileName(), 'application/json');
+  $('packMsg').textContent = t('pack_exported', { count: pack.scripts.length });
 });
 
 $('packFile').addEventListener('change', async (ev) => {
@@ -604,25 +574,37 @@ $('packFile').addEventListener('change', async (ev) => {
   const parsed = parsePack(await file.text());
   if (!parsed.ok) {
     $('packMsg').textContent = parsed.reason === 'unsupported-version'
-      ? `配置包格式版本 ${parsed.got ?? '未知'} 不受支持（当前只认 ${FORMAT_VERSION}）`
-      : '不是合法的配置包（JSON 解析失败或结构不对）';
+      ? t('pack_unsupported_version', { got: parsed.got ?? t('approval_none'), current: FORMAT_VERSION })
+      : t('pack_invalid');
     return;
   }
   importSettings = parsed.settings ?? {};
   // 默认全不勾选：批量批准必须是显式动作，不能是导入的默认结果
   importEntries = parsed.entries.map((e) => ({ ...e, selected: false }));
   $('packMsg').textContent = '';
+  closeAdd();
   renderImportList();
+  openOverlay($('importOverlay'), { focus: '#selectAll', onEscape: cancelImport });
 });
 
 function renderImportList() {
-  $('importArea').hidden = false;
   const host = $('importList');
   host.textContent = '';
   const bad = importEntries.filter((e) => e.error).length;
-  $('importSummary').textContent = `包内 ${importEntries.length} 个脚本`
-    + (bad ? `，其中 ${bad} 个无法解析（已标红，不参与批准）` : '')
-    + '。默认全不勾选——勾选谁就批准谁，批准后才进能力清单。';
+  const fresh = importEntries.filter((e) => !e.error && !scripts.some((s) => s.id === e.id)).length;
+  // 三句话分三行：总数与分类、坏条目、勾选规则。挤成一行时"默认全不勾选"这条
+  // 最容易被扫过去，而它恰恰是这页唯一的安全说明（ADR-0013）。
+  const summary = $('importSummary');
+  summary.textContent = '';
+  const line = (text, cls) => {
+    const p = document.createElement('p');
+    if (cls) p.className = cls;
+    p.textContent = text;
+    summary.appendChild(p);
+  };
+  line(t('import_summary', { count: importEntries.length, fresh, update: importEntries.length - bad - fresh }));
+  if (bad) line(t('import_summary_bad', { count: bad }), 'hint warn');
+  line(t('import_summary_note'));
   for (const entry of importEntries) host.appendChild(importRow(entry));
   updateApproveButton();
 }
@@ -641,18 +623,18 @@ function importRow(entry) {
   entry.checkbox = cb;
   const name = document.createElement('span');
   name.className = 'name';
-  name.textContent = entry.error ? `第 ${entry.index + 1} 项（无法解析）` : entry.id;
+  name.textContent = entry.error ? t('import_entry_broken', { index: entry.index + 1 }) : entry.id;
   head.append(cb, name);
   if (!entry.error) {
     const existing = scripts.find((s) => s.id === entry.id);
     const tag = document.createElement('span');
     tag.className = 'badge';
-    tag.textContent = existing ? '覆盖' : '新增';
+    tag.textContent = existing ? t('import_badge_update') : t('import_badge_new');
     head.appendChild(tag);
     if (entry.enabled === false) {
       const off = document.createElement('span');
-      off.className = 'badge';
-      off.textContent = '导入后停用';
+      off.className = 'badge off';
+      off.textContent = t('import_badge_disabled');
       head.appendChild(off);
     }
   }
@@ -661,18 +643,25 @@ function importRow(entry) {
   const detail = document.createElement('div');
   detail.className = 'detail';
   if (entry.error) {
+    // 按错误码取本地化文案，解析器原文只作详情（ADR-0012）——英文界面里不该冒中文
+    const { text, detail: raw } = describeError(t, entry.errorCode, entry.error);
     const p = document.createElement('p');
-    p.className = 'warn';
-    p.textContent = entry.error;
+    p.className = 'hint warn';
+    p.textContent = text ?? raw;
     detail.appendChild(p);
+    if (text && raw) {
+      const det = document.createElement('p');
+      det.className = 'faint';
+      det.textContent = `${t('install_detail')}：${raw}`;
+      detail.appendChild(det);
+    }
   } else {
     const existing = scripts.find((s) => s.id === entry.id);
-    if (existing) {
-      detail.appendChild(buildDiffArea(existing, entry));
-    } else {
+    if (existing) detail.appendChild(buildDiffArea(existing, entry));
+    else {
       const p = document.createElement('p');
-      p.className = 'muted';
-      p.textContent = [entry.description || '（无描述）', entry.matches.join(', ')].join(' · ');
+      p.className = 'faint';
+      p.textContent = [entry.description || t('import_no_description'), entry.matches.join(', ')].join(' · ');
       detail.appendChild(p);
     }
   }
@@ -683,19 +672,20 @@ function importRow(entry) {
 function updateApproveButton() {
   const n = importEntries.filter((e) => e.selected && !e.error).length;
   const btn = $('approveSelected');
-  btn.textContent = `批准选中（${n}）`; // 数量写在按钮上，误点也点不出"我批准了 N 个"
+  btn.textContent = t('import_approve_selected', { count: n }); // 数量写在按钮上
   btn.disabled = n === 0;
+  btn.setAttribute('aria-disabled', String(n === 0));
 }
 
 function cancelImport() {
   importEntries = [];
   importSettings = {};
-  $('importArea').hidden = true;
   $('importList').textContent = '';
+  closeOverlay($('importOverlay'));
 }
 
 $('selectAll').addEventListener('click', () => {
-  for (const e of importEntries) { if (!e.error) { e.selected = true; e.checkbox.checked = true; } }
+  for (const e of importEntries) if (!e.error) { e.selected = true; e.checkbox.checked = true; }
   updateApproveButton();
 });
 $('selectNone').addEventListener('click', () => {
@@ -719,18 +709,486 @@ $('approveSelected').addEventListener('click', async () => {
     $('concurrency').value = importSettings.concurrency;
   }
   await api.runtime.sendMessage({ type: 'refresh' });
-  $('packMsg').textContent = `已批准并安装 ${chosen.length} 个脚本`;
   cancelImport();
+  showNotice(t('import_done', { count: chosen.length }));
   await refreshScripts();
 });
 
+// ---------- 调用记录 ----------
+
+function statusLabel(status) {
+  const key = statusTextKey(status);
+  return key ? t(key) : status;
+}
+
+function syncStatusOptions() {
+  const sel = $('logStatus');
+  const current = sel.value;
+  if (current) knownStatuses.add(current);
+  const all = [...knownStatuses].sort((a, b) => {
+    const rank = (s) => (s === 'ok' ? 0 : s === 'UNKNOWN' ? 1 : 2);
+    return rank(a) - rank(b) || a.localeCompare(b);
+  });
+  const sig = all.join(',') + '|' + i18n.lang;
+  if (sel.dataset.sig === sig) return;
+  sel.textContent = '';
+  const head = document.createElement('option');
+  head.value = '';
+  head.textContent = t('log_status_all');
+  sel.appendChild(head);
+  for (const s of all) {
+    const o = document.createElement('option');
+    o.value = s;
+    o.textContent = statusLabel(s);
+    sel.appendChild(o);
+  }
+  sel.dataset.sig = sig;
+  sel.value = all.includes(current) ? current : '';
+}
+
+async function refreshLog({ force = false } = {}) {
+  const capability = $('logSearch').value.trim();
+  const status = $('logStatus').value;
+  let r;
+  try { r = await log.list({ capability, status, limit: logLimit }); }
+  catch { $('logHint').textContent = t('log_read_failed'); return; }
+
+  const newest = r.records[0];
+  // 数据没变就不重绘：3 秒一次轮询，重绘会打断正在看的行与展开的详情
+  const sig = [r.total, r.matched, newest?.id, newest?.status, newest?.durationMs, capability, status, logLimit, i18n.lang].join('|');
+  if (!force && sig === lastLogSig) return;
+  lastLogSig = sig;
+
+  for (const rec of r.records) knownStatuses.add(rec.status);
+  syncStatusOptions();
+
+  const bits = [t('log_retention')];
+  if (r.total && r.matched !== r.total) bits.push(t('log_filtered', { count: r.matched }));
+  if (r.droppedCount) bits.push(t('log_dropped', { count: r.droppedCount }));
+  $('logHint').textContent = bits.join('　·　');
+
+  const tbody = $('logRows');
+  tbody.textContent = '';
+  let day = '';
+  for (const rec of r.records) {
+    const key = localDayKey(rec.at);
+    if (key !== day) {
+      day = key;
+      tbody.appendChild(dayRow(rec.at));
+    }
+    const { main, detail } = logRows(rec);
+    tbody.append(main, detail);
+  }
+  $('logEmpty').hidden = r.total > 0;
+  $('moreLog').hidden = r.matched <= r.records.length;
+  $('moreLog').textContent = t('log_more', { count: LOG_PAGE });
+}
+
+function dayRow(ts) {
+  const tr = document.createElement('tr');
+  tr.className = 'day';
+  const td = document.createElement('td');
+  td.colSpan = 5;
+  const today = localDayKey(Date.now());
+  const yesterday = localDayKey(Date.now() - 86_400_000);
+  const key = localDayKey(ts);
+  td.textContent = key === today ? t('log_day_today') : key === yesterday ? t('log_day_yesterday') : fmtDate(ts, i18n.lang);
+  tr.appendChild(td);
+  return tr;
+}
+
+function logRows(rec) {
+  const tr = document.createElement('tr');
+  tr.className = 'log-row' + (rec.status === 'UNKNOWN' ? ' unknown' : '');
+  tr.tabIndex = 0;
+  tr.setAttribute('aria-expanded', 'false');
+
+  const time = document.createElement('td');
+  time.className = 'time';
+  time.textContent = fmtTime(rec.at, i18n.lang);
+  // 悬停给完整时间与执行器（规格：时间列本地时区 HH:mm:ss，悬停给完整时间与执行器）
+  time.title = `${fmtDateTime(rec.at, i18n.lang)} · ${t('log_detail_executor')} ${rec.executor ?? '—'}`;
+
+  const cap = document.createElement('td');
+  cap.textContent = rec.capability || rec.name || '—';
+  if (rec.version) {
+    const v = document.createElement('span');
+    v.className = 'badge';
+    v.textContent = rec.version;
+    cap.append(' ', v);
+  }
+
+  const params = document.createElement('td');
+  params.className = 'params';
+  params.textContent = paramsSummary(rec);
+
+  const status = document.createElement('td');
+  const st = document.createElement('span');
+  st.className = `st ${rec.status === 'ok' ? 'ok' : rec.status === 'UNKNOWN' ? 'unknown' : 'err'}`;
+  st.textContent = statusLabel(rec.status);
+  status.appendChild(st);
+  if (rec.resultBytes != null) {
+    const bytes = document.createElement('span');
+    bytes.className = 'faint';
+    bytes.textContent = ' · ' + fmtBytes(rec.resultBytes, i18n.lang);
+    status.appendChild(bytes);
+  }
+
+  const dur = document.createElement('td');
+  dur.className = 'time';
+  dur.textContent = fmtDuration(rec.durationMs);
+
+  tr.append(time, cap, params, status, dur);
+
+  // 详情行：点开看完整参数与调用 id——title 悬停对键盘和触屏都不可用
+  const detail = document.createElement('tr');
+  detail.className = 'detail';
+  detail.hidden = true;
+  const cell = document.createElement('td');
+  cell.colSpan = 5;
+  cell.appendChild(detailGrid(rec));
+  detail.appendChild(cell);
+
+  const toggle = () => {
+    detail.hidden = !detail.hidden;
+    tr.setAttribute('aria-expanded', String(!detail.hidden));
+  };
+  tr.addEventListener('click', toggle);
+  tr.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); }
+  });
+  return { main: tr, detail };
+}
+
+function detailGrid(rec) {
+  const dl = document.createElement('dl');
+  dl.className = 'detail-grid';
+  const add = (key, value) => {
+    const dt = document.createElement('dt');
+    dt.textContent = t(key);
+    const dd = document.createElement('dd');
+    dd.textContent = value;
+    dl.append(dt, dd);
+  };
+  add('log_detail_time', fmtDateTime(rec.at, i18n.lang));
+  add('log_detail_executor', rec.executor ?? '—');
+  add('log_detail_id', rec.id ?? '—');
+  // 失败要看三样：原始错误码（排障与搜索用）、人话（已经显示在状态列）、下一步。
+  if (rec.status !== 'ok') add('log_detail_code', rec.status);
+  if (rec.paramsRedacted) add('log_detail_params', t('log_detail_redacted'));
+  else if (rec.params !== undefined) {
+    add('log_detail_params', (rec.paramsTruncated ?? JSON.stringify(rec.params)) + (rec.paramsTruncated !== undefined ? t('log_detail_truncated') : ''));
+  }
+  if (rec.resultBytes != null) add('log_detail_result_bytes', fmtBytes(rec.resultBytes, i18n.lang));
+  const nextKey = nextStepKey(rec.status);
+  if (nextKey) add('log_detail_next', t(nextKey));
+  return dl;
+}
+
+// 参数列：截断过就显示前缀并标省略号，脱敏过就明说"未记录"——不能让人把
+// "没记参数"读成"这次调用没带参数"。
+function paramsSummary(r) {
+  if (r.paramsRedacted) return t('log_params_redacted');
+  if (r.paramsTruncated !== undefined) return r.paramsTruncated + '…';
+  if (r.params === undefined) return '—';
+  try { return JSON.stringify(r.params); } catch { return '—'; }
+}
+
+$('logSearch').addEventListener('input', () => { logLimit = LOG_PAGE; refreshLog({ force: true }); });
+$('logStatus').addEventListener('change', () => { logLimit = LOG_PAGE; refreshLog({ force: true }); });
+$('moreLog').addEventListener('click', () => { logLimit += LOG_PAGE; refreshLog({ force: true }); });
+
+$('exportLog').addEventListener('click', async () => {
+  const text = await log.exportJsonl({ capability: $('logSearch').value.trim(), status: $('logStatus').value });
+  if (!text) { $('logMsg').textContent = t('log_nothing_to_export'); return; }
+  download(text, logFileName(), 'application/x-ndjson');
+  $('logMsg').textContent = t('log_exported', { count: text.trimEnd().split('\n').length });
+});
+
+// 清空记录：确认勾选 + 按钮，勾选文案写明不可恢复（ADR-0013）
+$('clearLogConfirm').addEventListener('change', (e) => {
+  $('clearLog').disabled = !e.target.checked;
+  $('clearLog').setAttribute('aria-disabled', String(!e.target.checked));
+});
+$('clearLog').addEventListener('click', async () => {
+  if (!$('clearLogConfirm').checked) return;
+  await api.runtime.sendMessage({ type: 'log_clear' });
+  $('clearLogConfirm').checked = false;
+  $('clearLog').disabled = true;
+  $('clearLog').setAttribute('aria-disabled', 'true');
+  $('logMsg').textContent = t('log_cleared');
+  logLimit = LOG_PAGE;
+  await refreshLog({ force: true });
+});
+
+window.addEventListener('focus', () => refreshLog());
+
+// ---------- 设置 ----------
+
+$('saveConcurrency').addEventListener('click', async () => {
+  const n = Number($('concurrency').value);
+  if (!Number.isInteger(n) || n < 1 || n > 64) return;
+  await storage.set({ concurrency: n });
+  await api.runtime.sendMessage({ type: 'refresh' });
+  $('concurrencyMsg').textContent = t('action_saved');
+  setTimeout(() => { $('concurrencyMsg').textContent = ''; }, 1500);
+});
+
+$('logParams').addEventListener('change', async () => {
+  const on = $('logParams').checked;
+  await storage.set({ logParams: on });
+  $('logMsg').textContent = on ? t('settings_log_params_on') : t('settings_log_params_off');
+});
+
+$('uiLang').addEventListener('change', async () => {
+  const pref = $('uiLang').value;
+  await storage.set({ uiLang: pref });
+  await i18n.setPref(pref);
+  // 后台注入的安装横幅也得跟着换语言；它读的是同一份偏好，但只有它自己重新加载才会生效
+  api.runtime.sendMessage({ type: 'ui_lang', pref }).catch(() => {});
+});
+
+$('openPair').addEventListener('click', () => api.tabs.create({ url: PAIR_URL }));
+$('emptyPair').addEventListener('click', () => api.tabs.create({ url: PAIR_URL }));
+
+// 空状态第 2 步的"从链接"：直接在新标签页打开脚本地址，扩展会在那一页出安装横幅
+//（ADR-0009）。这里只负责打开——能不能装由横幅说了算，地址不像脚本就是静默。
+$('emptyUrlForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const raw = $('emptyUrl').value.trim();
+  if (!raw) return;
+  let url;
+  try { url = new URL(raw); } catch { $('emptyUrl').focus(); return; }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') { $('emptyUrl').focus(); return; }
+  api.tabs.create({ url: url.href });
+  $('emptyUrl').value = '';
+});
+
+// 空状态第 3 步的命令要能一键复制：让用户去终端手打一遍，是把"最后一步"变成摩擦。
+$('emptyCmd').addEventListener('click', async () => {
+  const cmd = $('emptyCmd').textContent;
+  try { await navigator.clipboard.writeText(cmd); } catch { return; } // 剪贴板不可用时保持原样
+  $('emptyCmd').textContent = t('action_copied');
+  setTimeout(() => { $('emptyCmd').textContent = cmd; }, 1500);
+});
+
+$('clearCredConfirm').addEventListener('change', (e) => {
+  $('clearCredential').disabled = !e.target.checked;
+  $('clearCredential').setAttribute('aria-disabled', String(!e.target.checked));
+});
+$('clearCredential').addEventListener('click', async () => {
+  if (!$('clearCredConfirm').checked) return;
+  await api.runtime.sendMessage({ type: 'clear_credential' });
+  $('clearCredConfirm').checked = false;
+  $('clearCredential').disabled = true;
+  $('clearCredential').setAttribute('aria-disabled', 'true');
+  await refreshStatus();
+});
+
+// 浏览器用户脚本 API（userScripts）可用性探测：这是平台的注入能力，与 AgentScript 脚本格式无关。
+async function checkSetup() {
+  try {
+    const us = api.userScripts;
+    if (!us) throw new Error('no api');
+    await us.getScripts();
+    $('setupHint').hidden = true;
+  } catch {
+    if (api.permissions?.request) {
+      try {
+        const granted = await api.permissions.request({ permissions: ['userScripts'] });
+        if (granted) { $('setupHint').hidden = true; return; }
+      } catch { /* 落到下面的提示 */ }
+    }
+    $('setupHint').hidden = false;
+    $('setupHint').textContent = t('setup_userscripts_unavailable');
+  }
+}
+
+// ---------- 编辑器（全屏）----------
+
+function mountEditor(text) {
+  if (!editorView) {
+    editorView = new EditorView({
+      doc: text,
+      extensions: [
+        basicSetup,
+        javascript(),
+        EditorView.updateListener.of((update) => { if (update.docChanged) syncEditorDirty(); }),
+      ],
+      parent: $('editorHost'),
+    });
+  } else {
+    editorView.dispatch({ changes: { from: 0, to: editorView.state.doc.length, insert: text } });
+  }
+}
+
+function editorDirty() {
+  return Boolean(editorView) && editorView.state.doc.toString() !== editorInitial;
+}
+
+function syncEditorDirty() {
+  $('editorDirty').hidden = !editorDirty();
+}
+
+// 编辑器内的内联确认条（ADR-0013）：两个不可逆动作——放弃未保存改动、改标识导致删旧脚本——
+// 都要先勾选才可点。不用浏览器 confirm()：弹窗会被习惯化，而且它把"点了就执行"藏在
+// 一个不看字的对话框里；内联条让后果一直摆在眼前。
+let confirmAction = null;
+
+function askInEditor({ text, label, yes, action }) {
+  confirmAction = action;
+  $('editorConfirmText').textContent = text;
+  $('editorConfirmLabel').textContent = label;
+  $('editorConfirmYes').textContent = yes;
+  $('editorConfirmCb').checked = false;
+  $('editorConfirmYes').disabled = true;
+  $('editorConfirmYes').setAttribute('aria-disabled', 'true');
+  $('editorConfirm').hidden = false;
+  $('editorConfirmCb').focus();
+}
+
+function closeEditorConfirm() {
+  confirmAction = null;
+  $('editorConfirm').hidden = true;
+}
+
+$('editorConfirmCb').addEventListener('change', (e) => {
+  $('editorConfirmYes').disabled = !e.target.checked;
+  $('editorConfirmYes').setAttribute('aria-disabled', String(!e.target.checked));
+});
+$('editorConfirmNo').addEventListener('click', closeEditorConfirm);
+$('editorConfirmYes').addEventListener('click', async () => {
+  if (!$('editorConfirmCb').checked || !confirmAction) return;
+  const action = confirmAction;
+  closeEditorConfirm();
+  await action();
+});
+
+function openEditor({ id, source }) {
+  editingId = id ?? null;
+  editorInitial = source;
+  $('editorTitle').textContent = editingId ? t('editor_title_edit', { id: editingId }) : t('editor_title_new');
+  $('editorHint').textContent = t('editor_hint');
+  $('editorError').hidden = true;
+  closeEditorConfirm();
+  mountEditor(source);
+  syncEditorDirty();
+  openOverlay($('editorOverlay'), { focus: '.cm-content', onEscape: closeEditor });
+  requestAnimationFrame(syncEditorDirty);
+}
+
+$('newScript').addEventListener('click', () => openEditor({ source: NEW_SCRIPT_SKELETON }));
+
+function closeEditor() {
+  if (editorDirty()) {
+    askInEditor({
+      text: t('editor_unsaved_text'),
+      label: t('editor_unsaved_confirm'),
+      yes: t('editor_discard'),
+      action: () => {
+        editingId = null;
+        closeOverlay($('editorOverlay'));
+      },
+    });
+    return;
+  }
+  editingId = null;
+  closeOverlay($('editorOverlay'));
+}
+
+function focusEditorLine(line) {
+  if (!editorView || !line) return;
+  const n = Math.min(Math.max(1, Number(line)), editorView.state.doc.lines);
+  editorView.dispatch({ selection: { anchor: editorView.state.doc.line(n).from }, scrollIntoView: true });
+  editorView.focus();
+}
+
+async function saveEditor() {
+  const source = editorView.state.doc.toString();
+  let next;
+  try {
+    next = store.prepare(source);
+  } catch (e) {
+    showParseError($('editorError'), e);
+    focusEditorLine(e.line);
+    return;
+  }
+  // 标识变了 = 换了身份，不是改内容。删旧建新不可逆，必须先有显式意图（ADR-0013）
+  if (isRename(editingId, next.id)) {
+    const from = editingId;
+    const to = next.id;
+    askInEditor({
+      text: t('editor_rename_text', { from, to }),
+      label: t('editor_rename_confirm', { from, to }),
+      yes: t('editor_rename_yes'),
+      action: () => commitSave(next, source, from),
+    });
+    return;
+  }
+  await commitSave(next, source, null);
+}
+
+// 真正落盘。oldId 非空表示这是一次改标识：先删旧脚本再建新的。
+async function commitSave(next, source, oldId) {
+  if (oldId) await store.remove(oldId);
+  const r = await store.install(next);
+  await api.runtime.sendMessage({ type: 'refresh' });
+  editorInitial = source;
+  editingId = null;
+  closeOverlay($('editorOverlay'));
+  showNotice(r.replacing ? t('editor_saved_update', { id: r.id }) : t('editor_saved', { id: r.id }));
+  await refreshScripts();
+}
+
+$('editorBack').addEventListener('click', closeEditor);
+$('saveScript').addEventListener('click', saveEditor);
+$('exportScript').addEventListener('click', () => {
+  const source = editorView.state.doc.toString();
+  if (!source.trim()) return;
+  let name = 'script';
+  try { name = store.prepare(source).name; } catch { /* 源码不合法也允许导出，用兜底名 */ }
+  download(source, exportFileName(name), 'text/javascript');
+});
+document.addEventListener('keydown', (e) => {
+  if (!$('editorOverlay').hidden && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+    e.preventDefault();
+    saveEditor();
+  }
+});
+window.addEventListener('beforeunload', (e) => {
+  if (!$('editorOverlay').hidden && editorDirty()) { e.preventDefault(); e.returnValue = ''; }
+});
+
+// ---------- 启动 ----------
+
 (async () => {
-  const { concurrency = 4, logParams = true } = await storage.get(['concurrency', 'logParams']);
+  const { concurrency = 4, logParams = true, uiLang = 'auto' } = await storage.get(['concurrency', 'logParams', 'uiLang']);
+  i18n = await I18n.create({
+    load: loadMessages,
+    pref: uiLang,
+    uiLanguage: api.i18n?.getUILanguage?.() ?? navigator.language,
+  });
+  applyStaticText();
+  i18n.onChange(() => {
+    applyStaticText();
+    renderStatus();
+    renderScripts();
+    refreshLog({ force: true });
+    if (!$('importOverlay').hidden) renderImportList();
+    if (!$('approvalOverlay').hidden && prepared) renderApproval();
+  });
+
   $('concurrency').value = concurrency;
   $('logParams').checked = logParams !== false;
+  $('uiLang').value = uiLang;
+  const version = api.runtime.getManifest?.().version ?? '—';
+  $('appVersion').textContent = version;
+  $('aboutVersion').textContent = t('settings_about_version', { version });
+  $('aboutDocs').href = DOCS_URL;
+
   await checkSetup();
   const legacyResetAt = await store.takeLegacyResetNotice();
-  if (legacyResetAt) $('installMsg').textContent = '检测到旧版本脚本数据（缺少命名空间标识），已按 1.0.0 之前的策略清空，请重新安装脚本。';
+  if (legacyResetAt) showNotice(t('install_legacy_reset'));
   await refreshScripts();
   await refreshStatus();
   await refreshLog({ force: true });

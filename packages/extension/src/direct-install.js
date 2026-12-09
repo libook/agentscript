@@ -26,7 +26,8 @@ export function checkInstallable({ url, contentType, text }, parse = parseScript
   try {
     parse(text);
   } catch (e) {
-    return { ok: false, reason: 'parse-failed', message: e.message };
+    // code 供界面按码取本地化文案，message 保留原文作详情（ADR-0012）
+    return { ok: false, reason: 'parse-failed', code: e.code ?? null, message: e.message };
   }
   return { ok: true };
 }
@@ -37,19 +38,20 @@ export function checkInstallable({ url, contentType, text }, parse = parseScript
 // README、随便一个网页，出声就是打扰。
 // 但"路径像脚本 + 浏览器按脚本文本渲染 + 内容却不是合法脚本"这一种不能沉默：
 // 用户明明打开了脚本地址，却什么都没发生，他只会以为扩展坏了。
+//
+// 这里只决定"出不出声、给不给安装按钮、属于哪一类"，不拼文案：横幅的字由调用方按
+// reason/code 走 i18n 取（ADR-0012）。detail 是解析器原文的第一行，仅在文案缺映射时兜底。
 export function installBannerPlan(verdict) {
   if (verdict?.ok) return { show: true, installable: true };
   if (verdict?.reason === 'parse-failed') {
-    // 解析器的报错可能带行号、可能很长，横幅只放一行
-    const first = String(verdict.message ?? '').split('\n')[0].trim();
     return {
       show: true,
       installable: false,
-      text: `这个文件不是可安装的 AgentScript${first ? '：' + first : ''}`,
+      reason: 'parse-failed',
+      code: verdict.code ?? null,
+      detail: String(verdict.message ?? '').split('\n')[0].trim(),
     };
   }
-  if (verdict?.reason === 'empty') {
-    return { show: true, installable: false, text: '这个 .agent.js 没有内容，装不了' };
-  }
+  if (verdict?.reason === 'empty') return { show: true, installable: false, reason: 'empty' };
   return { show: false };
 }

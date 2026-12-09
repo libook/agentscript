@@ -1,10 +1,13 @@
 // 脚本解析器与契约校验（票 01）。纯逻辑，宿主与执行器共用。
 // 术语见根 GLOSSARY.md；规则见 .scratch/agentscript/spec.md「脚本形态」。
 
+// code 是稳定标识（ADR-0012）：界面按码做本地化，message 是中文详情，用于排障。
+// 改文案不要改 code；新增抛出点必须给新码。
 export class ScriptParseError extends Error {
-  constructor(message, line = null) {
+  constructor(code, message, line = null) {
     super(line != null ? `${message}（第 ${line} 行）` : message);
     this.name = 'ScriptParseError';
+    this.code = code;
     this.line = line;
   }
 }
@@ -24,7 +27,7 @@ function parseMetadata(blockText, blockStartLine) {
     if (key === 'match') {
       (meta.matches ??= []).push(value);
     } else if (key in meta) {
-      throw new ScriptParseError(`元数据标签 @${key} 重复`, blockStartLine + i);
+      throw new ScriptParseError('PARSE_DUPLICATE_TAG', `元数据标签 @${key} 重复`, blockStartLine + i);
     } else {
       meta[key] = value;
     }
@@ -35,50 +38,50 @@ function parseMetadata(blockText, blockStartLine) {
 export function parseScript(source) {
   const metaMatch = source.match(META_BLOCK_RE);
   if (!metaMatch)
-    throw new ScriptParseError('缺少 ==AgentScript== 元数据块（从 Userscript 迁移时，把 ==UserScript== 定界符改成 ==AgentScript== 即可）');
+    throw new ScriptParseError('PARSE_MISSING_META_BLOCK', '缺少 ==AgentScript== 元数据块（从 Userscript 迁移时，把 ==UserScript== 定界符改成 ==AgentScript== 即可）');
   const metaEnd = metaMatch.index + metaMatch[0].length;
   const blockStartLine = source.slice(0, metaMatch.index).split('\n').length;
   const meta = parseMetadata(metaMatch[1], blockStartLine);
 
-  if (!meta.name) throw new ScriptParseError('缺少 @name');
-  if (!meta.matches?.length) throw new ScriptParseError('缺少 @match');
-  if (!meta.entry) throw new ScriptParseError('缺少 @entry');
+  if (!meta.name) throw new ScriptParseError('PARSE_MISSING_NAME', '缺少 @name');
+  if (!meta.matches?.length) throw new ScriptParseError('PARSE_MISSING_MATCH', '缺少 @match');
+  if (!meta.entry) throw new ScriptParseError('PARSE_MISSING_ENTRY', '缺少 @entry');
   for (const pattern of meta.matches) validateMatchPattern(pattern);
 
   let timeoutSeconds = 30;
   if (meta.timeout !== undefined) {
     timeoutSeconds = Number(meta.timeout);
     if (!Number.isFinite(timeoutSeconds) || timeoutSeconds <= 0)
-      throw new ScriptParseError('@timeout 必须为正数（秒）');
+      throw new ScriptParseError('PARSE_BAD_TIMEOUT', '@timeout 必须为正数（秒）');
   }
   const visible = meta.visible === 'true';
 
   // Schema 块：全文仅一个，必须位于元数据块之后。
   const schemaMatches = [...source.matchAll(SCHEMA_BLOCK_RE)];
-  if (schemaMatches.length === 0) throw new ScriptParseError('缺少 /* @schema */ 块');
-  if (schemaMatches.length > 1) throw new ScriptParseError('只允许一个 @schema 块');
+  if (schemaMatches.length === 0) throw new ScriptParseError('PARSE_MISSING_SCHEMA', '缺少 /* @schema */ 块');
+  if (schemaMatches.length > 1) throw new ScriptParseError('PARSE_MULTIPLE_SCHEMA', '只允许一个 @schema 块');
   const schemaMatch = schemaMatches[0];
   if (schemaMatch.index < metaEnd)
-    throw new ScriptParseError('@schema 块必须位于元数据块之后');
+    throw new ScriptParseError('PARSE_SCHEMA_BEFORE_META', '@schema 块必须位于元数据块之后');
   // 元数据块与 @schema 块之间不允许有代码（只允许空白）
   const between = source.slice(metaEnd, schemaMatch.index).trim();
   if (between)
-    throw new ScriptParseError('元数据块与 @schema 块之间不允许有代码');
+    throw new ScriptParseError('PARSE_CODE_BEFORE_SCHEMA', '元数据块与 @schema 块之间不允许有代码');
   const schemaText = schemaMatch[1];
   const schemaLine = source.slice(0, schemaMatch.index).split('\n').length;
   let schema;
   try {
     schema = JSON.parse(schemaText);
   } catch (e) {
-    throw new ScriptParseError(`@schema 块不是合法 JSON：${e.message}`, schemaLine);
+    throw new ScriptParseError('PARSE_SCHEMA_BAD_JSON', `@schema 块不是合法 JSON：${e.message}`, schemaLine);
   }
   if (!schema.params || typeof schema.params !== 'object')
-    throw new ScriptParseError('@schema 缺少 params', schemaLine);
+    throw new ScriptParseError('PARSE_SCHEMA_MISSING_PARAMS', '@schema 缺少 params', schemaLine);
   try {
     assertSchemaShape(schema.params, 'params');
     if (schema.returns != null) assertSchemaShape(schema.returns, 'returns');
   } catch (e) {
-    if (e instanceof ScriptParseError) throw new ScriptParseError(`@schema 不是合法 JSON Schema：${e.message}`, schemaLine);
+    if (e instanceof ScriptParseError) throw new ScriptParseError(e.code, `@schema 不是合法 JSON Schema：${e.message}`, schemaLine);
     throw e;
   }
 
@@ -87,11 +90,11 @@ export function parseScript(source) {
   const declared = new Set(Object.keys(schema.params.properties ?? {}));
   for (const p of placeholders) {
     if (!declared.has(p))
-      throw new ScriptParseError(`@entry 占位符 {{${p}}} 未在 params 中声明`);
+      throw new ScriptParseError('PARSE_ENTRY_PLACEHOLDER_UNDECLARED', `@entry 占位符 {{${p}}} 未在 params 中声明`);
   }
 
   const body = source.slice(schemaMatch.index + schemaMatch[0].length).trim();
-  if (!body) throw new ScriptParseError('缺少脚本体');
+  if (!body) throw new ScriptParseError('PARSE_MISSING_BODY', '缺少脚本体');
 
   // @namespace 写成空值等同于没写：标识前缀留空，分组归「未分组」
   const namespace = meta.namespace?.trim() || null;
@@ -128,10 +131,10 @@ export function capabilityMatchesQuery(cap, query) {
 // URL 匹配模式（WebExtension match pattern 子集）：<scheme>://<host><path>
 export function validateMatchPattern(pattern) {
   const m = pattern.match(/^(https?|\*):\/\/([^/]+)(\/.*)$/);
-  if (!m) throw new ScriptParseError(`非法 @match 模式：${pattern}`);
+  if (!m) throw new ScriptParseError('PARSE_BAD_MATCH_PATTERN', `非法 @match 模式：${pattern}`);
   const host = m[2];
   if (host !== '*' && !/^(\*\.)?[^*]+$/.test(host))
-    throw new ScriptParseError(`非法 @match 主机：${host}`);
+    throw new ScriptParseError('PARSE_BAD_MATCH_HOST', `非法 @match 主机：${host}`);
 }
 
 export function urlMatchesPattern(url, pattern) {
@@ -175,46 +178,46 @@ export function assertSchemaShape(schema, path = '') {
   const at = path || '(根)';
   if (schema === true || schema === false) return; // JSON Schema 允许布尔 Schema
   if (schema === null || typeof schema !== 'object' || Array.isArray(schema))
-    throw new ScriptParseError(`${at} 必须是对象`);
+    throw new ScriptParseError('SCHEMA_NOT_OBJECT', `${at} 必须是对象`);
   if (schema.type !== undefined) {
     const types = Array.isArray(schema.type) ? schema.type : [schema.type];
-    if (types.length === 0) throw new ScriptParseError(`${at}.type 不能为空数组`);
+    if (types.length === 0) throw new ScriptParseError('SCHEMA_TYPE_EMPTY', `${at}.type 不能为空数组`);
     for (const t of types) {
-      if (!TYPES.has(t)) throw new ScriptParseError(`${at}.type 取值非法：${JSON.stringify(t)}`);
+      if (!TYPES.has(t)) throw new ScriptParseError('SCHEMA_TYPE_INVALID', `${at}.type 取值非法：${JSON.stringify(t)}`);
     }
   }
   if (schema.required !== undefined) {
     if (!Array.isArray(schema.required) || schema.required.some((k) => typeof k !== 'string'))
-      throw new ScriptParseError(`${at}.required 必须是字符串数组`);
+      throw new ScriptParseError('SCHEMA_REQUIRED_INVALID', `${at}.required 必须是字符串数组`);
   }
   if (schema.enum !== undefined && (!Array.isArray(schema.enum) || schema.enum.length === 0))
-    throw new ScriptParseError(`${at}.enum 必须是非空数组`);
+    throw new ScriptParseError('SCHEMA_ENUM_INVALID', `${at}.enum 必须是非空数组`);
   if (schema.pattern !== undefined) {
-    if (typeof schema.pattern !== 'string') throw new ScriptParseError(`${at}.pattern 必须是字符串`);
+    if (typeof schema.pattern !== 'string') throw new ScriptParseError('SCHEMA_PATTERN_NOT_STRING', `${at}.pattern 必须是字符串`);
     try {
       new RegExp(schema.pattern);
     } catch (e) {
-      throw new ScriptParseError(`${at}.pattern 不是合法正则：${e.message}`);
+      throw new ScriptParseError('SCHEMA_PATTERN_BAD_REGEX', `${at}.pattern 不是合法正则：${e.message}`);
     }
   }
   for (const key of ['minimum', 'maximum']) {
     if (schema[key] !== undefined && typeof schema[key] !== 'number')
-      throw new ScriptParseError(`${at}.${key} 必须是数字`);
+      throw new ScriptParseError('SCHEMA_NUMBER_EXPECTED', `${at}.${key} 必须是数字`);
   }
   for (const key of ['minLength', 'maxLength', 'minItems', 'maxItems']) {
     if (schema[key] !== undefined && (!Number.isInteger(schema[key]) || schema[key] < 0))
-      throw new ScriptParseError(`${at}.${key} 必须是非负整数`);
+      throw new ScriptParseError('SCHEMA_INTEGER_EXPECTED', `${at}.${key} 必须是非负整数`);
   }
   for (const key of SUBSCHEMA_KEYWORDS) {
     if (schema[key] === undefined) continue;
     if (schema[key] === null || typeof schema[key] !== 'object' || Array.isArray(schema[key]))
-      throw new ScriptParseError(`${at}.${key} 必须是对象`);
+      throw new ScriptParseError('SCHEMA_OBJECT_EXPECTED', `${at}.${key} 必须是对象`);
     for (const [k, sub] of Object.entries(schema[key])) assertSchemaShape(sub, `${at}.${key}.${k}`);
   }
   for (const key of SUBSCHEMA_LIST_KEYWORDS) {
     if (schema[key] === undefined) continue;
     if (!Array.isArray(schema[key]) || schema[key].length === 0)
-      throw new ScriptParseError(`${at}.${key} 必须是非空数组`);
+      throw new ScriptParseError('SCHEMA_ARRAY_EXPECTED', `${at}.${key} 必须是非空数组`);
     schema[key].forEach((sub, i) => assertSchemaShape(sub, `${at}.${key}[${i}]`));
   }
   if (schema.items !== undefined) {

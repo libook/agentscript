@@ -5,6 +5,9 @@ import { ExecutionEngine } from './engine.js';
 import { DEFAULT_PORT, DEFAULT_CONCURRENCY } from './protocol.js';
 import { checkInstallable, installBannerPlan, isAgentScriptUrl } from './direct-install.js';
 import { InvocationLog } from './invocation-log.js';
+import { I18n } from './i18n.js';
+import { describeError } from './error-text.js';
+import { BANNER_PALETTE } from './banner-palette.js';
 
 const api = globalThis.browser ?? globalThis.chrome;
 const storage = {
@@ -14,6 +17,36 @@ const storage = {
 };
 
 const store = new ScriptStore(storage);
+// 界面文案（ADR-0012）：横幅是后台注入的，它也得跟随设置页选的语言，而不是浏览器语言。
+// 启动时读一次；选项页改语言后会发 ui_lang 消息过来同步。
+let i18n = null;
+async function loadMessages(lang) {
+  const res = await fetch(api.runtime.getURL(`_locales/${lang}/messages.json`));
+  if (!res.ok) throw new Error(`locale ${lang}: ${res.status}`);
+  return res.json();
+}
+// 懒初始化 + 共享同一个 Promise：横幅可能比启动流程更早触发（后台唤醒后第一件事
+// 就是 tabs.onUpdated），那时 i18n 还是 null，横幅会退化成显示键名。
+let i18nReady = null;
+function ensureI18n() {
+  if (!i18nReady) {
+    i18nReady = (async () => {
+      const { uiLang = 'auto' } = await storage.get(['uiLang']);
+      i18n = await I18n.create({
+        load: loadMessages,
+        pref: uiLang,
+        uiLanguage: api.i18n?.getUILanguage?.() ?? navigator.language,
+      });
+    })().catch((e) => {
+      // 语言文件读不出来绝不能连累通道：i18n 为 null 时横幅退回显示键名，
+      // 而启动流程若在这里抛出，channel.start() 就永远不会执行——扩展会整体离线。
+      // 同时把 i18nReady 复位，下一次调用还能再试（缓存一个 rejected promise 会永久失败）。
+      i18nReady = null;
+      console.warn('[agentscript] 界面文案加载失败：', e?.message ?? e);
+    });
+  }
+  return i18nReady;
+}
 // 调用记录（ADR-0010）：写入口只在这里，脚本拿不到扩展 API，也就改不动它。
 const invocationLog = new InvocationLog(storage, { getExecutor: () => channel.executorName });
 let engine;
@@ -57,10 +90,21 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     switch (msg.type) {
       case 'refresh': await refreshCapabilities(); sendResponse({ ok: true }); break;
       case 'claim_pair': channel.claimPairToken(msg.token); sendResponse({ ok: true }); break;
-      case 'status': sendResponse({ state: channel.state, queue: engine.queueSnapshot() }); break;
+      case 'status': sendResponse({ state: channel.state, queue: engine.queueSnapshot(), executor: channel.executorName }); break;
       case 'reconnect': channel.retryDelay = 1000; channel.connect(); sendResponse({ ok: true }); break;
       // 清空记录走后台：写操作只在这一个上下文里排队，选项页直接删会和追加撞车
       case 'log_clear': await invocationLog.clear(); sendResponse({ ok: true }); break;
+      // 清除凭据（ADR-0013：选项页那边先勾选才可点，这里只负责执行）
+      case 'clear_credential':
+        await channel.clearCredential();
+        sendResponse({ ok: true });
+        break;
+      // 选项页切了界面语言：横幅在后台注入，得跟着换
+      case 'ui_lang':
+        await ensureI18n();
+        await i18n.setPref(msg.pref);
+        sendResponse({ ok: true, lang: i18n.lang });
+        break;
       // 横幅按钮：另开一页走安装流程，不劫持用户正在看的源码页
       case 'install_from_url':
         await api.tabs.create({ url: api.runtime.getURL('options.html#install') });
@@ -108,9 +152,10 @@ async function detectInstall(tabId, url) {
   const verdict = checkInstallable({ url, contentType: probe?.contentType, text: probe?.text ?? '' });
   const plan = installBannerPlan(verdict);
   if (!plan.show) return;
+  await ensureI18n();
   if (plan.installable) await storage.set({ pendingInstall: { url, source: probe.text, at: Date.now() } });
   try {
-    await injectBanner(tabId, plan.text ?? null);
+    await injectBanner(tabId, bannerLabels(plan));
   } catch (e) {
     // 注入失败不是"这里没有脚本"，而是"这次没试成"：撤掉占位，让下一次事件还能再来
     detected.delete(key);
@@ -119,14 +164,33 @@ async function detectInstall(tabId, url) {
   }
 }
 
+// 横幅上要显示的字（ADR-0012）。装不了时按错误码取本地化文案，解析器原文只作兜底——
+// 用户读的第一句话不该是中文硬编码的解析器报错。
+function bannerLabels(plan) {
+  const t = (k, subs) => i18n?.t(k, subs) ?? k;
+  let message = t('banner_installable');
+  if (!plan.installable) {
+    message = plan.reason === 'empty'
+      ? t('banner_empty')
+      : t('banner_not_installable', { reason: describeError(t, plan.code, plan.detail).text ?? plan.detail });
+  }
+  return {
+    installable: plan.installable,
+    message,
+    install: t('banner_view_install'),
+    dismiss: t('banner_dismiss'),
+    palette: BANNER_PALETTE,
+  };
+}
+
 // 纯文本文档（浏览器把 .agent.js 当文本渲染时就是这种）偶尔在 'complete' 之后还
 // 有一小段窗口拿不到可注入的上下文，隔一拍再试一次比直接放弃好。
-async function injectBanner(tabId, message) {
+async function injectBanner(tabId, labels) {
   try {
-    await api.scripting.executeScript({ target: { tabId }, func: showInstallBanner, args: [message] });
+    await api.scripting.executeScript({ target: { tabId }, func: showInstallBanner, args: [labels] });
   } catch {
     await new Promise((r) => setTimeout(r, 300));
-    await api.scripting.executeScript({ target: { tabId }, func: showInstallBanner, args: [message] });
+    await api.scripting.executeScript({ target: { tabId }, func: showInstallBanner, args: [labels] });
   }
 }
 
@@ -139,43 +203,53 @@ function readRenderedDocument() {
   };
 }
 
-// message 非空时是"装不了"的说明条：同样一条横幅，但没有安装按钮——它要解释的是
-// 为什么没反应，而不是再给一个点了也没用的入口。
-function showInstallBanner(message) {
+// labels.installable 为假时是"装不了"的说明条：同样一条横幅，但没有安装按钮——
+// 它要解释的是为什么没反应，而不是再给一个点了也没用的入口。
+// 注入函数必须自包含（会被序列化到目标页执行），不能引用打包后的模块作用域，
+// 所以文案与配色都由参数带进来。
+function showInstallBanner(labels) {
   const ID = 'agentscript-install-banner';
   if (document.getElementById(ID)) return;
   const ext = globalThis.browser ?? globalThis.chrome;
+  const p = labels.palette;
   const bar = document.createElement('div');
   bar.id = ID;
+  bar.setAttribute('role', 'status');
   Object.assign(bar.style, {
     position: 'fixed', top: '0', left: '0', right: '0', zIndex: '2147483647',
     display: 'flex', alignItems: 'center', gap: '12px',
-    padding: '8px 14px', background: message ? '#4a2f12' : '#1f2933', color: '#fff',
+    padding: '8px 14px',
+    background: labels.installable ? p.surface : p.warn,
+    color: p.surfaceText,
     font: '13px/1.6 system-ui, sans-serif', boxShadow: '0 2px 8px rgba(0,0,0,.35)',
   });
   const label = document.createElement('span');
-  label.textContent = message ?? '这是 AgentScript 脚本';
-  if (message) label.style.color = '#ffd089';
-  const open = document.createElement('button');
-  if (!message) {
-    open.textContent = '查看并安装';
+  label.textContent = labels.message;
+  if (!labels.installable) label.style.color = p.warnText;
+  const close = document.createElement('button');
+  close.textContent = '✕';
+  close.setAttribute('aria-label', labels.dismiss);
+  close.title = labels.dismiss;
+  Object.assign(close.style, {
+    marginLeft: 'auto', border: '0', background: 'transparent', color: p.dismiss,
+    cursor: 'pointer', font: 'inherit', fontSize: '15px',
+  });
+  close.onclick = () => bar.remove();
+  if (labels.installable) {
+    const open = document.createElement('button');
+    open.textContent = labels.install;
     Object.assign(open.style, {
       padding: '4px 12px', border: '0', borderRadius: '4px',
-      background: '#4d9fff', color: '#fff', cursor: 'pointer', font: 'inherit',
+      background: p.action, color: p.actionText, cursor: 'pointer', font: 'inherit',
     });
     open.onclick = () => {
       try { ext.runtime.sendMessage({ type: 'install_from_url' }); } catch {}
       bar.remove();
     };
+    bar.append(label, open, close);
+  } else {
+    bar.append(label, close);
   }
-  const close = document.createElement('button');
-  close.textContent = '✕';
-  Object.assign(close.style, {
-    marginLeft: 'auto', border: '0', background: 'transparent', color: '#ccc',
-    cursor: 'pointer', font: 'inherit', fontSize: '15px',
-  });
-  close.onclick = () => bar.remove();
-  bar.append(...(message ? [label, close] : [label, open, close]));
   document.documentElement.appendChild(bar);
 }
 
@@ -188,6 +262,7 @@ api.runtime.onInstalled.addListener(({ reason }) => {
 
 // 启动：收尾上一轮遗留的在途调用 → 清理孤儿 tab → 刷新能力 → 连接
 (async () => {
+  await ensureI18n();
   const stale = await invocationLog.settleStale(); // 遗留的 pending 一律变 UNKNOWN
   if (stale) console.log(`[agentscript] ${stale} 条调用记录结果为未知（上一轮未收尾）`);
   await engine.cleanupOrphans();

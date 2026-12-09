@@ -73,6 +73,24 @@ export class ChannelClient {
     this.setState('idle');
   }
 
+  // 用户在设置页明确要求"清除本机凭据"（ADR-0013：先勾选才可点）。
+  // 之后既不能重连（没有凭据，连上只会被拒），也不能停在 offline_wait 让人以为宿主没起。
+  async clearCredential() {
+    this.stopped = true; // 先停重连：close 触发的 onclose 不得又排一次重试
+    clearTimeout(this.retryTimer);
+    clearTimeout(this.stopWatchdog);
+    try { this.ws?.close(); } catch { /* 连接可能已经没了 */ }
+    this.ws = null;
+    try {
+      await this.storage.remove(['credential']);
+    } finally {
+      // 无论删凭据成败都要恢复 stopped：留着 true 的话扩展再也连不回宿主，
+      // 而"存储写不进去"这种故障恰恰最需要用户能重新配对来救。
+      this.setState('needs_pairing');
+      this.stopped = false;
+    }
+  }
+
   // 收到 shutting_down 后等宿主自己收起连接；等不到就自救（宿主僵死/被强杀）
   armStopWatchdog() {
     clearTimeout(this.stopWatchdog);

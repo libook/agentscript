@@ -4,155 +4,503 @@
 <meta charset="utf-8">
 <title>AgentScript</title>
 <style>
-body { font-family: system-ui, sans-serif; max-width: 46rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.6; }
-section { border: 1px solid #ccc; border-radius: 8px; padding: 1rem; margin-bottom: 1rem; }
-textarea { width: 100%; height: 10rem; font-family: monospace; font-size: .85rem; box-sizing: border-box; }
-button { padding: .4rem 1rem; cursor: pointer; margin-right: .5rem; }
-table { border-collapse: collapse; width: 100%; }
-td, th { border: 1px solid #ddd; padding: .3rem .6rem; text-align: left; font-size: .9rem; }
-.card { background: #f7f7f7; border-radius: 6px; padding: .8rem; margin-top: .6rem; }
-.warn { color: #a00; font-weight: bold; }
-pre { background: #f0f0f0; padding: .6rem; overflow: auto; max-height: 20rem; font-size: .8rem; }
-#conn.online { color: #0a0; } #conn.offline { color: #a00; }
-input[type=search] { width: 100%; padding: .35rem .5rem; box-sizing: border-box; margin-bottom: .6rem; }
-.group { border-top: 1px solid #e5e5e5; padding-top: .4rem; margin-top: .4rem; }
-.group > summary { cursor: pointer; font-weight: 600; font-size: .9rem; color: #444; padding: .2rem 0; }
-.group > summary .count { color: #888; font-weight: normal; }
-.row { display: flex; align-items: center; gap: .6rem; padding: .45rem .2rem; border-bottom: 1px solid #f2f2f2; }
+/* 设计令牌（ADR-0011）：浅色与深色是同一批变量的两次赋值。
+   两套取值各自校过对比度（≥4.5:1），护栏测试 packages/extension/test/tokens.test.js 会算。 */
+:root {
+  color-scheme: light dark;
+  --bg: #f5f6f8;
+  --surface: #ffffff;
+  --surface-2: #eef1f5;
+  --border: #d5dae1;
+  --border-strong: #b3bbc6;
+  --text: #1b2330;
+  --text-muted: #566172;
+  --text-faint: #626d7d;
+  --accent: #2b62c9;
+  --accent-text: #ffffff;
+  --accent-weak: #e7eefb;
+  --ok: #18794a;
+  --ok-weak: #e4f3ea;
+  --danger: #b3261e;
+  --danger-weak: #fcebe9;
+  --unknown: #8a5a00;
+  --unknown-weak: #fbf1da;
+  --warn: #8f4f00;
+  --warn-weak: #fbf0de;
+  --radius: 10px;
+  --radius-sm: 6px;
+  /* 字号五档：xs 用于徽标与行号，sm 用于次要信息，md 用于小标题，lg 用于区块标题，xl 用于页面标题 */
+  --fs-xs: .75rem;
+  --fs-sm: .85rem;
+  --fs-md: .95rem;
+  --fs-lg: 1.05rem;
+  --fs-xl: 1.25rem;
+  --space-1: .25rem;
+  --space-2: .5rem;
+  --space-3: .75rem;
+  --space-4: 1rem;
+  --space-5: 1.5rem;
+  /* 控件内边距：比 --space-* 细一档，控件密度不该跟着版面间距一起变 */
+  --pad-xs: .1rem;
+  --pad-sm: .15rem;
+  --pad-md: .35rem;
+  --pad-lg: .5rem;
+  --font: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --shadow: 0 1px 2px rgba(16, 24, 40, .06), 0 10px 28px rgba(16, 24, 40, .10);
+  --dur: 120ms;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #13161b;
+    --surface: #1a1e25;
+    --surface-2: #222831;
+    --border: #333a45;
+    --border-strong: #4a5463;
+    --text: #e7eaef;
+    --text-muted: #a6b0be;
+    --text-faint: #8b96a4;
+    --accent: #7aa7ff;
+    --accent-text: #0d1117;
+    --accent-weak: #1d2a44;
+    --ok: #55c98a;
+    --ok-weak: #16301f;
+    --danger: #ff8f85;
+    --danger-weak: #3a1d1b;
+    --unknown: #e3b04b;
+    --unknown-weak: #33280f;
+    --warn: #e3b04b;
+    --warn-weak: #33280f;
+    --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 10px 28px rgba(0, 0, 0, .5);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
+}
+
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  padding: var(--space-4) var(--space-4) var(--space-5);
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.6 var(--font);
+}
+.wrap { max-width: 58rem; margin: 0 auto; }
+h1 { font-size: var(--fs-xl); margin: 0; }
+h2 { font-size: var(--fs-lg); margin: 0 0 var(--space-3); }
+h3 { font-size: var(--fs-md); margin: var(--space-4) 0 var(--space-2); }
+p { margin: 0 0 var(--space-2); }
+.muted { color: var(--text-muted); }
+.faint { color: var(--text-faint); font-size: var(--fs-sm); }
+.hint { padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); background: var(--surface-2); color: var(--text-muted); }
+.hint.warn { background: var(--warn-weak); color: var(--warn); }
+.notice { padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); background: var(--accent-weak); color: var(--text); }
+[hidden] { display: none !important; }
+
+button, .btn, select, input[type=search], input[type=number], textarea {
+  font: inherit; color: inherit;
+}
+button, .btn {
+  padding: var(--pad-md) var(--pad-lg);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  cursor: pointer;
+  transition: background var(--dur), border-color var(--dur);
+}
+button:hover:not(:disabled), .btn:hover { background: var(--surface-2); }
+button:disabled, button[aria-disabled=true] { opacity: .45; cursor: not-allowed; }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+button.primary:hover:not(:disabled) { filter: brightness(1.08); background: var(--accent); }
+button.danger { color: var(--danger); border-color: var(--danger); }
+button.danger:disabled { color: var(--text-faint); border-color: var(--border); }
+button.small { padding: var(--pad-sm) var(--pad-lg); font-size: var(--fs-sm); }
+button.ghost { border-color: transparent; background: transparent; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+input[type=search], input[type=number], select, textarea {
+  padding: var(--pad-md) var(--pad-lg);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+textarea { width: 100%; min-height: 12rem; font-family: var(--mono); font-size: var(--fs-sm); resize: vertical; }
+label.btn { display: inline-block; }
+/* 视觉隐藏但保留键盘可达：display:none 的 input 不可聚焦，键盘用户就只能靠粘贴，
+   而"选文件"是添加脚本的主路径。focus-within 把焦点轮廓画在 label 上。 */
+label.btn input {
+  position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
+  overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0;
+}
+label.btn:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-sm); }
+
+/* ---- 顶部：品牌 + 状态区 ---- */
+.app-header { display: grid; gap: var(--space-3); margin-bottom: var(--space-4); }
+.brand { display: flex; align-items: baseline; gap: var(--space-2); }
+.status {
+  display: flex; align-items: center; gap: var(--space-3);
+  padding: var(--space-3);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.status .dot { width: .6rem; height: .6rem; border-radius: 50%; background: var(--text-faint); flex: none; }
+.status[data-tone=ok] .dot { background: var(--ok); }
+.status[data-tone=warn] .dot { background: var(--warn); }
+.status[data-tone=danger] .dot { background: var(--danger); }
+.status-text { flex: 1; min-width: 0; display: grid; }
+.status-actions { display: flex; gap: var(--space-2); flex: none; }
+
+/* ---- 标签页 ---- */
+.tabs { display: flex; gap: var(--space-1); border-bottom: 1px solid var(--border); margin-bottom: var(--space-4); }
+.tab {
+  border: 0; border-bottom: 2px solid transparent; border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  background: transparent; padding: var(--pad-lg) var(--pad-lg); color: var(--text-muted);
+}
+.tab:hover:not(:disabled) { background: var(--surface-2); }
+.tab[aria-selected=true] { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
+.panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: var(--space-4); }
+.toolbar { display: flex; align-items: center; gap: var(--space-2); margin-bottom: var(--space-3); flex-wrap: wrap; }
+.toolbar input[type=search] { flex: 1; min-width: 12rem; }
+.spacer { flex: 1; }
+
+/* ---- 脚本列表 ---- */
+.group { border-top: 1px solid var(--border); padding-top: var(--space-2); margin-top: var(--space-3); }
+.group:first-child { border-top: 0; padding-top: 0; margin-top: 0; }
+.group > summary { cursor: pointer; font-weight: 600; color: var(--text-muted); padding: var(--space-1) 0; }
+.row { display: flex; align-items: flex-start; gap: var(--space-3); padding: var(--space-3) 0; border-top: 1px solid var(--surface-2); }
 .row .main { flex: 1; min-width: 0; }
-.row .title { display: flex; align-items: center; gap: .4rem; }
+.row .title { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
 .row .name { font-weight: 600; }
-.row .sub { color: #666; font-size: .82rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.row .site { color: #888; font-size: .78rem; font-family: monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.row.disabled .main { opacity: .45; }
-.badge { font-size: .7rem; border: 1px solid #bbb; border-radius: 3px; padding: 0 .25rem; color: #666; }
-.badge.on { border-color: #0a0; color: #070; }
-.toggle { display: inline-flex; align-items: center; gap: .3rem; font-size: .8rem; color: #555; white-space: nowrap; }
-button.small { padding: .15rem .5rem; font-size: .8rem; margin: 0; }
-button.danger { color: #a00; }
-.muted { color: #888; font-size: .85rem; }
-.editor { border: 1px solid #ddd; border-radius: 6px; margin-bottom: .6rem; }
-.editor .cm-editor { max-height: 30rem; font-size: .85rem; }
+.row .sub { color: var(--text-muted); font-size: var(--fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row .site { color: var(--text-faint); font-size: var(--fs-xs); font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row .when { color: var(--text-faint); font-size: var(--fs-xs); }
+.row.disabled .main { opacity: .55; }
+.row .actions { display: flex; align-items: center; gap: var(--space-2); flex: none; flex-wrap: wrap; justify-content: flex-end; }
+.badge { font-size: var(--fs-xs); border: 1px solid var(--border-strong); border-radius: 999px; padding: 0 var(--pad-md); color: var(--text-muted); }
+.badge.on { border-color: var(--ok); color: var(--ok); }
+.badge.off { border-color: var(--border-strong); color: var(--text-faint); }
+.toggle { display: inline-flex; align-items: center; gap: var(--space-1); font-size: var(--fs-sm); color: var(--text-muted); white-space: nowrap; }
+.confirm { display: inline-flex; align-items: center; gap: var(--space-1); font-size: var(--fs-sm); color: var(--text-muted); white-space: nowrap; }
+
+/* ---- 空状态引导 ---- */
+.empty { display: grid; gap: var(--space-3); padding: var(--space-4) 0; }
+.step { display: grid; grid-template-columns: 1.6rem 1fr; gap: var(--space-3); align-items: start; }
+.step .num {
+  width: 1.6rem; height: 1.6rem; border-radius: 50%; display: grid; place-items: center;
+  background: var(--surface-2); color: var(--text-muted); font-size: var(--fs-sm); font-weight: 600;
+}
+.step.done .num { background: var(--ok-weak); color: var(--ok); }
+.step.current .num { background: var(--accent); color: var(--accent-text); }
+.step code, .cmd { font-family: var(--mono); font-size: var(--fs-sm); background: var(--surface-2); padding: var(--pad-xs) var(--pad-md); border-radius: 4px; }
+button.cmd { border-color: transparent; color: var(--text); }
+.url-form { display: flex; gap: var(--space-2); margin-top: var(--space-2); flex-wrap: wrap; }
+.url-form input[type=search] { flex: 1; min-width: 16rem; }
+
+/* ---- 调用记录 ---- */
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; padding: var(--pad-md) var(--pad-lg); border-bottom: 1px solid var(--surface-2); vertical-align: top; }
+th { color: var(--text-muted); font-weight: 600; font-size: var(--fs-sm); }
+td.time { white-space: nowrap; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+td.params { font-family: var(--mono); font-size: var(--fs-xs); color: var(--text-muted); max-width: 22rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+tr.day td { background: var(--surface-2); color: var(--text-muted); font-weight: 600; font-size: var(--fs-sm); }
+tr.unknown td { background: var(--unknown-weak); }
+tr.detail td { background: var(--surface-2); }
+tr.log-row { cursor: pointer; }
+tr.log-row:hover td { background: var(--surface-2); }
+.st { font-weight: 600; }
+.st.ok { color: var(--ok); }
+.st.unknown { color: var(--unknown); }
+.st.err { color: var(--danger); }
+.detail-grid { display: grid; grid-template-columns: max-content 1fr; gap: var(--pad-xs) var(--space-3); font-size: var(--fs-sm); }
+.detail-grid dt { color: var(--text-muted); }
+.detail-grid dd { margin: 0; font-family: var(--mono); word-break: break-all; }
+
+/* ---- 覆盖层：模态与编辑器 ---- */
+.overlay {
+  position: fixed; inset: 0; z-index: 20;
+  display: grid; place-items: center;
+  background: rgba(12, 16, 22, .5);
+  padding: var(--space-4);
+}
+.dialog {
+  width: min(46rem, 100%); max-height: calc(100vh - 2 * var(--space-4));
+  overflow: auto;
+  background: var(--surface); color: var(--text);
+  border: 1px solid var(--border); border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: var(--space-4);
+}
+.dialog.wide { width: min(60rem, 100%); }
+.dialog-actions { display: flex; align-items: center; gap: var(--space-2); margin-top: var(--space-4); flex-wrap: wrap; }
+table.meta th { width: 8rem; color: var(--text-muted); font-weight: 600; }
+table.meta td { font-family: var(--mono); font-size: var(--fs-sm); word-break: break-all; }
+.diff { font-family: var(--mono); font-size: var(--fs-xs); border: 1px solid var(--border); border-radius: var(--radius-sm); margin-top: var(--space-2); max-height: 22rem; overflow: auto; }
+.diff-line { display: flex; white-space: pre-wrap; word-break: break-all; border-left: 3px solid transparent; }
+.diff-line .ln { color: var(--text-faint); width: 2.6em; text-align: right; padding-right: .5em; user-select: none; flex: none; }
+.diff-line.add { background: var(--ok-weak); border-left-color: var(--ok); }
+.diff-line.del { background: var(--danger-weak); border-left-color: var(--danger); }
+.diff-fold { color: var(--text-muted); background: var(--surface-2); padding: var(--pad-xs) var(--pad-lg); cursor: pointer; }
+table.metaDiff { margin-top: var(--space-2); }
+table.metaDiff td { font-family: var(--mono); font-size: var(--fs-xs); white-space: pre-wrap; }
+table.metaDiff tr.important td { background: var(--warn-weak); }
+pre.code { background: var(--surface-2); padding: var(--space-3); overflow: auto; max-height: 20rem; font-size: var(--fs-sm); border-radius: var(--radius-sm); }
+.import-list { display: grid; gap: var(--space-2); max-height: 24rem; overflow: auto; }
+.summary { color: var(--text-muted); margin-bottom: var(--space-2); }
+.summary p { margin: 0 0 var(--space-1); }
+.importEntry { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: var(--space-2) var(--space-3); }
+.importEntry .head { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.importEntry.bad .name { color: var(--danger); }
+.importEntry .detail { margin-top: var(--space-2); }
+
+.editor-view {
+  position: fixed; inset: 0; z-index: 30;
+  display: grid; grid-template-rows: auto auto auto auto 1fr;
+  gap: var(--space-2);
+  padding: var(--space-4);
+  background: var(--bg);
+}
+.editor-header { display: flex; align-items: center; gap: var(--space-2); }
+.confirm-bar {
+  padding: var(--space-3);
+  background: var(--danger-weak);
+  border: 1px solid var(--danger);
+  border-radius: var(--radius-sm);
+}
+.confirm-bar p { margin: 0 0 var(--space-2); }
+.confirm-bar .toolbar { margin-bottom: 0; }.editor { border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); min-height: 0; }
+.editor .cm-editor { height: 100%; font-size: var(--fs-sm); }
 .editor .cm-scroller { overflow: auto; }
-#diffArea { margin-top: .8rem; border-top: 1px dashed #ccc; padding-top: .6rem; }
-.metaDiff td { font-family: monospace; font-size: .78rem; white-space: pre-wrap; }
-.metaDiff tr.important td { background: #fff4e5; }
-.diff { font-family: monospace; font-size: .78rem; border: 1px solid #e2e2e2; border-radius: 4px; margin-top: .4rem; max-height: 22rem; overflow: auto; }
-.diff-line { display: flex; white-space: pre-wrap; word-break: break-all; }
-.diff-line .ln { color: #aaa; width: 2.6em; text-align: right; padding-right: .5em; user-select: none; flex: none; }
-.diff-line.add { background: #e6ffed; }
-.diff-line.del { background: #ffeef0; }
-.diff-fold { color: #888; background: #fafafa; padding: .1rem .5rem; cursor: pointer; }
-label.btn { display: inline-block; padding: .4rem 1rem; border: 1px solid #bbb; border-radius: 4px; cursor: pointer; font-size: .9rem; background: #f7f7f7; }
-label.btn:hover { background: #eee; }
-.importEntry { border-bottom: 1px solid #eee; padding: .4rem .2rem; }
-.importEntry .head { display: flex; align-items: center; gap: .5rem; }
-.importEntry.bad .name { color: #a00; }
-.importEntry .detail { margin-left: 1.6rem; }
-.importActions { margin-top: .6rem; }
-.logFilters { display: flex; gap: .5rem; margin-bottom: .5rem; }
-.logFilters input[type=search] { flex: 1; margin: 0; }
-.logFilters select { padding: .3rem; }
-#logRows td { font-size: .82rem; vertical-align: top; }
-#logRows td.time { white-space: nowrap; color: #555; font-variant-numeric: tabular-nums; }
-#logRows td.params { font-family: monospace; font-size: .75rem; color: #555; max-width: 20rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#logRows tr.unknown td { background: #fff8e6; }
-.st-ok { color: #070; } .st-unknown { color: #b26a00; font-weight: 600; } .st-err { color: #a00; }
+.cm-editor.cm-focused { outline: 2px solid var(--accent); outline-offset: -1px; }
 </style>
 </head>
 <body>
-<h1>AgentScript 执行器</h1>
+<div class="wrap">
+  <header class="app-header">
+    <div class="brand">
+      <h1 data-i18n="app_title">AgentScript</h1>
+      <span id="appVersion" class="faint"></span>
+    </div>
+    <div id="statusArea" class="status" role="status" aria-live="polite" data-tone="idle">
+      <span class="dot" aria-hidden="true"></span>
+      <div class="status-text">
+        <span id="statusText"></span>
+        <span id="statusMeta" class="muted"></span>
+      </div>
+      <div class="status-actions">
+        <button id="statusPrimary" class="primary" hidden></button>
+        <button id="statusSecondary" hidden></button>
+      </div>
+    </div>
+    <p id="statusHint" class="hint" hidden></p>
+    <p id="setupHint" class="hint warn" hidden></p>
+  </header>
 
-<section>
-<h2>连接状态</h2>
-<p>状态：<span id="conn">检查中…</span>　执行中任务：<span id="queue">-</span></p>
-<button id="reconnect">重新连接</button>
-<button id="openPair">打开配对页</button>
-<p id="setupHint" hidden class="warn"></p>
-</section>
+  <nav class="tabs" role="tablist">
+    <button role="tab" id="tabScripts" class="tab" aria-controls="panelScripts" aria-selected="true" data-tab="scripts" data-i18n="tab_scripts"></button>
+    <button role="tab" id="tabLog" class="tab" aria-controls="panelLog" aria-selected="false" tabindex="-1" data-tab="log" data-i18n="tab_log"></button>
+    <button role="tab" id="tabSettings" class="tab" aria-controls="panelSettings" aria-selected="false" tabindex="-1" data-tab="settings" data-i18n="tab_settings"></button>
+  </nav>
 
-<section>
-<h2>安装脚本</h2>
-<p>选择本地 <code>.agent.js</code> 文件或粘贴内容。<strong>任何内容变更都需要重新批准。</strong></p>
-<input type="file" id="file" accept=".js,.agent.js">
-<textarea id="source" placeholder="// ==AgentScript== ..."></textarea>
-<button id="parse">解析并预览批准卡片</button>
-<div id="approval" hidden class="card">
-  <h3>批准安装</h3>
-  <table id="approvalTable"></table>
-  <div id="diffArea"></div>
-  <p class="warn" id="visibleWarn" hidden>此脚本声明 @visible true：执行时会在前台打开页面。</p>
-  <details><summary>查看完整代码</summary><pre id="approvalCode"></pre></details>
-  <p>请阅读代码并确认你信任其作者。批准即允许 Agent 在匹配站点上调用此脚本。</p>
-  <button id="approve">批准安装</button>
-  <button id="reject">取消</button>
+  <main>
+    <p id="notice" class="notice" role="status" hidden></p>
+
+    <section id="panelScripts" class="panel" role="tabpanel" aria-labelledby="tabScripts">
+      <div class="toolbar">
+        <input type="search" id="search" autocomplete="off" data-i18n-placeholder="scripts_search_placeholder">
+        <button id="newScript" data-i18n="scripts_new"></button>
+        <button id="addScript" class="primary" data-i18n="scripts_add"></button>
+      </div>
+      <p id="scriptCount" class="faint"></p>
+      <div id="groups"></div>
+      <div id="emptyState" class="empty" hidden>
+        <h2 data-i18n="empty_title"></h2>
+        <div class="step" id="stepPair">
+          <span class="num">1</span>
+          <div>
+            <strong data-i18n="empty_step1_title"></strong>
+            <p class="muted" data-i18n="empty_step1_desc"></p>
+            <button id="emptyPair" data-i18n="action_open_pair"></button>
+          </div>
+        </div>
+        <div class="step" id="stepInstall">
+          <span class="num">2</span>
+          <div>
+            <strong data-i18n="empty_step2_title"></strong>
+            <p class="muted" data-i18n="empty_step2_desc"></p>
+            <button id="emptyAdd" data-i18n="scripts_add"></button>
+            <!-- 从链接：直接打开脚本地址，扩展会在页面上出横幅；这里给一个入口，
+                 免得用户不知道"贴链接"也是一条路 -->
+            <form id="emptyUrlForm" class="url-form">
+              <input type="search" id="emptyUrl" autocomplete="off" data-i18n-placeholder="empty_url_placeholder">
+              <button type="submit" id="emptyUrlGo" data-i18n="empty_url_go"></button>
+            </form>
+          </div>
+        </div>
+        <div class="step" id="stepRun">
+          <span class="num">3</span>
+          <div>
+            <strong data-i18n="empty_step3_title"></strong>
+            <p class="muted" data-i18n="empty_step3_desc"></p>
+            <button id="emptyCmd" class="cmd" data-i18n-title="empty_cmd_title">agentscript list</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="panelLog" class="panel" role="tabpanel" aria-labelledby="tabLog" hidden>
+      <p class="muted" data-i18n="log_desc"></p>
+      <div class="toolbar">
+        <input type="search" id="logSearch" autocomplete="off" data-i18n-placeholder="log_search_placeholder">
+        <select id="logStatus"></select>
+      </div>
+      <p id="logHint" class="faint"></p>
+      <table>
+        <thead>
+          <tr>
+            <th data-i18n="log_col_time"></th>
+            <th data-i18n="log_col_capability"></th>
+            <th data-i18n="log_col_params"></th>
+            <th data-i18n="log_col_status"></th>
+            <th data-i18n="log_col_duration"></th>
+          </tr>
+        </thead>
+        <tbody id="logRows"></tbody>
+      </table>
+      <p id="logEmpty" class="muted" hidden data-i18n="log_empty"></p>
+      <div class="toolbar" style="margin-top: var(--space-3)">
+        <button id="exportLog" data-i18n="log_export"></button>
+        <button id="moreLog" hidden></button>
+        <span class="spacer"></span>
+        <label class="confirm"><input type="checkbox" id="clearLogConfirm"> <span data-i18n="log_clear_confirm"></span></label>
+        <button id="clearLog" class="danger" disabled aria-disabled="true" data-i18n="log_clear"></button>
+      </div>
+      <p id="logMsg" class="muted" role="status"></p>
+    </section>
+
+    <section id="panelSettings" class="panel" role="tabpanel" aria-labelledby="tabSettings" hidden>
+      <h2 data-i18n="settings_title"></h2>
+      <div class="toolbar">
+        <label for="concurrency" data-i18n="settings_concurrency"></label>
+        <input type="number" id="concurrency" min="1" max="64" value="4">
+        <button id="saveConcurrency" data-i18n="action_save"></button>
+        <span id="concurrencyMsg" class="muted" role="status"></span>
+      </div>
+      <p>
+        <label class="toggle"><input type="checkbox" id="logParams" checked> <span data-i18n="settings_log_params"></span></label>
+      </p>
+      <p class="faint" data-i18n="settings_log_params_hint"></p>
+
+      <h3 data-i18n="settings_language"></h3>
+      <div class="toolbar">
+        <select id="uiLang">
+          <option value="auto" data-i18n="settings_language_auto"></option>
+          <option value="zh_CN">简体中文</option>
+          <option value="en">English</option>
+        </select>
+      </div>
+
+      <h3 data-i18n="settings_pairing_title"></h3>
+      <p class="muted" data-i18n="settings_pairing_desc"></p>
+      <div class="toolbar">
+        <button id="openPair" data-i18n="settings_pair_repair"></button>
+      </div>
+      <div class="toolbar">
+        <label class="confirm"><input type="checkbox" id="clearCredConfirm"> <span data-i18n="settings_clear_credential_confirm"></span></label>
+        <button id="clearCredential" class="danger" disabled aria-disabled="true" data-i18n="settings_clear_credential"></button>
+      </div>
+      <p class="faint" data-i18n="settings_clear_credential_hint"></p>
+
+      <h3 data-i18n="settings_about_title"></h3>
+      <p class="muted"><span id="aboutVersion"></span> · <a id="aboutDocs" href="https://github.com/agentscript/agentscript" target="_blank" rel="noreferrer" data-i18n="settings_about_docs"></a></p>
+    </section>
+  </main>
 </div>
-<p id="installMsg"></p>
-</section>
 
-<section id="editorSection" hidden>
-<h2 id="editorTitle">编辑脚本</h2>
-<p class="muted" id="editorHint"></p>
-<div id="editorHost" class="editor"></div>
-<p class="warn" id="editorError" hidden></p>
-<button id="saveScript">保存</button>
-<button id="exportScript">导出 .agent.js</button>
-<button id="cancelEdit">取消</button>
-</section>
-
-<section>
-<h2>已安装脚本<span id="scriptCount" class="muted"></span> <button id="newScript" class="small">新建脚本</button></h2>
-<input type="search" id="search" placeholder="按名称、命名空间或描述过滤" autocomplete="off">
-<div id="groups"></div>
-<p id="emptyHint" class="muted">还没有脚本。在下面安装一个 <code>.agent.js</code> 即可。</p>
-</section>
-
-<section>
-<h2>调用记录<span id="logCount" class="muted"></span></h2>
-<p class="muted">记录每次<strong>到达本浏览器</strong>的调用：什么时间、哪个脚本、带什么参数、结果如何。记录由扩展写入，Agent 无法修改；但只覆盖真正到达执行器的调用（能力不存在、已停用、执行器离线在宿主侧就返回了），且本机可直接改动，<strong>不作合规凭据</strong>。</p>
-<div class="logFilters">
-  <input type="search" id="logSearch" placeholder="按能力标识或名称过滤" autocomplete="off">
-  <select id="logStatus"><option value="">全部状态</option></select>
-</div>
-<p id="logHint" class="muted"></p>
-<table>
-<thead><tr><th>时间</th><th>能力</th><th>参数</th><th>状态</th><th>耗时</th></tr></thead>
-<tbody id="logRows"></tbody>
-</table>
-<p id="logEmpty" class="muted" hidden>还没有调用记录。Agent 调用脚本后会出现在这里。</p>
-<div>
-<button id="exportLog">导出 JSONL</button>
-<button id="moreLog" class="small" hidden>再显示 200 条</button>
-<button id="clearLog" class="danger">清空记录</button>
-</div>
-<p id="logMsg"></p>
-</section>
-
-<section>
-<h2>设置</h2>
-<label>并发上限：<input type="number" id="concurrency" min="1" max="64" value="4"></label>
-<button id="saveConcurrency">保存</button>
-<p><label class="toggle"><input type="checkbox" id="logParams" checked> 记录调用参数</label></p>
-<p class="muted">参数里可能带 token、密码或个人数据，而记录可一键导出成文件。取消勾选后只记元数据，已有记录不受影响。</p>
-</section>
-
-<section>
-<h2>配置包</h2>
-<p class="muted">导出全部脚本源码与启用状态。<strong>不含</strong>宿主端配对信息，也不含批准记录——导入方必须在本机重新批准。</p>
-<button id="exportPack">导出配置包</button>
-<label class="btn"><input type="file" id="packFile" accept=".json,application/json" hidden>导入配置包</label>
-<div id="importArea" hidden>
-  <p id="importSummary" class="muted"></p>
-  <div id="importList"></div>
-  <div class="importActions">
-    <button id="selectAll" class="small">全选</button>
-    <button id="selectNone" class="small">全不选</button>
-    <button id="approveSelected" disabled>批准选中（0）</button>
-    <button id="cancelImport" class="small">取消</button>
+<!-- 添加脚本 -->
+<div id="addOverlay" class="overlay" hidden>
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="addTitle">
+    <h2 id="addTitle" data-i18n="add_title"></h2>
+    <p class="muted" data-i18n="add_desc"></p>
+    <div class="toolbar">
+      <label class="btn"><input type="file" id="file" accept=".js,.agent.js"><span data-i18n="add_choose_file"></span></label>
+    </div>
+    <textarea id="source" spellcheck="false" data-i18n-placeholder="add_paste_placeholder"></textarea>
+    <p id="parseMsg" class="hint warn" hidden></p>
+    <div class="dialog-actions">
+      <button id="parse" class="primary" data-i18n="add_parse"></button>
+      <button id="addClose" data-i18n="action_close"></button>
+    </div>
+    <h3 data-i18n="add_pack_title"></h3>
+    <p class="faint" data-i18n="add_pack_hint"></p>
+    <div class="toolbar">
+      <button id="exportPack" data-i18n="add_pack_export"></button>
+      <label class="btn"><input type="file" id="packFile" accept=".json,application/json"><span data-i18n="add_pack_import"></span></label>
+    </div>
+    <p id="packMsg" class="muted" role="status"></p>
   </div>
 </div>
-<p id="packMsg"></p>
-</section>
+
+<!-- 批准卡片（模态）：默认焦点在「取消」，回车不会误批 -->
+<div id="approvalOverlay" class="overlay" hidden>
+  <div class="dialog wide" role="dialog" aria-modal="true" aria-labelledby="approvalTitle">
+    <h2 id="approvalTitle" data-i18n="approval_title"></h2>
+    <table id="approvalTable" class="meta"></table>
+    <p id="visibleWarn" class="hint warn" hidden data-i18n="approval_visible_warn"></p>
+    <div id="diffArea"></div>
+    <details>
+      <summary data-i18n="approval_view_code"></summary>
+      <pre id="approvalCode" class="code"></pre>
+    </details>
+    <p class="muted" data-i18n="approval_consequence"></p>
+    <div class="dialog-actions">
+      <button id="reject" data-i18n="action_cancel"></button>
+      <button id="approve" class="primary" data-i18n="approval_approve"></button>
+    </div>
+  </div>
+</div>
+
+<!-- 配置包导入预览：批量勾选是审批，不是删除 -->
+<div id="importOverlay" class="overlay" hidden>
+  <div class="dialog wide" role="dialog" aria-modal="true" aria-labelledby="importTitle">
+    <h2 id="importTitle" data-i18n="import_title"></h2>
+    <div id="importSummary" class="summary"></div>
+    <div id="importList" class="import-list"></div>
+    <div class="dialog-actions">
+      <button id="selectAll" class="small" data-i18n="import_select_all"></button>
+      <button id="selectNone" class="small" data-i18n="import_select_none"></button>
+      <span class="spacer"></span>
+      <button id="cancelImport" data-i18n="action_cancel"></button>
+      <button id="approveSelected" class="primary" disabled aria-disabled="true"></button>
+    </div>
+  </div>
+</div>
+
+<!-- 编辑器：全屏替换主区 -->
+<div id="editorOverlay" class="editor-view" hidden>
+  <div class="editor-header">
+    <button id="editorBack" data-i18n="editor_back"></button>
+    <h2 id="editorTitle"></h2>
+    <span id="editorDirty" class="badge off" hidden data-i18n="editor_unsaved"></span>
+    <span class="spacer"></span>
+    <button id="exportScript" data-i18n="editor_export"></button>
+    <button id="saveScript" class="primary" data-i18n="editor_save"></button>
+  </div>
+  <p id="editorHint" class="muted"></p>
+  <!-- 内联确认条（ADR-0013）：编辑器里的两个不可逆动作——放弃未保存改动、改标识导致删旧脚本——
+       不用浏览器弹窗（会被习惯化），改在这里先勾选再执行 -->
+  <div id="editorConfirm" class="confirm-bar" hidden>
+    <p id="editorConfirmText"></p>
+    <div class="toolbar">
+      <label class="confirm"><input type="checkbox" id="editorConfirmCb"> <span id="editorConfirmLabel"></span></label>
+      <span class="spacer"></span>
+      <button id="editorConfirmNo" data-i18n="action_cancel"></button>
+      <button id="editorConfirmYes" class="danger" disabled aria-disabled="true"></button>
+    </div>
+  </div>
+  <p id="editorError" class="hint warn" hidden></p>
+  <div id="editorHost" class="editor"></div>
+</div>
 
 <script src="options.js"></script>
 </body>
