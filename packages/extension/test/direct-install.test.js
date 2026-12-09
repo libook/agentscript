@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isAgentScriptUrl, isHtmlType, checkInstallable } from '../src/direct-install.js';
+import { isAgentScriptUrl, isHtmlType, checkInstallable, installBannerPlan } from '../src/direct-install.js';
 
 const SCRIPT = `// ==AgentScript==
 // @name todos
@@ -50,4 +50,22 @@ test('披着 JS 外衣的网页（SPA 兜底返回 HTML 但声明 text/plain）�
 test('路径不匹配 / 内容为空：都不进安装流程', () => {
   assert.equal(checkInstallable({ url: 'https://x.dev/readme.md', contentType: 'text/plain', text: SCRIPT }).reason, 'not-agent-script-url');
   assert.equal(checkInstallable({ url: 'https://x.dev/a.agent.js', contentType: 'text/plain', text: '   ' }).reason, 'empty');
+});
+
+// 横幅策略：什么时候出声、出声说什么。沉默的两类必须沉默——GitHub blob 页、
+// 普通网页里冒出一条"装不了"的横幅，比不出声更糟。
+test('横幅策略：该沉默的沉默，该解释的解释', () => {
+  assert.deepEqual(installBannerPlan({ ok: true }), { show: true, installable: true });
+  assert.deepEqual(installBannerPlan({ ok: false, reason: 'html-document' }), { show: false });
+  assert.deepEqual(installBannerPlan({ ok: false, reason: 'not-agent-script-url' }), { show: false });
+
+  const broken = installBannerPlan({ ok: false, reason: 'parse-failed', message: '缺少 /* @schema */ 块\n   第 9 行' });
+  assert.equal(broken.show, true);
+  assert.equal(broken.installable, false, '装不了就不能给安装按钮，点了也只会失败');
+  assert.match(broken.text, /缺少 \/\* @schema \*\/ 块/);
+  assert.ok(!broken.text.includes('第 9 行'), '横幅只放一行');
+
+  const empty = installBannerPlan({ ok: false, reason: 'empty' });
+  assert.equal(empty.show, true);
+  assert.match(empty.text, /没有内容/);
 });

@@ -17,6 +17,7 @@ const storage = {
 const store = new ScriptStore(storage);
 const $ = (id) => document.getElementById(id);
 let prepared = null;
+let pendingFilled = false; // 输入框里的内容是不是直达安装塞进来的（决定拒绝时该不该清空）
 let scripts = []; // 最近一次读取的脚本库快照，供渲染与搜索过滤
 let editorView = null; // CodeMirror 实例（复用，避免每次打开重建）
 let editingId = null;  // 正在编辑的标识；null 表示新建
@@ -221,8 +222,13 @@ $('exportScript').addEventListener('click', () => {
 
 $('file').addEventListener('change', async (ev) => {
   const file = ev.target.files[0];
-  if (file) $('source').value = await file.text();
+  if (file) {
+    $('source').value = await file.text();
+    pendingFilled = false; // 内容换成用户自己选的了，拒绝时不该连它一起清
+  }
 });
+// 用户一动手改，输入框就不再"属于"那次直达安装了
+$('source').addEventListener('input', () => { pendingFilled = false; });
 
 $('parse').addEventListener('click', () => {
   $('installMsg').textContent = '';
@@ -344,13 +350,25 @@ $('approve').addEventListener('click', async () => {
   if (!prepared) return;
   const r = await store.install(prepared);
   await storage.remove(['pendingInstall']);
+  pendingFilled = false;
   await api.runtime.sendMessage({ type: 'refresh' });
   $('approval').hidden = true;
   $('installMsg').textContent = r.replacing ? `已更新 ${r.id}（重新批准）` : `已安装 ${r.id}`;
   prepared = null;
   refreshScripts();
 });
-$('reject').addEventListener('click', () => { $('approval').hidden = true; prepared = null; });
+$('reject').addEventListener('click', async () => {
+  $('approval').hidden = true;
+  prepared = null;
+  // 拒绝就是拒绝。不清 pendingInstall 的话，下次带 #install 打开选项页会把刚被
+  // 拒掉的源码原样填回来、又自动进批准流程——用户以为点了取消，其实只是延后。
+  await storage.remove(['pendingInstall']);
+  if (pendingFilled) {
+    $('source').value = ''; // 只有直达安装塞进来的内容才清；自己粘进来改到一半的不动
+    pendingFilled = false;
+  }
+  $('installMsg').textContent = '';
+});
 
 $('reconnect').addEventListener('click', async () => {
   await api.runtime.sendMessage({ type: 'reconnect' });
@@ -724,6 +742,7 @@ $('approveSelected').addEventListener('click', async () => {
     const { pendingInstall } = await storage.get(['pendingInstall']);
     if (pendingInstall?.source) {
       $('source').value = pendingInstall.source;
+      pendingFilled = true;
       $('parse').click();
     }
   }

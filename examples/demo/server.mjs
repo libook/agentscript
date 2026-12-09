@@ -141,12 +141,16 @@ async function handle(req, res) {
   if (path === '/slow') return html(slowPage());
   if (path === '/notes' && req.method === 'GET') return html(notesPage());
 
-  // 直达安装的两个对照：/scripts/*.agent.js 真的是一份脚本（应出现安装横幅），
-  // /fake.agent.js 的 URL 后缀一样、内容其实是 HTML 页面（不该出现横幅）。
+  // 直达安装的三个对照：/scripts/*.agent.js 真的是一份脚本（应出现安装横幅），
+  // /scripts/broken.agent.js 后缀与 MIME 都对但内容缺 @schema（应出一条说明横幅、
+  // 没有安装按钮），/fake.agent.js 的 URL 后缀一样、内容其实是 HTML 页面（应全程无声）。
   const scriptMatch = path.match(/^\/scripts\/([\w.-]+\.agent\.js)$/);
   if (scriptMatch) {
+    const from = scriptMatch[1] === 'broken.agent.js'
+      ? new URL(`./fixtures/${scriptMatch[1]}`, import.meta.url)
+      : new URL(`../${scriptMatch[1]}`, import.meta.url);
     try {
-      const body = await fs.readFile(new URL(`../${scriptMatch[1]}`, import.meta.url), 'utf8');
+      const body = await fs.readFile(from, 'utf8');
       return send(200, 'text/javascript; charset=utf-8', body);
     } catch {
       return send(404, 'text/plain; charset=utf-8', '脚本不存在');
@@ -159,6 +163,7 @@ async function handle(req, res) {
         '直达安装演示',
         `<h1>直达安装演示</h1>
 <p><a href="/scripts/item-by-id.agent.js">打开一份真的 .agent.js</a>（应出现安装横幅）</p>
+<p><a href="/scripts/broken.agent.js">打开一份缺 @schema 的 .agent.js</a>（应出说明横幅，没有安装按钮）</p>
 <p><a href="/fake.agent.js">打开一个 URL 以 .agent.js 结尾的 HTML 页面</a>（不该出现横幅）</p>`
       )
     );

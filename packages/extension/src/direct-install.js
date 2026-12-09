@@ -30,3 +30,26 @@ export function checkInstallable({ url, contentType, text }, parse = parseScript
   }
   return { ok: true };
 }
+
+// 判定结论 → 页面横幅该怎么出（ADR-0009 的边界：只看浏览器把它当什么渲染）。
+//
+// 三种沉默是对的：URL 不像脚本、或浏览器当网页渲染——那多半是 GitHub 的 blob 页、
+// README、随便一个网页，出声就是打扰。
+// 但"路径像脚本 + 浏览器按脚本文本渲染 + 内容却不是合法脚本"这一种不能沉默：
+// 用户明明打开了脚本地址，却什么都没发生，他只会以为扩展坏了。
+export function installBannerPlan(verdict) {
+  if (verdict?.ok) return { show: true, installable: true };
+  if (verdict?.reason === 'parse-failed') {
+    // 解析器的报错可能带行号、可能很长，横幅只放一行
+    const first = String(verdict.message ?? '').split('\n')[0].trim();
+    return {
+      show: true,
+      installable: false,
+      text: `这个文件不是可安装的 AgentScript${first ? '：' + first : ''}`,
+    };
+  }
+  if (verdict?.reason === 'empty') {
+    return { show: true, installable: false, text: '这个 .agent.js 没有内容，装不了' };
+  }
+  return { show: false };
+}

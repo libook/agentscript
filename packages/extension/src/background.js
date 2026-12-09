@@ -3,7 +3,7 @@ import { ChannelClient, detectBrowser } from './channel.js';
 import { ScriptStore } from './store.js';
 import { ExecutionEngine } from './engine.js';
 import { DEFAULT_PORT, DEFAULT_CONCURRENCY } from './protocol.js';
-import { checkInstallable, isAgentScriptUrl } from './direct-install.js';
+import { checkInstallable, installBannerPlan, isAgentScriptUrl } from './direct-install.js';
 import { InvocationLog } from './invocation-log.js';
 
 const api = globalThis.browser ?? globalThis.chrome;
@@ -78,19 +78,26 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 const detected = new Set(); // `${tabId}|${url}`：SPA 的 pushState 会让同一个 URL 反复回调
 
 api.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  // 一开始导航就忘掉这个标签页——同一份脚本在同一个标签页里被再次打开时，理应
+  // 重新判定一次。只按 tabId+url 记账、直到关标签页才清，会让"第二次点同一个链接"
+  // 彻底没反应，而用户只会以为扩展坏了。
+  if (changeInfo.status === 'loading' || changeInfo.url) forgetTab(tabId);
   if (changeInfo.status !== 'complete') return;
-  const url = tab?.url ?? changeInfo.url;
+  // 先信 changeInfo.url：它只在"这次导航换了 URL"时出现，必然是新的；
+  // tab.url 在少数时序下会慢一拍还是上一页，那会让本该判定的地址被静默跳过。
+  const url = changeInfo.url ?? tab?.url;
   if (!url || !isAgentScriptUrl(url)) return;
   detectInstall(tabId, url).catch(() => {});
 });
-api.tabs.onRemoved.addListener((tabId) => {
+function forgetTab(tabId) {
   for (const key of detected) if (key.startsWith(`${tabId}|`)) detected.delete(key);
-});
+}
+api.tabs.onRemoved.addListener(forgetTab);
 
 async function detectInstall(tabId, url) {
   const key = `${tabId}|${url}`;
   if (detected.has(key)) return;
-  detected.add(key);
+  detected.add(key); // 先占位：同一 URL 的重复 'complete' 事件不该探两遍
   let probe;
   try {
     const [res] = await api.scripting.executeScript({ target: { tabId }, func: readRenderedDocument });
@@ -99,9 +106,28 @@ async function detectInstall(tabId, url) {
     return; // PDF 查看器、file://、被策略禁止：一律静默，不打扰
   }
   const verdict = checkInstallable({ url, contentType: probe?.contentType, text: probe?.text ?? '' });
-  if (!verdict.ok) return;
-  await storage.set({ pendingInstall: { url, source: probe.text, at: Date.now() } });
-  try { await api.scripting.executeScript({ target: { tabId }, func: showInstallBanner }); } catch {}
+  const plan = installBannerPlan(verdict);
+  if (!plan.show) return;
+  if (plan.installable) await storage.set({ pendingInstall: { url, source: probe.text, at: Date.now() } });
+  try {
+    await injectBanner(tabId, plan.text ?? null);
+  } catch (e) {
+    // 注入失败不是"这里没有脚本"，而是"这次没试成"：撤掉占位，让下一次事件还能再来
+    detected.delete(key);
+    if (plan.installable) await storage.remove(['pendingInstall']); // 别留一份没横幅的暂存
+    console.warn('[agentscript] 安装横幅注入失败：', url, e?.message ?? e);
+  }
+}
+
+// 纯文本文档（浏览器把 .agent.js 当文本渲染时就是这种）偶尔在 'complete' 之后还
+// 有一小段窗口拿不到可注入的上下文，隔一拍再试一次比直接放弃好。
+async function injectBanner(tabId, message) {
+  try {
+    await api.scripting.executeScript({ target: { tabId }, func: showInstallBanner, args: [message] });
+  } catch {
+    await new Promise((r) => setTimeout(r, 300));
+    await api.scripting.executeScript({ target: { tabId }, func: showInstallBanner, args: [message] });
+  }
 }
 
 // 注入函数必须自包含（会被序列化到目标页执行），不能引用打包后的模块作用域。
@@ -113,7 +139,9 @@ function readRenderedDocument() {
   };
 }
 
-function showInstallBanner() {
+// message 非空时是"装不了"的说明条：同样一条横幅，但没有安装按钮——它要解释的是
+// 为什么没反应，而不是再给一个点了也没用的入口。
+function showInstallBanner(message) {
   const ID = 'agentscript-install-banner';
   if (document.getElementById(ID)) return;
   const ext = globalThis.browser ?? globalThis.chrome;
@@ -122,21 +150,24 @@ function showInstallBanner() {
   Object.assign(bar.style, {
     position: 'fixed', top: '0', left: '0', right: '0', zIndex: '2147483647',
     display: 'flex', alignItems: 'center', gap: '12px',
-    padding: '8px 14px', background: '#1f2933', color: '#fff',
+    padding: '8px 14px', background: message ? '#4a2f12' : '#1f2933', color: '#fff',
     font: '13px/1.6 system-ui, sans-serif', boxShadow: '0 2px 8px rgba(0,0,0,.35)',
   });
   const label = document.createElement('span');
-  label.textContent = '这是 AgentScript 脚本';
+  label.textContent = message ?? '这是 AgentScript 脚本';
+  if (message) label.style.color = '#ffd089';
   const open = document.createElement('button');
-  open.textContent = '查看并安装';
-  Object.assign(open.style, {
-    padding: '4px 12px', border: '0', borderRadius: '4px',
-    background: '#4d9fff', color: '#fff', cursor: 'pointer', font: 'inherit',
-  });
-  open.onclick = () => {
-    try { ext.runtime.sendMessage({ type: 'install_from_url' }); } catch {}
-    bar.remove();
-  };
+  if (!message) {
+    open.textContent = '查看并安装';
+    Object.assign(open.style, {
+      padding: '4px 12px', border: '0', borderRadius: '4px',
+      background: '#4d9fff', color: '#fff', cursor: 'pointer', font: 'inherit',
+    });
+    open.onclick = () => {
+      try { ext.runtime.sendMessage({ type: 'install_from_url' }); } catch {}
+      bar.remove();
+    };
+  }
   const close = document.createElement('button');
   close.textContent = '✕';
   Object.assign(close.style, {
@@ -144,7 +175,7 @@ function showInstallBanner() {
     cursor: 'pointer', font: 'inherit', fontSize: '15px',
   });
   close.onclick = () => bar.remove();
-  bar.append(label, open, close);
+  bar.append(...(message ? [label, close] : [label, open, close]));
   document.documentElement.appendChild(bar);
 }
 
