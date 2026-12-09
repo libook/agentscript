@@ -42,7 +42,7 @@ function ensureI18n() {
       // 而启动流程若在这里抛出，channel.start() 就永远不会执行——扩展会整体离线。
       // 同时把 i18nReady 复位，下一次调用还能再试（缓存一个 rejected promise 会永久失败）。
       i18nReady = null;
-      console.warn('[agentscript] 界面文案加载失败：', e?.message ?? e);
+      console.warn('[agentscript] failed to load UI messages:', e?.message ?? e);
     });
   }
   return i18nReady;
@@ -160,7 +160,7 @@ async function detectInstall(tabId, url) {
     // 注入失败不是"这里没有脚本"，而是"这次没试成"：撤掉占位，让下一次事件还能再来
     detected.delete(key);
     if (plan.installable) await storage.remove(['pendingInstall']); // 别留一份没横幅的暂存
-    console.warn('[agentscript] 安装横幅注入失败：', url, e?.message ?? e);
+    console.warn('[agentscript] install banner injection failed:', url, e?.message ?? e);
   }
 }
 
@@ -264,7 +264,7 @@ api.runtime.onInstalled.addListener(({ reason }) => {
 (async () => {
   await ensureI18n();
   const stale = await invocationLog.settleStale(); // 遗留的 pending 一律变 UNKNOWN
-  if (stale) console.log(`[agentscript] ${stale} 条调用记录结果为未知（上一轮未收尾）`);
+  if (stale) console.log(`[agentscript] ${stale} invocation(s) left unknown (previous run did not finish)`);
   await engine.cleanupOrphans();
   await refreshCapabilities();
   await channel.start();

@@ -90,7 +90,8 @@
   "approval_diff_fold": { "message": "⋯ {count} unchanged lines" },
 
   "install_parse_failed": { "message": "Could not parse" },
-  "install_detail": { "message": "details" },
+  "install_detail_with": { "message": "(details: {detail})" },
+  "list_sep": { "message": " · " },
   "install_done_new": { "message": "Installed {id}" },
   "install_done_update": { "message": "Updated {id} (re-approved)" },
   "install_legacy_reset": { "message": "Legacy script data without namespace ids was found and cleared (pre-1.0.0 policy). Please reinstall your scripts." },

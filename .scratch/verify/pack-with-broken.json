@@ -1,0 +1,19 @@
+{
+  "formatVersion": 1,
+  "exportedAt": "2026-12-09T09:54:42.965Z",
+  "settings": {
+    "concurrency": 6
+  },
+  "scripts": [
+    {
+      "source": "// ==AgentScript==\n// @name verify-good\n// @match http://127.0.0.1/*\n// @entry http://127.0.0.1:8787/items\n// ==/AgentScript==\n/* @schema\n{ \"params\": { \"type\": \"object\", \"properties\": {}, \"additionalProperties\": false } }\n*/\nasync () => ({ ok: true });\n",
+      "enabled": true,
+      "installedAt": null
+    },
+    {
+      "source": "// ==AgentScript==\n// @name verify-broken\n// @match http://127.0.0.1/*\n// @entry http://127.0.0.1:8787/items\n// ==/AgentScript==\nasync () => ({ ok: true });\n",
+      "enabled": true,
+      "installedAt": null
+    }
+  ]
+}

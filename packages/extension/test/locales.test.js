@@ -128,3 +128,37 @@ test('默认语言是受支持语言之一，且两个 manifest 都声明了它'
     }
   }
 });
+
+// 验收里"英文界面不该残留中文"这一条，靠肉眼翻三页是找不全的——尤其是来自底层的文案
+// （解析错误、配置包坏条目、宿主错误码）。这两条把它变成可自动跑的检查。
+const CJK = /[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]/;
+
+test('英文文案里不许出现中日韩字符', () => {
+  const offenders = Object.entries(dict('en')).filter(([, e]) => CJK.test(e.message)).map(([k]) => k);
+  assert.deepEqual(offenders, [], `en 里这些文案含中文：${offenders.join(', ')}`);
+});
+
+test('界面代码里没有硬编码中文（注释除外）', () => {
+  // 只查"会被显示出来"的位置：JS 的字符串字面量 + HTML 的文本节点。
+  // 注释里的中文是给人读的，不算。
+  const stripComments = (code) => code
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/(^|[^:'"`])\/\/.*$/gm, '$1');
+
+  for (const file of ['src/options.js', 'src/background.js']) {
+    const code = stripComments(read(file));
+    const hits = [...code.matchAll(/(['"`])((?:\\.|(?!\1)[^\\])*)\1/g)]
+      .map((m) => m[2])
+      .filter((s) => CJK.test(s));
+    assert.deepEqual(hits, [], `${file} 里有硬编码中文，应走 i18n：${hits.join(' | ')}`);
+  }
+
+  // HTML 的文本节点：语言名（简体中文 / English）按惯例用各自的本地写法，允许
+  const html = read('src/options.html')
+    .replace(/<style[\s\S]*?<\/style>/g, '')
+    .replace(/<script[\s\S]*?<\/script>/g, '')
+    .replace(/<!--[\s\S]*?-->/g, '');
+  const allowed = ['简体中文'];
+  const nodes = [...html.matchAll(/>([^<]+)</g)].map((m) => m[1].trim()).filter((s) => CJK.test(s) && !allowed.includes(s));
+  assert.deepEqual(nodes, [], `options.html 里有硬编码中文：${nodes.join(' | ')}`);
+});

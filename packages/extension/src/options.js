@@ -422,7 +422,8 @@ function showParseError(el, e) {
   if (text && detail) {
     const det = document.createElement('span');
     det.className = 'faint';
-    det.textContent = `（${t('install_detail')}：${detail}）`;
+    // 整句（含括号与冒号）走文案：中文用全角、英文用半角，标点也是语言的一部分
+    det.textContent = t('install_detail_with', { detail });
     el.append(' ', det);
   }
   el.hidden = false;
@@ -669,7 +670,7 @@ function importRow(entry) {
     if (text && raw) {
       const det = document.createElement('p');
       det.className = 'faint';
-      det.textContent = `${t('install_detail')}：${raw}`;
+      det.textContent = t('install_detail_with', { detail: raw });
       detail.appendChild(det);
     }
   } else {
@@ -787,7 +788,7 @@ async function refreshLog({ force = false } = {}) {
   const bits = [t('log_retention')];
   if (r.total && r.matched !== r.total) bits.push(t('log_filtered', { count: r.matched }));
   if (r.droppedCount) bits.push(t('log_dropped', { count: r.droppedCount }));
-  $('logHint').textContent = bits.join('　·　');
+  $('logHint').textContent = bits.join(t('list_sep'));
 
   const tbody = $('logRows');
   tbody.textContent = '';

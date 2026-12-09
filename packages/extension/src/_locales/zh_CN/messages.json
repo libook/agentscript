@@ -90,7 +90,8 @@
   "approval_diff_fold": { "message": "⋯ {count} 行未变更" },
 
   "install_parse_failed": { "message": "解析失败" },
-  "install_detail": { "message": "详情" },
+  "install_detail_with": { "message": "（详情：{detail}）" },
+  "list_sep": { "message": "　·　" },
   "install_done_new": { "message": "已安装 {id}" },
   "install_done_update": { "message": "已更新 {id}（重新批准）" },
   "install_legacy_reset": { "message": "检测到旧版本脚本数据（缺少命名空间标识），已按 1.0.0 之前的策略清空，请重新安装脚本。" },
