@@ -159,6 +159,16 @@ function renderStatus() {
     setTimeout(refreshStatus, 500);
   };
   const openPair = () => api.tabs.create({ url: PAIR_URL });
+  // 「配对管理」是导航型按钮，不是动作型：它把人带到设置页的那一节。
+  // 已经在设置页时 selectTab 是空操作，用户会以为按钮坏了——所以要滚过去并聚焦，
+  // 让"我刚才那一下到底做了什么"有可见的结果。
+  const gotoPairing = () => {
+    selectTab('settings');
+    const section = $('pairingSection');
+    const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    section?.scrollIntoView({ block: 'start', behavior: reduce ? 'auto' : 'smooth' });
+    $('openPair')?.focus();
+  };
   const copyCmd = async () => {
     try { await navigator.clipboard.writeText('agentscript status'); } catch { /* 剪贴板不可用时按钮文案不变 */ }
     primary.textContent = t('action_copied');
@@ -168,7 +178,7 @@ function renderStatus() {
   if (s.state === 'online') {
     secondary.hidden = false;
     secondary.textContent = t('action_pairing');
-    secondary.onclick = () => selectTab('settings', { focus: true });
+    secondary.onclick = gotoPairing;
   } else if (s.state === 'offline_wait' || s.state === 'host_stopped') {
     primary.hidden = false;
     primary.textContent = t('action_copy_cmd');
