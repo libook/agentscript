@@ -94,3 +94,14 @@ test('编辑器的内联确认条：按钮初始禁用，由勾选解锁，点�
   assert.match(js, /\$\('editorConfirmCb'\)\.addEventListener\('change'/, '勾选必须解锁按钮');
   assert.match(js, /if \(!\$\('editorConfirmCb'\)\.checked \|\| !confirmAction\) return;/, '点击时必须再校验勾选');
 });
+
+// 导航型按钮的坑：selectTab 在已选中时是幂等的，用户在目标页再点一次就没有任何反应，
+// 只会以为按钮坏了。而光靠 scrollIntoView + focus() 也不够——页面不长时滚动幅度看不出来，
+// focus() 在鼠标点击后通常还不触发 :focus-visible。所以必须有第三个、看得见的反馈。
+test('「配对管理」在已处于设置页时也有可见反馈（高亮目标区块）', () => {
+  assert.match(js, /classList\.add\('located'\)/, '滚动之后要给目标区块加高亮，否则等于没反应');
+  assert.match(js, /locatedTimer = setTimeout/, '高亮必须有定时器收掉');
+  assert.match(js, /^let locatedTimer/m, '定时器要声明在模块级——状态区每 3 秒重绘，放函数里会丢引用、高亮不消失');
+  assert.match(html, /\.settings-section\.located\s*\{[^}]*outline:/, '高亮用 outline（不占布局，不出跳）');
+  assert.match(html, /id="pairingSection"/, '高亮目标必须是配对管理整节');
+});

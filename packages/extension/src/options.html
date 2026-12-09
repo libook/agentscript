@@ -160,6 +160,12 @@ label.btn:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; 
 .tab:hover:not(:disabled) { background: var(--surface-2); }
 .tab[aria-selected=true] { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
 .panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: var(--space-4); }
+/* 「被带到这里」的短暂提示：outline 不参与布局，出现和消失都不会让内容跳。 */
+.settings-section.located {
+  outline: 2px solid var(--accent);
+  outline-offset: var(--space-2);
+  border-radius: var(--radius-sm);
+}
 .toolbar { display: flex; align-items: center; gap: var(--space-2); margin-bottom: var(--space-3); flex-wrap: wrap; }
 .toolbar input[type=search] { flex: 1; min-width: 12rem; }
 .spacer { flex: 1; }
@@ -400,16 +406,20 @@ pre.code { background: var(--surface-2); padding: var(--space-3); overflow: auto
         </select>
       </div>
 
-      <h3 id="pairingSection" data-i18n="settings_pairing_title"></h3>
-      <p class="muted" data-i18n="settings_pairing_desc"></p>
-      <div class="toolbar">
-        <button id="openPair" data-i18n="settings_pair_repair"></button>
-      </div>
-      <div class="toolbar">
-        <label class="confirm"><input type="checkbox" id="clearCredConfirm"> <span data-i18n="settings_clear_credential_confirm"></span></label>
-        <button id="clearCredential" class="danger" disabled aria-disabled="true" data-i18n="settings_clear_credential"></button>
-      </div>
-      <p class="faint" data-i18n="settings_clear_credential_hint"></p>
+      <!-- 整节包起来：状态区的「配对管理」把人带到这里时，给这一节加一圈短暂高亮。
+           用 outline 而不是背景色——outline 不占布局，高亮出现与消失都不会让页面跳动。 -->
+      <section id="pairingSection" class="settings-section">
+        <h3 data-i18n="settings_pairing_title"></h3>
+        <p class="muted" data-i18n="settings_pairing_desc"></p>
+        <div class="toolbar">
+          <button id="openPair" data-i18n="settings_pair_repair"></button>
+        </div>
+        <div class="toolbar">
+          <label class="confirm"><input type="checkbox" id="clearCredConfirm"> <span data-i18n="settings_clear_credential_confirm"></span></label>
+          <button id="clearCredential" class="danger" disabled aria-disabled="true" data-i18n="settings_clear_credential"></button>
+        </div>
+        <p class="faint" data-i18n="settings_clear_credential_hint"></p>
+      </section>
 
       <!-- 配置包：整份配置的备份与迁移，不是"某一个脚本"。所以它在设置里，不在添加脚本里。 -->
       <h3 data-i18n="settings_pack_title"></h3>

@@ -41,6 +41,9 @@ const knownStatuses = new Set(['ok', 'UNKNOWN']);
 let editorView = null;
 let editingId = null;
 let editorInitial = '';
+// 「已定位」高亮的定时器。状态区每 3 秒重绘一次，定时器必须活在模块级——
+// 放进 renderStatus 里的话，下一次重绘就把引用弄丢，高亮会一直挂着不消失。
+let locatedTimer = null;
 
 // ---------- 文案与静态文本 ----------
 
@@ -160,13 +163,18 @@ function renderStatus() {
   };
   const openPair = () => api.tabs.create({ url: PAIR_URL });
   // 「配对管理」是导航型按钮，不是动作型：它把人带到设置页的那一节。
-  // 已经在设置页时 selectTab 是空操作，用户会以为按钮坏了——所以要滚过去并聚焦，
-  // 让"我刚才那一下到底做了什么"有可见的结果。
+  // 已经在设置页时 selectTab 是空操作，用户会以为按钮坏了——所以要滚过去并聚焦。
+  // 光靠滚动不够：页面不长时滚动幅度很小，看不出"页面动过"；而 focus() 在鼠标点击后
+  // 通常不触发 :focus-visible，焦点其实是看不见的。所以再给那一节加一圈短暂高亮。
   const gotoPairing = () => {
     selectTab('settings');
     const section = $('pairingSection');
+    if (!section) return;
     const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
-    section?.scrollIntoView({ block: 'start', behavior: reduce ? 'auto' : 'smooth' });
+    section.scrollIntoView({ block: 'nearest', behavior: reduce ? 'auto' : 'smooth' });
+    section.classList.add('located');
+    clearTimeout(locatedTimer);
+    locatedTimer = setTimeout(() => section.classList.remove('located'), 1400);
     $('openPair')?.focus();
   };
   const copyCmd = async () => {
