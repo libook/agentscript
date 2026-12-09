@@ -7,12 +7,12 @@ import { I18n, resolveLang, formatMessage, SUPPORTED_LANGS, DEFAULT_LANG } from 
 const DICTS = {
   zh_CN: {
     app_title: { message: 'AgentScript 执行器' },
-    status_online: { message: '已连接 · $count$ 个执行器在线' },
+    status_online: { message: '已连接 · {count} 个执行器在线' },
     only_zh: { message: '只有中文' },
   },
   en: {
     app_title: { message: 'AgentScript Executor' },
-    status_online: { message: 'Connected · $count$ executors online' },
+    status_online: { message: 'Connected · {count} executors online' },
   },
 };
 const load = async (lang) => {
@@ -31,11 +31,13 @@ test('语言解析：显式偏好优先，其次浏览器语言，不认识的�
   assert.deepEqual(SUPPORTED_LANGS, ['zh_CN', 'en']);
 });
 
-test('占位符替换：只认 $name$ 形式，缺参数时原样留着（不静默吞掉）', () => {
-  assert.equal(formatMessage('已连接 · $count$ 个执行器在线', { count: 2 }), '已连接 · 2 个执行器在线');
-  assert.equal(formatMessage('已连接 · $count$ 个执行器在线', {}), '已连接 · $count$ 个执行器在线');
+test('占位符替换：只认 {name} 形式，缺参数时原样留着（不静默吞掉）', () => {
+  assert.equal(formatMessage('已连接 · {count} 个执行器在线', { count: 2 }), '已连接 · 2 个执行器在线');
+  assert.equal(formatMessage('已连接 · {count} 个执行器在线', {}), '已连接 · {count} 个执行器在线');
   assert.equal(formatMessage('没有占位符'), '没有占位符');
   assert.equal(formatMessage('价格 $1 元', { 1: 'x' }), '价格 $1 元', '位置占位符不处理，避免误替换');
+  // $name$ 是原生本地化的写法，用了它扩展会加载不了（Chrome 要求声明 placeholders）
+  assert.equal(formatMessage('旧写法 $count$ 不替换', { count: 2 }), '旧写法 $count$ 不替换');
 });
 
 test('取文案：命中当前语言；缺失时退到默认语言；都没有则回显键名', async () => {

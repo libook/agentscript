@@ -558,7 +558,7 @@ function diffLine(line) {
   return row;
 }
 
-// ---------- 配置包 ----------
+// ---------- 配置包（设置页：整份配置的备份与迁移）----------
 
 $('exportPack').addEventListener('click', async () => {
   const { concurrency = 4 } = await storage.get(['concurrency']);
@@ -582,7 +582,6 @@ $('packFile').addEventListener('change', async (ev) => {
   // 默认全不勾选：批量批准必须是显式动作，不能是导入的默认结果
   importEntries = parsed.entries.map((e) => ({ ...e, selected: false }));
   $('packMsg').textContent = '';
-  closeAdd();
   renderImportList();
   openOverlay($('importOverlay'), { focus: '#selectAll', onEscape: cancelImport });
 });
@@ -704,13 +703,18 @@ $('approveSelected').addEventListener('click', async () => {
       timeoutSeconds: e.timeoutSeconds, visible: e.visible, contract: e.contract, source: e.source,
     }, { enabled: e.enabled }); // 导入覆盖本机状态（导出带状态、导入覆盖）
   }
+  let appliedConcurrency = null;
   if (Number.isInteger(importSettings?.concurrency)) {
-    await storage.set({ concurrency: importSettings.concurrency });
-    $('concurrency').value = importSettings.concurrency;
+    appliedConcurrency = importSettings.concurrency;
+    await storage.set({ concurrency: appliedConcurrency });
+    $('concurrency').value = appliedConcurrency;
   }
   await api.runtime.sendMessage({ type: 'refresh' });
   cancelImport();
-  showNotice(t('import_done', { count: chosen.length }));
+  // 并发上限被包里的值覆盖了：不说明的话，用户只会发现设置"自己变了"
+  showNotice(appliedConcurrency
+    ? `${t('import_done', { count: chosen.length })} ${t('import_done_concurrency', { value: appliedConcurrency })}`
+    : t('import_done', { count: chosen.length }));
   await refreshScripts();
 });
 

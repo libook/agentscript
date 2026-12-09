@@ -411,13 +411,23 @@ pre.code { background: var(--surface-2); padding: var(--space-3); overflow: auto
       </div>
       <p class="faint" data-i18n="settings_clear_credential_hint"></p>
 
+      <!-- 配置包：整份配置的备份与迁移，不是"某一个脚本"。所以它在设置里，不在添加脚本里。 -->
+      <h3 data-i18n="settings_pack_title"></h3>
+      <p class="muted" data-i18n="settings_pack_desc"></p>
+      <div class="toolbar">
+        <button id="exportPack" data-i18n="settings_pack_export"></button>
+        <label class="btn"><input type="file" id="packFile" accept=".json,application/json"><span data-i18n="settings_pack_import"></span></label>
+        <span id="packMsg" class="muted" role="status"></span>
+      </div>
+      <p class="faint" data-i18n="settings_pack_hint"></p>
+
       <h3 data-i18n="settings_about_title"></h3>
       <p class="muted"><span id="aboutVersion"></span> · <a id="aboutDocs" href="https://github.com/agentscript/agentscript" target="_blank" rel="noreferrer" data-i18n="settings_about_docs"></a></p>
-    </section>
-  </main>
+    </section>  </main>
 </div>
 
-<!-- 添加脚本 -->
+<!-- 添加脚本：只管"装一个脚本"这一件事。配置包不在这里——它是整份配置的备份与迁移，
+     属于设置页（见下方 panelSettings） -->
 <div id="addOverlay" class="overlay" hidden>
   <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="addTitle">
     <h2 id="addTitle" data-i18n="add_title"></h2>
@@ -431,13 +441,6 @@ pre.code { background: var(--surface-2); padding: var(--space-3); overflow: auto
       <button id="parse" class="primary" data-i18n="add_parse"></button>
       <button id="addClose" data-i18n="action_close"></button>
     </div>
-    <h3 data-i18n="add_pack_title"></h3>
-    <p class="faint" data-i18n="add_pack_hint"></p>
-    <div class="toolbar">
-      <button id="exportPack" data-i18n="add_pack_export"></button>
-      <label class="btn"><input type="file" id="packFile" accept=".json,application/json"><span data-i18n="add_pack_import"></span></label>
-    </div>
-    <p id="packMsg" class="muted" role="status"></p>
   </div>
 </div>
 

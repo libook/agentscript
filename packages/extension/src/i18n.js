@@ -20,12 +20,19 @@ export function resolveLang(pref, uiLanguage) {
   return uiLanguage ? FALLBACK_LANG : DEFAULT_LANG;
 }
 
-// 只认 $name$ 形式的具名占位符。缺参数时原样保留——静默替换成 undefined
+// 只认 {name} 形式的具名占位符。缺参数时原样保留——静默替换成 undefined
 // 会让界面上出现 "已连接 · undefined 个执行器"，比留着占位符更难查。
+//
+// 为什么不是 $name$：Chrome 与 Firefox 的原生本地化把 $name$ 当作带位置参数的
+// 变量，必须在同一条目里声明 placeholders，否则**整个扩展加载不了**（Chrome 报
+// "Variable $count$ used but not defined"，卡在清单解析阶段）。而文案替换由本模块
+// 自己做（这样设置页才能覆盖浏览器语言），不需要原生那一套。花括号是原生解析器
+// 不碰的字符，两边就都不冲突了。
+// packages/extension/test/locales.test.js 有一条护栏钉住"文案里不许出现 $"。
 export function formatMessage(message, subs) {
   const text = String(message ?? '');
   if (!subs) return text;
-  return text.replace(/\$([A-Za-z0-9_]+)\$/g, (whole, name) =>
+  return text.replace(/\{([A-Za-z0-9_]+)\}/g, (whole, name) =>
     Object.prototype.hasOwnProperty.call(subs, name) ? String(subs[name]) : whole);
 }
 

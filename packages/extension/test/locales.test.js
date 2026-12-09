@@ -87,12 +87,26 @@ test('两个语言文件的键集合完全一致（否则英文界面会静默�
   assert.deepEqual(a, b);
 });
 
-test('占位符在两个语言里一致（漏一个就是英文界面上留着 $count$）', () => {
-  const names = (text) => [...text.matchAll(/\$([A-Za-z0-9_]+)\$/g)].map((m) => m[1]).sort();
+test('占位符在两个语言里一致（漏一个就是英文界面上留着 {count}）', () => {
+  const names = (text) => [...text.matchAll(/\{([A-Za-z0-9_]+)\}/g)].map((m) => m[1]).sort();
   const zh = dict('zh_CN');
   const en = dict('en');
   for (const key of Object.keys(zh)) {
     assert.deepEqual(names(en[key].message), names(zh[key].message), `${key} 的占位符两边不一致`);
+  }
+});
+
+// 这条护栏拦的是"扩展整个装不上"：Chrome 与 Firefox 的原生本地化把 message 里的
+// $name$ 当作带位置参数的变量，未声明 placeholders 时 Chrome 直接拒绝加载清单
+// （"Variable $count$ used but not defined"），而错误发生在清单解析阶段，
+// 界面上根本进不去——只有真机装一次才看得见。文案替换由我们自己的 I18n 做，
+// 用 {name}，原生解析器不碰花括号。
+test('文案里不许出现 $（会让浏览器拒绝加载扩展）', () => {
+  for (const lang of SUPPORTED_LANGS) {
+    const offenders = Object.entries(dict(lang))
+      .filter(([, entry]) => entry.message.includes('$'))
+      .map(([key]) => key);
+    assert.deepEqual(offenders, [], `${lang} 里这些文案含 $，改用 {name}：${offenders.join(', ')}`);
   }
 });
 
