@@ -91,7 +91,9 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       case 'refresh': await refreshCapabilities(); sendResponse({ ok: true }); break;
       case 'claim_pair': channel.claimPairToken(msg.token); sendResponse({ ok: true }); break;
       case 'status': sendResponse({ state: channel.state, queue: engine.queueSnapshot(), executor: channel.executorName }); break;
-      case 'reconnect': channel.retryDelay = 1000; channel.connect(); sendResponse({ ok: true }); break;
+      // manual=true：用户主动点「重新连接」，要如实显示"正在连接"并立刻重试，
+      // 不能因为还处在宿主停止后的加速重连窗口里就静默跳过（那正是点了没反应的原因）
+      case 'reconnect': channel.retryDelay = 1000; channel.connect(true); sendResponse({ ok: true }); break;
       // 清空记录走后台：写操作只在这一个上下文里排队，选项页直接删会和追加撞车
       case 'log_clear': await invocationLog.clear(); sendResponse({ ok: true }); break;
       // 清除凭据（ADR-0013：选项页那边先勾选才可点，这里只负责执行）

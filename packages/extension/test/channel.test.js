@@ -4,6 +4,7 @@ import { ChannelClient, memoryStorage, RECONNECT_CAP_MS } from '../src/channel.j
 import { InvocationLog } from '../src/invocation-log.js';
 import { createDaemon } from '../../host/src/daemon.js';
 import WebSocket from 'ws';
+import net from 'node:net';
 
 // seam：ChannelClient 对真实宿主 daemon 的行为（配对认领、hello、掉线重连、凭据失效）。
 // 浏览器 Origin 在 Node ws 客户端可自由设置，等效模拟扩展环境。
@@ -28,6 +29,15 @@ async function setup(t, { credential } = {}) {
 }
 
 const CAP = { name: 'get-item', timeoutSeconds: 30, contract: { params: {} } };
+// 一个"肯定没人监听"的端口：先占住 0 号让系统分配，拿到号立刻放掉
+const freePort = () => new Promise((resolve, reject) => {
+  const srv = net.createServer();
+  srv.once('error', reject);
+  srv.listen(0, '127.0.0.1', () => {
+    const { port } = srv.address();
+    srv.close(() => resolve(port));
+  });
+});
 const waitFor = async (pred, ms = 5000) => {
   const start = Date.now();
   while (!pred()) {
@@ -197,6 +207,47 @@ test('宿主主动停止：状态是 host_stopped，不是普通掉线', async (
   // 断线后 scheduleRetry 不得把它抹成 offline_wait：用户看到的应是"宿主已停止"
   await new Promise((r) => setTimeout(r, 300));
   assert.equal(client.state, 'host_stopped');
+});
+
+// 手动「重新连接」的坑：宿主 stop 之后有加速重连窗口，窗口内 connect() 一律把状态
+// 钉在 host_stopped（免得后台每 5 秒闪一次"正在连接"）。可用户点按钮时正在这个窗口里，
+// 于是界面一个字符都不变——看起来就是按钮坏了。所以手动触发要能越过这条规矩。
+test('手动重连在加速重连窗口内也如实显示 connecting', (t) => {
+  const client = new ChannelClient({
+    port: 1, storage: memoryStorage({ credential: { id: 'x', token: 'y' } }), WebSocketImpl: OriginWebSocket, browser: 'chrome',
+  });
+  t.after(() => client.stop());
+  client.setState('host_stopped');
+  client.hostStoppedUntil = Date.now() + 60_000;      // 刚 stop 完，仍在窗口内
+  assert.equal(client.inHostStoppedWindow(), true);
+
+  client.connect();
+  assert.equal(client.state, 'host_stopped', '窗口内的后台重试不该显示"正在连接"，那会每 5 秒闪一下');
+
+  client.connect(true);
+  assert.equal(client.state, 'connecting', '手动点击必须显示尝试过程，否则点了跟没点一样');
+});
+
+// 实测踩到的死锁：宿主没在跑时，连接是在**建立阶段**失败的，浏览器只派发 error、
+// 不派发 close（Firefox 与 undici 一致，readyState 一直停在 0）。原实现只靠 onclose
+// 收场，于是扩展重载后遇到"宿主没起"就永远卡在「正在连接宿主…」——不重试、不报错，
+// 点重新连接还是 connecting。alarm 也救不了：connecting 不在 needsConnection 名单里。
+test('宿主不在时不会卡在 connecting：失败后转入 offline_wait 并且继续重试', async (t) => {
+  const port = await freePort();
+  const states = [];
+  // 这里必须用运行时的内置 WebSocket（undici），不能用测试里的 ws 包：ws 在连接失败后
+  // 会补发 close，浏览器不会。用 ws 测这件事永远是绿的，等于没测。
+  const client = new ChannelClient({
+    port, storage: memoryStorage({ credential: { id: 'x', token: 'y' } }), WebSocketImpl: globalThis.WebSocket, browser: 'chrome',
+    onStatus: (s) => states.push(s),
+  });
+  t.after(() => client.stop());
+
+  await client.start();
+  // 至少两轮 connecting——说明第一次失败后确实又试了，而不是停在那儿
+  await waitFor(() => states.filter((s) => s === 'connecting').length >= 2, 6000);
+  assert.ok(states.includes('offline_wait'), `失败后必须退出 connecting，实际状态序列：${states.join(' → ')}`);
+  assert.equal(client.ws, null, '失败的连接不能留在 this.ws 上，否则下次 connect 的 onclose 全被去重吃掉');
 });
 
 // 退避上限和 CLI 的冷启动等待是一对必须配套的数字：封顶大于等待预算时，

@@ -10,6 +10,9 @@ export const RECONNECT_BASE_MS = 1000;
 export const RECONNECT_CAP_MS = 5000;
 // 宿主优雅期 10s（SHUTDOWN_GRACE_MS）+ 余量：万一宿主没按剧本关连接，我们也不能一直干等
 export const STOP_WATCHDOG_MS = 15_000;
+// 建连阶段的上限。回环上握手是微秒级，8 秒还没 open 就是出事了（端口被僵尸进程占着、
+// 防火墙丢包）。没有这条上限时会永远停在"正在连接宿主…"，见 connect() 的 lost()。
+export const HANDSHAKE_TIMEOUT_MS = 8000;
 
 export function detectBrowser() {
   const ua = globalThis.navigator?.userAgent ?? '';
@@ -50,6 +53,7 @@ export class ChannelClient {
     this.retryDelay = RECONNECT_BASE_MS;
     this.retryTimer = null;
     this.stopWatchdog = null;
+    this.connectTimer = null;   // 建连阶段的超时（见 connect）
     // 宿主被用户主动停止后的加速重连窗口（见 scheduleRetry）
     this.hostStoppedUntil = 0;
     this.capabilities = [];
@@ -69,6 +73,7 @@ export class ChannelClient {
     this.stopped = true;
     clearTimeout(this.retryTimer);
     clearTimeout(this.stopWatchdog);
+    clearTimeout(this.connectTimer);
     this.ws?.close();
     this.setState('idle');
   }
@@ -79,6 +84,7 @@ export class ChannelClient {
     this.stopped = true; // 先停重连：close 触发的 onclose 不得又排一次重试
     clearTimeout(this.retryTimer);
     clearTimeout(this.stopWatchdog);
+    clearTimeout(this.connectTimer);
     try { this.ws?.close(); } catch { /* 连接可能已经没了 */ }
     this.ws = null;
     try {
@@ -123,27 +129,54 @@ export class ChannelClient {
     return this.state === 'idle' || this.state === 'offline_wait' || this.state === 'host_stopped';
   }
 
-  connect() {
+  // manual：由用户点「重新连接」触发。加速重连窗口内默认不显示「正在连接」——那是宿主
+  // 被 stop 之后每 5 秒一次的后台重试，界面上闪一下反而吵。但手动点击是明确的"现在就连"，
+  // 必须如实表现出这次尝试，否则点了跟没点一样（用户原话：点了前端无反应）。
+  connect(manual = false) {
     if (this.stopped) return;
-    this.setState(this.inHostStoppedWindow() ? 'host_stopped' : 'connecting');
+    // 已经排好的重试作废：手动重连会走到这里，而 host_stopped 期间本来就挂着一个 5s
+    // 的重试定时器。不清掉的话它到点又建一条连接，前一条就成了没人管的野 socket。
+    clearTimeout(this.retryTimer);
+    this.retryTimer = null;
+    this.setState(this.inHostStoppedWindow() && !manual ? 'host_stopped' : 'connecting');
     let ws;
     try {
       ws = new this.WebSocketImpl(`ws://127.0.0.1:${this.port}/executor`);
     } catch (e) { this.scheduleRetry(); return; }
     this.ws = ws;
-    ws.onopen = () => { this.retryDelay = RECONNECT_BASE_MS; this.sendHello(); };
+
+    // 这次尝试失败后的一次性收场。必须幂等：浏览器对失败的连接可能先后派发 error 和
+    // close（也可能只派发其中一个，见下面的注释），两条路都走到这里。
+    const lost = () => {
+      if (this.ws !== ws) return;      // 已经收过场，或已被更新的连接顶替
+      this.ws = null;
+      clearTimeout(this.connectTimer);
+      if (this.state === 'rejected') return;   // 凭据失效：停止重试，等人重新配对
+      if (!this.stopped) this.scheduleRetry();
+    };
+
+    clearTimeout(this.connectTimer);
+    this.connectTimer = setTimeout(lost, HANDSHAKE_TIMEOUT_MS);
+
+    ws.onopen = () => { clearTimeout(this.connectTimer); this.retryDelay = RECONNECT_BASE_MS; this.sendHello(); };
     ws.onmessage = async (ev) => {
       let msg;
       try { msg = JSON.parse(ev.data); } catch { return; }
       await this.handleMessage(msg);
     };
-    ws.onclose = () => {
-      if (this.ws !== ws) return;
-      this.ws = null;
-      if (this.state === 'rejected') return; // 凭据失效：停止重试，等人重新配对
-      if (!this.stopped) this.scheduleRetry();
+    ws.onclose = lost;
+    // 宿主没起时连接是在建立阶段失败的：实测（Firefox 与 undici 一致）这种失败**只派发
+    // error，不派发 close**，readyState 一直停在 0。原先只靠 onclose 收场，于是扩展
+    // 重载后遇到"宿主没在跑"就永远卡在「正在连接宿主…」：不重试、不报错、点重新连接
+    // 也没用（点了还是 connecting）。
+    // 但收场必须在 close() **之前**：对着还在 CONNECTING 的 socket 调 close() 会同步再派发
+    // 一次 error，于是 onerror → close() → onerror …… 直接爆栈，后台脚本当场死掉。
+    // 先 lost() 把 this.ws 置空，再进来的一轮就会在 lost() 的第一行返回。
+    ws.onerror = () => {
+      const wasCurrent = this.ws === ws;
+      lost();
+      if (wasCurrent) { try { ws.close(); } catch {} }
     };
-    ws.onerror = () => { try { ws.close(); } catch {} };
   }
 
   scheduleRetry() {
