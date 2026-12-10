@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { buildPack, parsePack, packFileName, FORMAT_VERSION } from '../src/config-pack.js';
 
 const src = (name, ns = null) => `// ==AgentScript==
@@ -64,6 +65,22 @@ test('一条坏脚本不影响其他条：坏项带 error、无 id', () => {
   assert.equal(parsed.entries[0].id, '/good');
   assert.ok(parsed.entries[1].error);
   assert.equal(parsed.entries[1].id, null);
+});
+
+// 上面那条用的是内联拼出来的包——它永远长成"我们以为的样子"。这份夹具是**真实导出**下来的
+// 文件（带 exportedAt、installedAt: null、一条缺 @schema 的坏脚本），从盘上读，钉住三件事：
+// 真实格式吃得下；坏条目不会拖垮整包；坏条目必须带出稳定的 errorCode——界面是按码取文案的，
+// 只剩一句中文 error 的话，英文界面就会漏中文。
+test('夹具：真实导出包能被吃下，坏条目带出 errorCode', () => {
+  const text = readFileSync(new URL('./fixtures/pack-with-broken.json', import.meta.url), 'utf8');
+  const parsed = parsePack(text);
+  assert.equal(parsed.ok, true, '一条坏脚本不该让整包失败，否则用户没法只导好的那些');
+  assert.equal(parsed.entries.length, 2);
+  assert.equal(parsed.entries[0].id, '/verify-good');
+  assert.equal(parsed.entries[0].error, null);
+  assert.equal(parsed.entries[1].id, null);
+  assert.equal(parsed.entries[1].errorCode, 'PARSE_MISSING_SCHEMA');
+  assert.equal(parsed.settings.concurrency, 6);
 });
 
 test('导出文件名带时间戳且可排序', () => {
