@@ -105,3 +105,52 @@ test('「配对管理」在已处于设置页时也有可见反馈（高亮目�
   assert.match(html, /\.settings-section\.located\s*\{[^}]*outline:/, '高亮用 outline（不占布局，不出跳）');
   assert.match(html, /id="pairingSection"/, '高亮目标必须是配对管理整节');
 });
+
+// 「配对管理」的镜像问题：动作型按钮点了之后，如果状态文字恰好一个字符都不变，
+// 用户同样会以为按钮坏了。宿主停着时正是这种情况——状态本来就是「宿主已停止」，
+// 重连后还是它，界面上什么都没动。所以点击后必须由按钮自己给出两段反馈：
+// 先是"进行中"（换文案 + 禁用），再是"试过了、还是没起来"（状态行一句小字）。
+test('「重新连接」点击后有两段可见反馈：进行中 + 结果', () => {
+  assert.match(js, /^let reconnecting = false/m, '进行中标志要放模块级——状态区每 3 秒重绘，局部变量会被下一次重绘丢掉');
+  assert.match(js, /t\('action_connecting'\)/, '进行中必须换按钮文案，否则和没点一样');
+  assert.match(js, /\.disabled = busy/, '进行中必须禁用按钮，避免连点');
+  assert.match(js, /await refreshStatus\(\);[^\n]*\n\s*reconnecting = false;/, '要等状态刷新回来再收掉进行中态，否则按钮先复原、结果后到，中间是空窗');
+  assert.match(js, /reconnectedAt = Date\.now\(\)/, '结束后要记下时刻，供状态行显示结果');
+  assert.match(js, /t\('status_retried'\)/, '结果要落在状态行，不能只让按钮闪一下');
+  assert.match(js, /RECONNECT_NOTE_MS/, '结果小字必须会过期，不能一直挂着');
+});
+
+// 空状态三步引导的第 1 步（配对）打不打勾，取决于连接状态。这条依赖很容易漏：
+// 页面启动时是先渲染脚本、后拿到状态的，而空状态只在"脚本列表重绘"时才算一遍，
+// 于是脚本本来就为 0 的时候，引导会永远停在"请先配对"——明明早配对好了。
+// 所以状态重绘必须顺带把空状态也算一遍。
+test('状态变化要顺带重绘空状态引导（否则已配对也一直停在第 1 步）', () => {
+  const body = /function renderStatus\(\) \{[\s\S]*?\n\}/.exec(js);
+  assert.ok(body, '找不到 renderStatus');
+  assert.match(body[0], /renderEmptyState\(\)/, 'renderStatus 里没重绘空状态，配对完成后引导不会前进');
+  assert.match(js, /const paired = lastStatus && lastStatus\.state !== 'needs_pairing'/, '配对态的判据要在 lastStatus 缺失时按"未配对"处理，不能直接报错');
+});
+
+// 状态区的两个按钮是复用的 DOM 节点，**角色会随状态变**：未连接时左边是「复制命令」、
+// 右边是「重新连接」；而自动重连会每几秒走一次 connecting。两件事一起埋了两个坑：
+//  1）connecting 若用另一组按钮，界面就在两种布局间来回跳——复制命令消失、重新连接
+//     从右边移到左边，看起来像"复制命令点多了把重新连接挤走了"；
+//  2）「已复制」若用"先改文案、到点再改回来"的写法，那个定时器回来时按钮可能已经变成
+//     「重新连接」了，于是把"复制命令"写进了重新连接按钮。
+test('connecting 与未连接共用同一组按钮（自动重连时界面不许来回跳）', () => {
+  assert.match(
+    js,
+    /\['offline_wait', 'host_stopped', 'connecting', 'idle'\]/,
+    'connecting 必须和未连接走同一分支，否则复制命令会消失、重新连接会换位置',
+  );
+  assert.match(js, /const busy = reconnecting \|\| s\.state === 'connecting'/, '自动重连期间按钮必须自知"正在连"，不能看着像空闲');
+});
+
+test('「已复制」提示走状态重绘，不直接改按钮文案（改错按钮的根源）', () => {
+  const code = js
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/(^|[^:'"`])\/\/.*$/gm, '$1');
+  assert.doesNotMatch(code, /primary\.textContent = t\('action_copied'\)/, '直接改按钮文案再定时改回来，按钮角色一变就写错地方');
+  assert.match(js, /^let copiedAt = 0/m, '"已复制"要作为状态参与重绘，和 reconnecting 一样放模块级');
+  assert.match(js, /copiedAt \? t\('action_copied'\) : t\('action_copy_cmd'\)/, '文案必须由状态推导，不能有两处各写一遍');
+});

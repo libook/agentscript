@@ -16,10 +16,12 @@
   "status_rejected": { "message": "凭据失效，需要重新配对" },
   "status_background_unavailable": { "message": "后台不可用" },
   "status_meta_online": { "message": "执行器 {executor} · 在途 {running}" },
+  "status_retried": { "message": "刚刚重试过，宿主仍未响应" },
   "status_hint_offline": { "message": "在终端运行 agentscript status 即可拉起宿主。若宿主其实在运行，点一下工具栏图标可唤醒后台并立即重连。" },
   "status_hint_pairing": { "message": "在终端运行 agentscript pair，打开它给出的链接；或点右侧按钮直接打开配对页。" },
 
   "action_reconnect": { "message": "重新连接" },
+  "action_connecting": { "message": "连接中…" },
   "action_open_pair": { "message": "打开配对页" },
   "action_copy_cmd": { "message": "复制命令" },
   "action_copied": { "message": "已复制" },

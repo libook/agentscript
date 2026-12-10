@@ -16,10 +16,12 @@
   "status_rejected": { "message": "The credential was rejected — pair again" },
   "status_background_unavailable": { "message": "The background page is unavailable" },
   "status_meta_online": { "message": "Executor {executor} · {running} running" },
+  "status_retried": { "message": "Tried again just now — the host still isn't responding" },
   "status_hint_offline": { "message": "Run agentscript status in a terminal to start the host. If the host is already running, click the toolbar icon to wake the background and reconnect now." },
   "status_hint_pairing": { "message": "Run agentscript pair and open the link it prints, or use the button to open the pairing page." },
 
   "action_reconnect": { "message": "Reconnect" },
+  "action_connecting": { "message": "Connecting…" },
   "action_open_pair": { "message": "Open pairing page" },
   "action_copy_cmd": { "message": "Copy command" },
   "action_copied": { "message": "Copied" },

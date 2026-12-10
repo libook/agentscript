@@ -44,6 +44,18 @@ let editorInitial = '';
 // 「已定位」高亮的定时器。状态区每 3 秒重绘一次，定时器必须活在模块级——
 // 放进 renderStatus 里的话，下一次重绘就把引用弄丢，高亮会一直挂着不消失。
 let locatedTimer = null;
+// 手动重连的两次"看得见的反馈"：进行中（按钮变灰 + 文案变「连接中…」）、
+// 结束后（状态行补一句"刚刚重试过"）。同样必须是模块级状态——状态区每 3 秒
+// 由轮询重绘，写在局部变量里会被下一次重绘抹掉，用户就只看到按钮闪了一下。
+let reconnecting = false;
+let reconnectedAt = 0;      // 上次手动重连完成的时刻，0 表示还没有过
+const RECONNECT_NOTE_MS = 6000;
+// 「复制命令」的"已复制"提示也走状态重绘，不直接改按钮文案：按钮是复用的 DOM 节点，
+// 而它的角色会随状态变（离线时它是"复制命令"，connecting 时同一位置是"重新连接"）。
+// 直接写 textContent 再配一个"到点改回来"的定时器，就会把旧角色写进新按钮里。
+let copiedAt = 0;
+let copyTimer = null;
+const COPIED_NOTE_MS = 1500;
 
 // ---------- 文案与静态文本 ----------
 
@@ -147,19 +159,42 @@ function renderStatus() {
   const tone = s.state === 'online' ? 'ok' : s.state === 'rejected' || s.state === 'background_unavailable' ? 'danger' : 'warn';
   area.dataset.tone = tone;
   $('statusText').textContent = i18n.has(`status_${s.state}`) ? t(`status_${s.state}`) : s.state;
+  // 空状态第 1 步（配对）是否已完成，取决于当前连接状态。状态一变就得跟着重绘，
+  // 否则页面打开时先渲染脚本、后拿到状态，引导会永远停在"请先配对"（明明已经连上了）。
+  renderEmptyState();
+  // 在线时这一行是执行器与在途数；不在线时它空着，正好放"刚刚重试过"这类结果小字。
+  // 两种内容互斥，不会同时挤在一行里。连接正在进行时不写结果——那会和上面
+  // 「正在连接宿主…」撞车，等于自相矛盾。
   $('statusMeta').textContent = s.state === 'online'
     ? t('status_meta_online', { executor: s.executor ?? '—', running: s.queue?.length ?? 0 })
-    : '';
+    : s.state === 'connecting' ? '' : recentRetryNote();
 
   const primary = $('statusPrimary');
   const secondary = $('statusSecondary');
   const hint = $('statusHint');
   primary.hidden = secondary.hidden = hint.hidden = true;
   primary.onclick = secondary.onclick = null;
+  // 按钮是复用的 DOM 节点，重绘时必须把上一轮的禁用态清掉，否则重连过后按钮永久变灰
+  primary.disabled = secondary.disabled = false;
 
-  const reconnect = async () => {
-    await api.runtime.sendMessage({ type: 'reconnect' });
-    setTimeout(refreshStatus, 500);
+  const reconnect = async (ev) => {
+    if (reconnecting) return;
+    // 按钮在"连接中"期间是 disabled 的，键盘用户会在那一刻丢掉焦点，
+    // 之后按 Tab 会从页面顶部重新开始——记住是谁被点的，收尾时还回去。
+    const btn = ev?.currentTarget ?? primary;
+    const hadFocus = document.activeElement === btn;
+    reconnecting = true;
+    renderStatus();                       // 立刻变成「连接中…」并禁用，点击当下就有反馈
+    try {
+      await api.runtime.sendMessage({ type: 'reconnect' });
+    } catch { /* 后台不可用时 refreshStatus 会把状态显示成 background_unavailable */ }
+    // 连接本身只要几十毫秒，一闪而过等于没反馈；给一个能看清的最短停留
+    await new Promise((resolve) => setTimeout(resolve, 450));
+    await refreshStatus();                // 此时 reconnecting 仍为 true，按钮保持「连接中…」
+    reconnecting = false;
+    reconnectedAt = Date.now();
+    renderStatus();                       // 收掉禁用态，并在状态行写一句重试结果
+    if (hadFocus && document.activeElement !== btn) btn.focus({ preventScroll: true });
   };
   const openPair = () => api.tabs.create({ url: PAIR_URL });
   // 「配对管理」是导航型按钮，不是动作型：它把人带到设置页的那一节。
@@ -178,21 +213,32 @@ function renderStatus() {
     $('openPair')?.focus();
   };
   const copyCmd = async () => {
-    try { await navigator.clipboard.writeText('agentscript status'); } catch { /* 剪贴板不可用时按钮文案不变 */ }
-    primary.textContent = t('action_copied');
-    setTimeout(() => { primary.textContent = t('action_copy_cmd'); }, 1500);
+    try { await navigator.clipboard.writeText('agentscript status'); } catch { /* 剪贴板不可用时照样给提示，用户可自行复制 */ }
+    copiedAt = Date.now();
+    renderStatus();
+    clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => { copiedAt = 0; renderStatus(); }, COPIED_NOTE_MS);
   };
+  // 「正在进行一次连接尝试」：自动重连的 connecting、或刚点完重新连接的这几百毫秒。
+  // 两者都该让按钮变灰，否则用户会以为"它明明闲着，我再点一下"。
+  const busy = reconnecting || s.state === 'connecting';
+  const reconnectLabel = () => (busy ? t('action_connecting') : t('action_reconnect'));
+  const copyLabel = () => (copiedAt ? t('action_copied') : t('action_copy_cmd'));
 
   if (s.state === 'online') {
     secondary.hidden = false;
     secondary.textContent = t('action_pairing');
     secondary.onclick = gotoPairing;
-  } else if (s.state === 'offline_wait' || s.state === 'host_stopped') {
+  } else if (['offline_wait', 'host_stopped', 'connecting', 'idle'].includes(s.state)) {
+    // connecting 和"没连上"必须共用同一组按钮。自动重连每几秒就走一次 connecting，
+    // 若这时换成另一组按钮，界面就会在两种布局之间来回跳：复制命令消失、重新连接
+    // 从右边移到左边——看着像"复制命令点多了，把重新连接挤走了"。
     primary.hidden = false;
-    primary.textContent = t('action_copy_cmd');
+    primary.textContent = copyLabel();
     primary.onclick = copyCmd;
     secondary.hidden = false;
-    secondary.textContent = t('action_reconnect');
+    secondary.textContent = reconnectLabel();
+    secondary.disabled = busy;
     secondary.onclick = reconnect;
     hint.hidden = false;
     hint.textContent = t('status_hint_offline');
@@ -203,10 +249,23 @@ function renderStatus() {
     hint.hidden = false;
     hint.textContent = t('status_hint_pairing');
   } else {
+    // 只剩 background_unavailable：后台都不可用了，谈不上宿主在不在，不要给误导性的提示
     primary.hidden = false;
-    primary.textContent = t('action_reconnect');
+    primary.textContent = reconnectLabel();
+    primary.disabled = busy;
     primary.onclick = reconnect;
   }
+}
+
+// 手动重连完成后那句小字。宿主没起来时状态文字本来就已经是「宿主已停止」，
+// 重连后一个字符都不会变——不写这句，用户只能靠"按钮闪了一下"猜到底点没点上。
+function recentRetryNote() {
+  if (!reconnectedAt) return '';
+  if (Date.now() - reconnectedAt > RECONNECT_NOTE_MS) {
+    reconnectedAt = 0;                    // 过期就顺手清掉，轮询会把它重绘走
+    return '';
+  }
+  return t('status_retried');
 }
 
 // ---------- 脚本页 ----------
@@ -1212,8 +1271,10 @@ window.addEventListener('beforeunload', (e) => {
   await checkSetup();
   const legacyResetAt = await store.takeLegacyResetNotice();
   if (legacyResetAt) showNotice(t('install_legacy_reset'));
-  await refreshScripts();
+  // 先拿状态再渲染脚本：空状态第 1 步要不要打勾看的正是状态，反过来的话首帧会闪一下
+  // "请先配对"（虽然紧接着会被状态回调纠正，但没必要让人看见）。
   await refreshStatus();
+  await refreshScripts();
   await refreshLog({ force: true });
   setInterval(refreshStatus, 3000);
   setInterval(() => refreshLog(), 3000); // 数据变了才重绘（见 refreshLog 的签名判断）
