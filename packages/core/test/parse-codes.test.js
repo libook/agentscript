@@ -31,6 +31,15 @@ const PARSE_CASES = [
   ['PARSE_MISSING_ENTRY', () => parseScript(wrap('// @name t\n// @match https://e.com/*', SCHEMA))],
   ['PARSE_BAD_MATCH_PATTERN', () => parseScript(wrap(META.replace('https://example.com/*', 'example.com/*'), SCHEMA))],
   ['PARSE_BAD_MATCH_HOST', () => parseScript(wrap(META.replace('https://example.com/*', 'https://*.*.com/*'), SCHEMA))],
+  // @match 按 Chrome match pattern 校验（ADR-0015）：端口、非 http(s) 协议、<all_urls> 各有专门的码
+  ['PARSE_MATCH_PORT', () => parseScript(wrap(META.replace('https://example.com/*', 'http://example.com:8080/*'), SCHEMA))],
+  ['PARSE_MATCH_SCHEME', () => parseScript(wrap(META.replace('https://example.com/*', 'file://example.com/*'), SCHEMA))],
+  ['PARSE_MATCH_ALL_URLS', () => parseScript(wrap(META.replace('https://example.com/*', '<all_urls>'), SCHEMA))],
+  // 装了也永远调不通的脚本不该装得上：探针（占位值全填 x）渲染结果必须落在 @match 内
+  ['PARSE_ENTRY_OUTSIDE_MATCH', () => parseScript(wrap(
+    '// @name t\n// @match https://example.com/*\n// @entry https://other.example/{{id}}',
+    '{ "params": { "type":"object", "properties": { "id": {"type":"string"} } } }',
+  ))],
   ['PARSE_BAD_TIMEOUT', () => parseScript(wrap(`${META}\n// @timeout 0`, SCHEMA))],
   ['PARSE_MISSING_SCHEMA', () => parseScript(wrap(META, null))],
   ['PARSE_MULTIPLE_SCHEMA', () => parseScript(`${wrap(META, SCHEMA)}/* @schema\n{}\n*/\n`)],

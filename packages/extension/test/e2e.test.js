@@ -55,8 +55,12 @@ function siteApi() {
             return null;
           },
         };
-        const fn = new Function('document', 'location', `return (${js[0].code});`);
-        const result = await fn(document, { href: tab.url });
+        // 注入的代码不再是单个表达式（包裹头是语句），所以按"脚本"执行、取完成值：
+        // 与浏览器一致——最后一个表达式的值就是结果。
+        const run = new Function('document', 'location', 'code', 'return eval(code);');
+        // location 按页面真实形状给：包裹头会读 protocol/hostname/pathname/search
+        const location = { href: tab.url, protocol: url.protocol, hostname: url.hostname, pathname: url.pathname, search: url.search };
+        const result = await run(document, location, js[0].code);
         return [{ result }];
       },
     },

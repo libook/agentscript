@@ -154,3 +154,16 @@ test('「已复制」提示走状态重绘，不直接改按钮文案（改错�
   assert.match(js, /^let copiedAt = 0/m, '"已复制"要作为状态参与重绘，和 reconnecting 一样放模块级');
   assert.match(js, /copiedAt \? t\('action_copied'\) : t\('action_copy_cmd'\)/, '文案必须由状态推导，不能有两处各写一遍');
 });
+
+// @match 原文对读者几乎不设防：`*://*/*` 和 `https://a.com/x/*` 都只是几个符号。
+// 批准卡片的这一格如果只把模式原样列出来，用户就得自己逐字判断"这脚本能碰我多少东西"。
+// ADR-0015 要求分三档呈现，其中「任意站点」必须显眼——它不是提醒，是警告。
+test('批准卡片要判读 @match 范围，任意站点用危险色', () => {
+  assert.match(js, /import \{ matchScope \} from '@agentscript\/core'/, '范围判读必须复用 core 的 matchScope，别在界面里另写一套');
+  assert.match(js, /\['approval_meta_matches', scopeCell\(p\.matches\)\]/, '@match 那一格必须走 scopeCell，不能退回 p.matches.join');
+  assert.match(js, /scope\.level === 'any'/, '任意站点要单独成一档');
+  assert.match(js, /note\.className = 'hint danger'/, '任意站点不能用普通提示色');
+  assert.match(js, /t\('approval_scope_any'\)/, '任意站点必须有一句话说明后果，不能只靠颜色');
+  assert.match(js, /t\('approval_scope_multi'/, '跨多站点也要说出来');
+  assert.match(html, /\.hint\.danger \{[^}]*--danger/, '缺 .hint.danger 样式：危险提示会退化成普通提示');
+});

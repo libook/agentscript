@@ -10,6 +10,7 @@ import { InvocationLog, logFileName } from './invocation-log.js';
 import { I18n } from './i18n.js';
 import { bcp47, fmtTime, fmtDateTime, fmtDate, fmtRelative, fmtDuration, fmtBytes, localDayKey } from './format.js';
 import { describeError, statusTextKey, nextStepKey } from './error-text.js';
+import { matchScope } from '@agentscript/core';
 import { EditorView, basicSetup } from 'codemirror';
 import { javascript } from '@codemirror/lang-javascript';
 
@@ -496,13 +497,35 @@ function openApproval() {
   openOverlay($('approvalOverlay'), { focus: '#reject', onEscape: rejectApproval });
 }
 
+// @match 原文对读者几乎不设防：`*://*/*` 和 `https://a.com/x/*` 都只是几个符号。
+// 所以除了原样列出，还要把范围判读写出来：任意站点用危险色（ADR-0015 三档）。
+function scopeCell(matches) {
+  const frag = document.createDocumentFragment();
+  const list = document.createElement('span');
+  list.className = 'mono';
+  list.textContent = matches.join(', ');
+  frag.appendChild(list);
+  const scope = matchScope(matches);
+  const note = document.createElement('p');
+  if (scope.level === 'any') {
+    note.className = 'hint danger';
+    note.textContent = t('approval_scope_any');
+    frag.appendChild(note);
+  } else if (scope.level === 'multi') {
+    note.className = 'hint';
+    note.textContent = t('approval_scope_multi', { count: scope.hosts.length });
+    frag.appendChild(note);
+  }
+  return frag;
+}
+
 function renderApproval() {
   const p = prepared;
   const rows = [
     ['approval_meta_name', p.name],
     ['approval_meta_desc', p.description || t('approval_none')],
     ['approval_meta_version', p.version || t('approval_none')],
-    ['approval_meta_matches', p.matches.join(', ')],
+    ['approval_meta_matches', scopeCell(p.matches)],
     ['approval_meta_entry', p.entry],
     ['approval_meta_timeout', t('approval_timeout_value', { seconds: p.timeoutSeconds })],
     ['approval_meta_params', JSON.stringify(p.contract.params)],
@@ -515,7 +538,9 @@ function renderApproval() {
     const th = document.createElement('th');
     th.textContent = t(key);
     const td = document.createElement('td');
-    td.textContent = value;
+    // 值可以是节点：@match 那一格要带上范围判读，不能只给一串模式原文
+    if (typeof value === 'string') td.textContent = value;
+    else td.appendChild(value);
     tr.append(th, td);
     table.appendChild(tr);
   }

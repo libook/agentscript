@@ -140,6 +140,41 @@ test('脚本抛错 → SCRIPT_ERROR，仍关页', async (t) => {
   assert.deepEqual(api.calls.removed, [1]);
 });
 
+// ADR-0015：宿主侧的 URL 复核到真正注入之间还有个窗口。包裹头在页面里再断言一次，
+// 越界就抛——挡的是"检查完页面跳走了，脚本在错误的页面上跑"。
+test('注入期断言：落点仍在 @match 内才放行，越界即抛', async (t) => {
+  const engine = new ExecutionEngine({ api: {}, store: {}, channel: {} });
+  const guard = engine.navigationGuard(['https://example.com/items/*']);
+  const at = (href) => {
+    const u = new URL(href);
+    return { href, protocol: u.protocol, hostname: u.hostname, pathname: u.pathname, search: u.search };
+  };
+  const run = (loc) => new Function('location', guard)(loc);
+  assert.doesNotThrow(() => run(at('https://example.com/items/a1?x=1')));
+  assert.throws(() => run(at('https://example.com/login')), /__AGENTSCRIPT_PAGE_NAVIGATED__/);
+  assert.throws(() => run(at('https://evil.com/items/a1')), /__AGENTSCRIPT_PAGE_NAVIGATED__/);
+});
+
+test('注入时页面已跳走 → PAGE_NAVIGATED，且 message 带实际地址', async (t) => {
+  // tab 的 URL 复核通过（宿主侧看还是条目页），但页面在注入那一刻已经不在范围内了
+  const { api, channel, engine } = await setup(t, {
+    executeImpl: async ({ js }) => {
+      const u = new URL('https://example.com/login');
+      const location = { href: u.href, protocol: u.protocol, hostname: u.hostname, pathname: u.pathname, search: u.search };
+      try {
+        await new Function('document', 'location', 'code', 'return eval(code);')({ title: 'T' }, location, js[0].code);
+        return [{ result: '不该跑到这里' }];
+      } catch (e) {
+        return [{ error: String(e) }]; // 浏览器就是这么回报的：错误塞在结果里
+      }
+    },
+  });
+  await engine.handleInvoke({ id: 'invGuard', name: 'get-item', params: { id: 'a1' } });
+  assert.equal(channel.sent[0].code, 'PAGE_NAVIGATED', `实际：${JSON.stringify(channel.sent[0])}`);
+  assert.match(channel.sent[0].message, /example\.com\/login/);
+  assert.deepEqual(api.calls.removed, [1]);
+});
+
 // 回归：about:blank 竞态。新建 tab 的初始文档也是 status='complete'，
 // 若在导航提交前读到它就把"未开始导航"当成"已加载"，会误报 URL_MISMATCH。
 test('竞态：导航提交前读到 about:blank+complete，不得误判为已加载', async (t) => {

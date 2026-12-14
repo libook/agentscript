@@ -95,6 +95,11 @@ p { margin: 0 0 var(--space-2); }
 .faint { color: var(--text-faint); font-size: var(--fs-sm); }
 .hint { padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); background: var(--surface-2); color: var(--text-muted); }
 .hint.warn { background: var(--warn-weak); color: var(--warn); }
+/* 任意站点范围：不是提醒，是警告。与 "可能有点吵" 一类的提示必须分开看 */
+.hint.danger { background: var(--danger-weak); color: var(--danger); }
+.mono { font-family: var(--mono); }
+/* 表格里的说明紧贴上一行，不额外撑开行高 */
+td .hint { margin: var(--space-1) 0 0; }
 .notice { padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); background: var(--accent-weak); color: var(--text); }
 [hidden] { display: none !important; }
 

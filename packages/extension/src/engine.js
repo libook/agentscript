@@ -1,11 +1,15 @@
 // 临时页面执行引擎（票 05，ADR-0003）。
 // 依赖注入 browser API 抽象，便于在 Node 中以 mock 测试全流程；
 // 真实环境传 globalThis.chrome / browser。
-import { checkInvocation, urlMatchesPattern, parseScript } from '@agentscript/core';
+import { checkInvocation, urlMatchesPattern, parseScript, matchRegexSource } from '@agentscript/core';
 import { RESULT_LIMIT_BYTES } from './protocol.js';
 
 // 加载轮询间隔。判定"稳定"需要连续两次读到同一 URL，故实际比页面就绪多花一个间隔。
 const LOAD_POLL_MS = 50;
+
+// 注入期断言的失败哨兵：脚本自己也可能 throw，用一段够独特的前缀把两者分开。
+// 后面跟的是实际 URL，报错时直接给用户看。
+const NAVIGATED_SENTINEL = '__AGENTSCRIPT_PAGE_NAVIGATED__';
 
 export class ExecutionEngine {
   constructor({ api, store, channel, logger = () => {} }) {
@@ -70,7 +74,15 @@ export class ExecutionEngine {
 
       // 6. 结果处理
       const first = Array.isArray(results) ? results[0] : results;
-      if (first?.error) return this.fail(id, 'SCRIPT_ERROR', String(first.error));
+      if (first?.error) {
+        const detail = String(first.error);
+        // 注入那一刻页面已经不在 @match 里了：这不是脚本的错，重试才有意义
+        if (detail.includes(NAVIGATED_SENTINEL)) {
+          const actual = detail.split(NAVIGATED_SENTINEL)[1].trim();
+          return this.fail(id, 'PAGE_NAVIGATED', `注入时页面已跳走，实际地址 ${actual} 不在 @match 范围内`);
+        }
+        return this.fail(id, 'SCRIPT_ERROR', detail);
+      }
       const value = first?.result ?? null;
       const json = JSON.stringify(value);
       if (json === undefined) return this.fail(id, 'SCRIPT_ERROR', '返回值不可 JSON 序列化');
@@ -98,7 +110,18 @@ export class ExecutionEngine {
     // 脚本体约定：async (params) => result。包成 IIFE，返回 Promise 由 userScripts.execute 等待。
     // 入库的是完整 source；执行时重新解析取脚本体，并去掉尾随分号避免 (expr;) 语法错误。
     const body = parseScript(script.source).body.replace(/;\s*$/, '');
-    return `(${body})(${JSON.stringify(params)})`;
+    return `${this.navigationGuard(script.matches)}(${body})(${JSON.stringify(params)})`;
+  }
+
+  // 注入期再断言一次实际落点（ADR-0015）。宿主侧那道检查到注入之间有个窗口，
+  // 页面可能已经跳走（重定向到登录页是最常见的）；那时脚本会在错误的页面上跑。
+  // 判断放在页面里做——core 的匹配语义已经编译成正则源码，这里只 test 一下，
+  // 不把第二份匹配实现带进页面。
+  navigationGuard(matches) {
+    const re = JSON.stringify(matchRegexSource(matches));
+    // 比较串与 urlMatchesPattern 的口径一致：hostname 不含端口，scheme/host 已归一化大小写
+    const url = 'location.protocol.toLowerCase()+"//"+location.hostname.toLowerCase()+location.pathname+location.search';
+    return `{var __agsUrl=${url};if(!new RegExp(${re}).test(__agsUrl))throw new Error(${JSON.stringify(NAVIGATED_SENTINEL)}+" "+__agsUrl);}`;
   }
 
   // 4. 等加载完成。

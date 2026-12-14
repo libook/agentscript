@@ -93,6 +93,13 @@ export function parseScript(source) {
       throw new ScriptParseError('PARSE_ENTRY_PLACEHOLDER_UNDECLARED', `@entry 占位符 {{${p}}} 未在 params 中声明`);
   }
 
+  // 安装期探针（ADR-0015）：@entry 用占位值（全填 x）渲染后必须落在 @match 内，
+  // 挡掉"装了也永远调不通"的脚本。这道检查不完备——参数组合是无穷的，它只能证明
+  // "存在一个合法入口"；真正兜底的是运行期的两道检查。
+  const probeUrl = renderEntry(meta.entry, Object.fromEntries(placeholders.map((p) => [p, 'x'])));
+  if (!meta.matches.some((pattern) => urlMatchesPattern(probeUrl, pattern)))
+    throw new ScriptParseError('PARSE_ENTRY_OUTSIDE_MATCH', `@entry 渲染结果 ${probeUrl} 落在 @match 之外（占位值按 x 计）`);
+
   const body = source.slice(schemaMatch.index + schemaMatch[0].length).trim();
   if (!body) throw new ScriptParseError('PARSE_MISSING_BODY', '缺少脚本体');
 
@@ -128,35 +135,104 @@ export function capabilityMatchesQuery(cap, query) {
   return !q.includes('/') && cap.name === q;
 }
 
-// URL 匹配模式（WebExtension match pattern 子集）：<scheme>://<host><path>
+// 站点匹配按 Chrome match pattern 校验（Userscript 的 @match 以此为准，ADR-0015）：
+// <scheme>://<host><path>，scheme 只允许 http/https/*（* 仅代表前两者），
+// host 只允许 *、*.域名、域名，**不允许端口**，scheme 与 host 大小写不敏感。
+const MATCH_RE = /^(https?|\*):\/\/([^/]+)(\/.*)$/i;
+
 export function validateMatchPattern(pattern) {
-  const m = pattern.match(/^(https?|\*):\/\/([^/]+)(\/.*)$/);
-  if (!m) throw new ScriptParseError('PARSE_BAD_MATCH_PATTERN', `非法 @match 模式：${pattern}`);
+  const raw = String(pattern);
+  if (raw.trim().toLowerCase() === '<all_urls>')
+    throw new ScriptParseError('PARSE_MATCH_ALL_URLS', '@match 不支持 <all_urls>，请改用 *://*/*');
+  const m = MATCH_RE.exec(raw);
+  if (!m) {
+    // 认得出 scheme、而且是被有意排除的那几种，才说"协议不支持"；
+    // `https://example.com`（少了路径）也认得 scheme，但它的问题是写残了，
+    // 报成"不支持 https://"只会把人带偏。
+    const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(raw);
+    if (scheme && !/^(https?|\*)$/i.test(scheme[1]))
+      throw new ScriptParseError(
+        'PARSE_MATCH_SCHEME',
+        `@match 只支持 http、https 与 * 三种 scheme，不支持 ${scheme[1].toLowerCase()}://：${raw}`,
+      );
+    throw new ScriptParseError(
+      'PARSE_BAD_MATCH_PATTERN',
+      `非法 @match 模式（要写成 scheme://host/path，例如 https://example.com/*）：${raw}`,
+    );
+  }
   const host = m[2];
-  if (host !== '*' && !/^(\*\.)?[^*]+$/.test(host))
-    throw new ScriptParseError('PARSE_BAD_MATCH_HOST', `非法 @match 主机：${host}`);
+  // 规范里端口不属于匹配模式：带端口的写法必须当场拒绝，不能等到调用时才炸（见 ADR-0015）。
+  if (host.includes(':'))
+    throw new ScriptParseError(
+      'PARSE_MATCH_PORT',
+      `@match 的 host 只能是主机名、* 或 *.域名：不支持端口，也不支持 IPv6 字面量（${host}）`,
+    );
+  if (host !== '*' && !/^(\*\.)?[^*]+$/i.test(host))
+    throw new ScriptParseError('PARSE_BAD_MATCH_HOST', `非法 @match 主机：${raw}`);
 }
 
 export function urlMatchesPattern(url, pattern) {
   let u;
   try { u = new URL(url); } catch { return false; }
-  const m = pattern.match(/^(https?|\*):\/\/([^/]+)(\/.*)$/);
+  const m = MATCH_RE.exec(String(pattern));
   if (!m) return false;
-  const [, scheme, host, path] = m;
+  const scheme = m[1].toLowerCase();
+  const host = m[2].toLowerCase();
+  const path = m[3];
+  const hostname = u.hostname.toLowerCase();
   // *:// 仅匹配 http/https（WebExtension match pattern 语义）
   if (scheme === '*' && u.protocol !== 'http:' && u.protocol !== 'https:') return false;
   if (scheme !== '*' && u.protocol !== `${scheme}:`) return false;
   if (host !== '*') {
     if (host.startsWith('*.')) {
       const base = host.slice(2);
-      if (u.hostname !== base && !u.hostname.endsWith(`.${base}`)) return false;
-    } else if (u.hostname !== host) return false;
+      if (hostname !== base && !hostname.endsWith(`.${base}`)) return false;
+    } else if (hostname !== host) return false;
   }
   const pathRe = new RegExp('^' + path.split('*').map(escapeRe).join('.*') + '$');
   return pathRe.test(u.pathname + u.search);
 }
 
+// 把站点匹配归成三档，供批准卡片呈现（ADR-0015）：任意站点最该被看见，
+// 多站点次之，单站点是常态。`*://*/*` 与 `https://a.com/x/*` 在原文里长得一样无害，
+// 差别必须由这里标出来，而不是留给用户逐字比对。
+export function matchScope(matches) {
+  const hosts = new Set();
+  for (const raw of matches ?? []) {
+    const m = MATCH_RE.exec(String(raw).trim());
+    if (!m) continue;
+    const host = m[2].toLowerCase();
+    if (host === '*') return { level: 'any', hosts: [] };
+    hosts.add(host);
+  }
+  if (hosts.size === 0) return { level: 'none', hosts: [] };
+  return { level: hosts.size > 1 ? 'multi' : 'single', hosts: [...hosts] };
+}
+
 const escapeRe = (s) => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
+
+// 注入期断言要能在页面里跑，而页面里没有 core。这里把一组模式编成一条正则**源码**，
+// 由执行器拼进包裹脚本（页面里只剩一句 regex.test）。匹配语义仍然只在 core 定义一次：
+// 归一化后的比较串是 `scheme//host` + pathname + search（见 engine 的包裹头），
+// 与 urlMatchesPattern 用的是同一套分段规则；测试里用 模式×URL 对照表验证两者结论一致。
+export function matchRegexSource(matches) {
+  const parts = [];
+  for (const raw of matches ?? []) {
+    const m = MATCH_RE.exec(String(raw).trim());
+    if (!m) continue;
+    const scheme = m[1].toLowerCase();
+    const host = m[2].toLowerCase();
+    const hostPart = host === '*'
+      ? '[^/]+'
+      : host.startsWith('*.')
+        ? `(?:[^/]+\\.)?${escapeRe(host.slice(2))}`
+        : escapeRe(host);
+    const pathPart = m[3].split('*').map(escapeRe).join('.*');
+    parts.push(`${scheme === '*' ? 'https?' : scheme}://${hostPart}${pathPart}`);
+  }
+  // 一条可用模式都没有时给一个永不匹配的源码：宁可不执行，也不放开。
+  return parts.length ? `^(?:${parts.join('|')})$` : '^$';
+}
 
 export function renderEntry(entry, params) {
   return entry.replace(/\{\{(\w+)\}\}/g, (_, key) => encodeURIComponent(String(params[key])));
