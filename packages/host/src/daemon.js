@@ -20,6 +20,77 @@ export function defaultStateDir() {
   return path.join(os.homedir(), '.agentscript');
 }
 
+// ---- 能力视图（ADR-0014）----
+// 清单只要判断所需的最小信息：标识 + 描述；契约要调用所需的全部信息，
+// 但**不含站点匹配**——那是执行器与审批者的字段，不进调用方视野。
+const capId = (c) => c.id ?? capabilityId(c.namespace ?? null, c.name);
+
+const briefView = (c) => ({ id: capId(c), description: c.description ?? '' });
+
+const fullView = (c) => ({
+  id: capId(c),
+  description: c.description ?? '',
+  contract: c.contract,
+  entry: c.entry,
+  timeoutSeconds: c.timeoutSeconds,
+  visible: c.visible === true,
+  version: c.version ?? '',
+});
+
+// 同一能力可能装在多个执行器上。投影之后行里没有浏览器字段，重复行看起来就是同一条，
+// 所以按 id 去重；`run` 不带 --browser 时本来也是取第一个。
+function dedupeById(caps) {
+  const seen = new Set();
+  const out = [];
+  for (const c of caps) {
+    const id = capId(c);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push(c);
+  }
+  return out;
+}
+
+// 搜索就是清单的过滤：多词 AND、大小写折叠的子串、范围是 id 与描述、保持原顺序。
+// 不做相关性排序——排序规则本身会变成调用方需要学习的隐藏知识。
+function filterCapabilities(caps, keywords) {
+  const terms = (keywords ?? []).map((k) => String(k).toLowerCase()).filter(Boolean);
+  if (terms.length === 0) return caps;
+  return caps.filter((c) => {
+    const hay = `${capId(c)}\n${c.description ?? ''}`.toLowerCase();
+    return terms.every((term) => hay.includes(term));
+  });
+}
+
+// 三种"点不到"的情形各有各的下一步，措辞只在这里写一次，`run` 与 `describe` 共用。
+// "有执行器离线"必须说出来：否则"没有这个能力"会把 Agent 推向"去装一个"，
+// 而实际只差把浏览器唤醒（ADR-0007）。
+function notFoundError(query, anyOffline) {
+  return { code: 'CAPABILITY_NOT_FOUND', message: `没有已连接执行器提供能力 ${query}${anyOffline ? '（有执行器离线）' : ''}` };
+}
+function disabledError(caps) {
+  const ids = [...new Set(caps.map(capId))];
+  return { code: 'CAPABILITY_NOT_FOUND', message: `能力 ${ids.join('、')} 已停用，可在扩展选项页重新启用后调用` };
+}
+function ambiguousError(query, ids) {
+  return { code: 'AMBIGUOUS_CAPABILITY', message: `短名 ${query} 对应多个能力：${ids.join('、')}，请用完整标识（命名空间/名称）指定` };
+}
+
+// describe 是逐项的：一个标识打错只影响那一项，其余照常返回。
+
+function describeOne(query, { caps, allCaps, anyOffline }) {
+  const q = String(query ?? '');
+  const hits = caps.filter((c) => capabilityMatchesQuery(c, q));
+  if (hits.length === 0) {
+    // "被停用"和"不存在"对 Agent 的行动建议正好相反（去选项页启用 vs 去装一个）
+    const off = allCaps.filter((c) => c.enabled === false && capabilityMatchesQuery(c, q));
+    return { id: q, ok: false, error: off.length ? disabledError(off) : notFoundError(q, anyOffline) };
+  }
+  const ids = [...new Set(hits.map(capId))];
+  if (ids.length > 1) return { id: q, ok: false, error: ambiguousError(q, ids) };
+  return { ok: true, ...fullView(hits[0]) };
+}
+
 export async function createDaemon({ port = DEFAULT_PORT, stateDir = defaultStateDir(), onStop = () => {}, stopGraceMs = SHUTDOWN_GRACE_MS } = {}) {
   const state = {
     credentials: new Map(), // token -> { name, browser, createdAt }
@@ -247,14 +318,34 @@ export async function createDaemon({ port = DEFAULT_PORT, stateDir = defaultStat
     });
   }
 
-  async function listCapabilities() {
+  async function listCapabilities({ includeDisabled = false } = {}) {
     const out = [];
     const online = [...state.executors.values()].filter((e) => e.online);
-    const lists = await Promise.all(online.map((e) => queryCapabilities(e)));
+    const lists = await Promise.all(online.map((e) => queryCapabilities(e, { includeDisabled })));
     for (let i = 0; i < online.length; i++) {
       for (const cap of lists[i]) out.push({ ...cap, browser: online[i].browser, executor: online[i].name });
     }
     return out;
+  }
+
+  // ---- Agent 视野下的能力视图（ADR-0014）----
+  // 清单回答"该不该调"，契约回答"怎么调"。两者的投影只在这里定义一次，
+  // `list --full` 与 `describe` 共用同一份字段，避免长成两种形状。
+  async function capabilityList({ full = false, keywords = [] } = {}) {
+    const caps = dedupeById(await listCapabilities());
+    return filterCapabilities(caps, keywords).map(full ? fullView : briefView);
+  }
+
+  async function describeCapabilities(queries) {
+    // 一次问全量（含停用），再在内存里分成"能调的"和"停用的"：
+    // 两趟查询会把往返次数翻倍，而 describe 本来就是一次问一批。
+    const all = dedupeById(await listCapabilities({ includeDisabled: true }));
+    const ctx = {
+      caps: all.filter((c) => c.enabled !== false),
+      allCaps: all,
+      anyOffline: [...state.executors.values()].some((e) => !e.online),
+    };
+    return (queries ?? []).map((q) => describeOne(q, ctx));
   }
 
   // 能力寻址（ADR-0007）：调用方给的可能是完整标识，也可能是短名。
@@ -283,39 +374,19 @@ export async function createDaemon({ port = DEFAULT_PORT, stateDir = defaultStat
     });
 
     if (hits.length === 0) {
-      // 停用的脚本不在常规清单里，光看清单只能说"没有这个能力"；但"被停用"和"不存在"
-      // 对 Agent 的行动建议正好相反（去选项页启用 vs 去装/换名字），所以要再问一次全量。
+      // 停用的脚本不在常规清单里，光看清单只能说"没有这个能力"，所以要再问一次全量，
+      // 把"已停用"从"不存在"里分出来。
       const disabledLists = await Promise.all(targets.map((e) => queryCapabilities(e, { includeDisabled: true })));
       const disabled = [];
       targets.forEach((executor, i) => {
         for (const cap of disabledLists[i])
           if (cap.enabled === false && capabilityMatchesQuery(cap, query)) disabled.push(cap);
       });
-      if (disabled.length) {
-        const ids = [...new Set(disabled.map((c) => c.id ?? capabilityId(c.namespace ?? null, c.name)))];
-        return {
-          error: {
-            code: 'CAPABILITY_NOT_FOUND',
-            message: `能力 ${ids.join('、')} 已停用，可在扩展选项页重新启用后调用`,
-          },
-        };
-      }
-      const anyOffline = [...state.executors.values()].some((e) => !e.online);
-      return {
-        error: {
-          code: 'CAPABILITY_NOT_FOUND',
-          message: `没有已连接执行器提供能力 ${query}${anyOffline ? '（有执行器离线）' : ''}`,
-        },
-      };
+      if (disabled.length) return { error: disabledError(disabled) };
+      return { error: notFoundError(query, [...state.executors.values()].some((e) => !e.online)) };
     }
-    const ids = [...new Set(hits.map((h) => h.cap.id ?? capabilityId(h.cap.namespace ?? null, h.cap.name)))];
-    if (ids.length > 1)
-      return {
-        error: {
-          code: 'AMBIGUOUS_CAPABILITY',
-          message: `短名 ${query} 对应多个能力：${ids.join('、')}，请用完整标识（命名空间/名称）指定`,
-        },
-      };
+    const ids = [...new Set(hits.map((h) => capId(h.cap)))];
+    if (ids.length > 1) return { error: ambiguousError(query, ids) };
     const executors = [...new Set(hits.map((h) => h.executor))];
     if (executors.length > 1)
       return {
@@ -448,6 +519,8 @@ export async function createDaemon({ port = DEFAULT_PORT, stateDir = defaultStat
     port: actualPort,
     state,
     listCapabilities,
+    capabilityList,
+    describeCapabilities,
     runCapability,
     createPairToken,
     requestStop,

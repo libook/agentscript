@@ -30,7 +30,18 @@ export function handleIpcRequest(req, res, url, daemon, ipcToken) {
     return true;
   }
   if (url.pathname === '/ipc/list' && req.method === 'GET') {
-    daemon.listCapabilities().then((caps) => reply({ ok: true, result: caps })).catch(replyBodyError);
+    // 搜索就是清单的过滤（ADR-0014）：关键词走查询串，多个关键词 AND。
+    daemon.capabilityList({
+      full: url.searchParams.get('full') === 'true',
+      keywords: url.searchParams.getAll('q'),
+    }).then((caps) => reply({ ok: true, result: caps })).catch(replyBodyError);
+    return true;
+  }
+  if (url.pathname === '/ipc/describe' && req.method === 'POST') {
+    // 逐项返回：顶层仍是 ok（宿主答上来了），单项成败在数组里。
+    readBody(req).then(async (body) => {
+      reply({ ok: true, result: await daemon.describeCapabilities(body.ids ?? []) });
+    }).catch(replyBodyError);
     return true;
   }
   if (url.pathname === '/ipc/status' && req.method === 'GET') {

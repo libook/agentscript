@@ -101,13 +101,17 @@ async function waitForExecutor(browser, timeoutMs = 10_000) {
   }
 }
 
+// 取值型参数吃掉了下一个词之后，`list --full foo` 会变成 full="foo"、搜索词丢了。
+// 所以布尔开关单独列出：它们不消费后面的位置参数。
+const BOOLEAN_FLAGS = new Set(['full', 'help']);
+
 function parseArgs(argv) {
   const args = { _: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a.startsWith('--')) {
       const key = a.slice(2);
-      if (i + 1 < argv.length && !argv[i + 1].startsWith('--')) args[key] = argv[++i];
+      if (!BOOLEAN_FLAGS.has(key) && i + 1 < argv.length && !argv[i + 1].startsWith('--')) args[key] = argv[++i];
       else args[key] = true;
     } else args._.push(a);
   }
@@ -116,13 +120,16 @@ function parseArgs(argv) {
 
 const HELP = `agentscript — Agent 受控页面执行工具
 用法:
-  agentscript list                          列出所有已连接执行器的能力
+  agentscript list [关键词...] [--full]      能力清单：默认只给 id 与 description，够判断该不该调
+  agentscript describe <name...>             一次取一个或多个能力的完整契约（怎么调）
   agentscript run <name> --params '<json>' [--browser <name>]
   agentscript pair                          生成配对链接（在浏览器打开并确认）
   agentscript status                        查看执行器连接与队列状态（不自动启动宿主）
   agentscript stop                          结束宿主守护进程（下次实际调用会自动启动）
   agentscript unpair <name>                 撤销配对
 输出: stdout 单 JSON。退出码: 0 成功 / 1 能力错误 / 2 系统错误。
+     describe 与 run 的寻址规则相同：完整标识唯一，短名只在全库唯一时可用。
+     describe 逐项返回：某项失败不影响其他项，整体仍是"命令成功"（退出码 0）。
 注意: EXECUTOR_OFFLINE（执行中掉线）语义为"结果未知"，写操作请勿盲目重试。`;
 
 async function main() {
@@ -130,7 +137,8 @@ async function main() {
   const cmd = args._[0];
   if (!cmd || args.help) {
     process.stdout.write(HELP + '\n');
-    return cmd ? 0 : 2;
+    // 明确要了帮助就不算失败；什么都没给才是用法错误（退出码 2）
+    return cmd || args.help ? 0 : 2;
   }
 
   // 观察不该有副作用（ADR-0008）：status 若也自动拉起，用户想确认"停了没有"的那一下
@@ -157,7 +165,20 @@ async function main() {
 
   let r;
   switch (cmd) {
-    case 'list': r = await ipc('GET', '/ipc/list'); break;
+    case 'list': {
+      const qs = new URLSearchParams();
+      for (const kw of args._.slice(1)) qs.append('q', kw);
+      if (args.full === true) qs.set('full', 'true');
+      const q = qs.toString();
+      r = await ipc('GET', `/ipc/list${q ? `?${q}` : ''}`);
+      break;
+    }
+    case 'describe': {
+      const ids = args._.slice(1);
+      if (ids.length === 0) return fail("用法: agentscript describe <name...>");
+      r = await ipc('POST', '/ipc/describe', { ids });
+      break;
+    }
     case 'status': r = await ipc('GET', '/ipc/status'); break;
     case 'pair': r = await ipc('POST', '/ipc/pair'); break;
     case 'unpair':

@@ -13,13 +13,13 @@
 
 AgentScript 单文件（`.agent.js`），两部分声明 + 脚本体：
 
-1. **元数据块**（`// ==AgentScript==` 至 `// ==/AgentScript==` 之间的单行 `@标签`；标签语义参考 Userscript 规范，定界符与扩展名是本格式自己的）：`@name`、`@namespace`、`@description`、`@version`（仅展示）、`@match`（URL 模式，注入范围 + 入口校验边界）、`@entry`（带 `{{param}}` 占位符的 URL 模板）、`@timeout`（秒，默认 30）、`@visible`（可选，true 时前台开页，默认后台）。**身份 = `@namespace` + `@name`**（ADR-0007）：组合唯一即标识，同名不同命名空间是两个互不相干的能力；`@namespace` 缺省时标识写作 `/name`（前缀留空）。
+1. **元数据块**（`// ==AgentScript==` 至 `// ==/AgentScript==` 之间的单行 `@标签`；标签语义参考 Userscript 规范，定界符与扩展名是本格式自己的）：`@name`、`@namespace`、`@description`、`@version`（仅展示）、`@match`（URL 模式，注入范围 + 入口校验边界；语法按 Chrome match pattern 校验，见 ADR-0015）、`@entry`（带 `{{param}}` 占位符的 URL 模板）、`@timeout`（秒，默认 30）、`@visible`（可选，true 时前台开页，默认后台）。**身份 = `@namespace` + `@name`**（ADR-0007）：组合唯一即标识，同名不同命名空间是两个互不相干的能力；`@namespace` 缺省时标识写作 `/name`（前缀留空）。
 2. **Schema 块**：一个 `/* @schema ... */` 块注释，内含 JSON（draft 2020-12）：`params`（必填）与 `returns`（选填）两个 JSON Schema。规则：位于元数据块之后、代码之前；全文仅一个；内容不得含 `*/`；解析失败 = 安装失败（报错带行号）。
 3. **脚本体**：异步入口 `async (params) => result`，返回值必须 JSON 可序列化。
 
 **无 `@effect`**：不做运行时无法强制的声明（ADR-0004）。
 
-安装校验：Schema 合法性；`@entry` 占位符必须全部在 `params` 中声明；标识冲突检测（同 `命名空间/名称` 视为覆盖，见「安装与批准」）。
+安装校验：Schema 合法性；`@entry` 占位符必须全部在 `params` 中声明；**探针校验**——用占位值（全填 `x`）渲染 `@entry`，结果必须落在某条 `@match` 内，否则拒绝安装（`PARSE_ENTRY_OUTSIDE_MATCH`）；`@match` 语法按 Chrome match pattern：不接受端口（`PARSE_MATCH_PORT`）、scheme 只允许 `http`/`https`/`*`（`PARSE_MATCH_SCHEME`）、不接受 `<all_urls>`（`PARSE_MATCH_ALL_URLS`）、scheme 与 host 大小写不敏感；标识冲突检测（同 `命名空间/名称` 视为覆盖，见「安装与批准」）。
 
 ## 执行模型（ADR-0003）
 
@@ -29,7 +29,7 @@ AgentScript 单文件（`.agent.js`），两部分声明 + 脚本体：
 2. 渲染 `@entry` → 校验渲染 URL 匹配 `@match`，失败 → `URL_MISMATCH`。
 3. 开 tab（默认后台 `active:false`；`@visible true` 前台）。
 4. 页面加载后、**注入前一刻**复核 tab 实际 URL 仍匹配 `@match`（登录跳转等 → 不注入、关页、`URL_MISMATCH`，message 带实际 URL）。
-5. `userScripts.execute()` 注入脚本体（隔离 USER_SCRIPT world），传参、等 Promise。
+5. `userScripts.execute()` 注入脚本体（隔离 USER_SCRIPT world），传参、等 Promise。包裹脚本的第一行会再断言一次 `location.href` 仍在 `@match` 内——挡住「检查完到开跑之间页面跳走」，失败 → `PAGE_NAVIGATED`。
 6. 结果 JSON 序列化（上限 1 MiB，超限 → `RESULT_TOO_LARGE`，不截断）；`@timeout` 硬超时 → `TIMEOUT`；脚本抛错/导航中断 → `SCRIPT_ERROR`。
 7. 无论成败关闭 tab。
 
@@ -37,11 +37,12 @@ AgentScript 单文件（`.agent.js`），两部分声明 + 脚本体：
 
 ## CLI 与结果契约
 
-- `agentscript list`：实时向所有已连接执行器查询，输出能力元数据 + 所在浏览器。只列**启用**的脚本。每条含 `namespace`、`name`、`id`（`命名空间/名称`）三个字段，避免调用方自己拼分隔符。
+- `agentscript list [关键词...] [--full]`：实时向所有已连接执行器查询，只列**启用**的脚本。默认是**能力清单**：每条只有 `id`（`命名空间/名称`）与 `description`，用于判断「该不该调」（ADR-0014）。位置参数即搜索：多词 AND、大小写折叠的子串匹配、范围是 `id` 与 `description`、保持原排序。`--full` 把同一次查询切成立契约形状（与 `describe` 的成功项逐字段相同，成功项另带 `ok: true` 作为逐项状态）。同一 `id` 在多个执行器上存在时只出现一次。
+- `agentscript describe <id|name>...`：取**能力契约**。不限条数、一次往返；**逐项返回**——成功项给 `{ id, ok: true, description, contract, entry, timeoutSeconds, visible, version }`，失败项给 `{ id, ok: false, error }`（找不到、已停用、短名歧义都只影响这一项）；顶层 `ok: true`、退出码 0。`matches` 不出现：它是执行器与审批者的字段。
 - `agentscript run <id|name> --params '<json>' [--browser <name>]`：优先按 `命名空间/名称` 精确匹配；只给短名时在全库唯一则可用，重名报 `AMBIGUOUS_CAPABILITY` 并列出全部候选 `id`；跨浏览器同名同样报歧义并提示 `--browser`。
 - `agentscript pair` / `status` / `unpair <name>` / `stop`。
 - stdout 单 JSON：`{"ok":true,"result":...}` 或 `{"ok":false,"error":{"code","message"}}`；退出码区分成功/能力错误/系统错误。
-- 错误码 v1 定死：`EXECUTOR_OFFLINE` `CAPABILITY_NOT_FOUND` `INVALID_PARAMS` `TIMEOUT` `SCRIPT_ERROR` `RESULT_TOO_LARGE` `URL_MISMATCH`（v1.1 增补 `AMBIGUOUS_CAPABILITY`、`EXECUTOR_NOT_FOUND`、`HOST_NOT_RUNNING`、`HOST_STOPPING` 及系统类错误，见议题）。
+- 错误码 v1 定死：`EXECUTOR_OFFLINE` `CAPABILITY_NOT_FOUND` `INVALID_PARAMS` `TIMEOUT` `SCRIPT_ERROR` `RESULT_TOO_LARGE` `URL_MISMATCH` `PAGE_NAVIGATED`（v1.1 增补 `AMBIGUOUS_CAPABILITY`、`EXECUTOR_NOT_FOUND`、`HOST_NOT_RUNNING`、`HOST_STOPPING` 及系统类错误，见议题）。
 
 ## 通道、配对与重连（ADR-0002）
 
@@ -59,7 +60,7 @@ AgentScript 单文件（`.agent.js`），两部分声明 + 脚本体：
 
 来源有三种：选择本地文件、从 `.agent.js` 的 URL 直达安装、从配置包导入。**批准只在代码从外部进入执行器的那一刻发生**（ADR-0006）：它是事件，不是状态，存储里没有 `approved` 字段，包里也不带。用户自己在编辑器里写或改的代码，保存即视为已授权，只做格式校验。
 
-批准卡片展示事实：`命名空间/名称`、描述、版本、`@match`、`@entry`、参数契约摘要、`@visible` 标注、完整代码可查看。覆盖已存在标识时，卡片顶部额外给出**元数据逐项对比 + 脚本体行级 unified diff（未变区块折叠）**——匹配范围是否扩大，是批准时最该看的一行。
+批准卡片展示事实：`命名空间/名称`、描述、版本、`@match`（按范围分三档呈现：单站点 / 多站点列出主机 / **任意站点**用危险色并写明「可在任何网站上运行」）、`@entry`、参数契约摘要、`@visible` 标注、完整代码可查看。覆盖已存在标识时，卡片顶部额外给出**元数据逐项对比 + 脚本体行级 unified diff（未变区块折叠）**——匹配范围是否扩大，是批准时最该看的一行。
 
 ## 部署事实（写进用户文档）
 

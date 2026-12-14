@@ -12,7 +12,8 @@ import { once } from 'node:events';
 const exec = promisify(execFile);
 const CLI = fileURLToPath(new URL('../bin/agentscript.js', import.meta.url));
 const CAP = {
-  name: 'get-item', matches: ['https://example.com/items/*'],
+  name: 'get-item', description: '读取一个条目的标题与价格', version: '1.0.0',
+  matches: ['https://example.com/items/*'],
   entry: 'https://example.com/items/{{id}}', timeoutSeconds: 30, visible: false,
   contract: { params: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] }, returns: null },
 };
@@ -84,10 +85,33 @@ test('CLI 全链路：自动拉起宿主 → pair → 执行器接入 → list �
   await next();
   page.close();
 
-  // list
+  // list：默认只给判断所需的最小信息（ADR-0014）
   const list = await cli(['list'], env);
   assert.equal(list.code, 0);
-  assert.equal(list.json.result[0].name, 'get-item');
+  assert.deepEqual(list.json.result, [{ id: '/get-item', description: '读取一个条目的标题与价格' }]);
+
+  // 搜索：多词 AND，命中 id 或描述；不命中的空数组不是错误
+  assert.equal((await cli(['list', '条目的标题'], env)).json.result.length, 1);
+  assert.deepEqual((await cli(['list', 'get-item', '价格'], env)).json.result.length, 1);
+  assert.deepEqual((await cli(['list', 'get-item', '无关词'], env)).json.result, []);
+
+  // --full：字段与 describe 的成功项一致，且不含站点匹配（那是执行器与审批者的字段）
+  const full = (await cli(['list', '--full'], env)).json.result[0];
+  assert.deepEqual(
+    Object.keys(full).sort(),
+    ['contract', 'description', 'entry', 'id', 'timeoutSeconds', 'version', 'visible'],
+  );
+  assert.equal(full.id, '/get-item');
+
+  // describe：逐项返回，打错的那个不影响另一个，整体仍算命令成功（退出码 0）
+  const desc = await cli(['describe', '/get-item', 'nope'], env);
+  assert.equal(desc.code, 0);
+  assert.equal(desc.json.ok, true);
+  // 成功项 = 能力字段（与 --full 一致）+ 逐项状态 ok。ok 是"这一项拿到了没有"，
+  // 不属于能力字段，所以 --full 的行里没有它。
+  assert.deepEqual(desc.json.result[0], { ok: true, ...full });
+  assert.equal(desc.json.result[1].ok, false);
+  assert.equal(desc.json.result[1].error.code, 'CAPABILITY_NOT_FOUND');
 
   // run（异步回结果）
   const runP = cli(['run', 'get-item', '--params', '{"id":"a1"}'], env);

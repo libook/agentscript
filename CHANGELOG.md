@@ -1,5 +1,41 @@
 # Changelog
 
+## 未发布
+
+### 新增
+
+- **能力发现改成渐进式披露**（ADR-0014）：清单回答"该不该调"，契约回答"怎么调"。
+  - `agentscript list` 默认只给 `{ id, description }`——判断"用哪个"够用的最小信息。
+  - `agentscript describe <name...>` 一次取一个或多个能力的完整契约：不限条数、一次往返、
+    **逐项返回**（某个标识打错只影响那一项，顶层仍是 `ok: true`、退出码 0）。
+  - `agentscript list [关键词...] [--full]`：关键词对 id 与 description 做大小写折叠的子串匹配，
+    多词 AND，不做相关性排序；`--full` 把同一次查询切换成完整字段，与 `describe` 的成功项逐字段相同。
+  - `@description` 因此成为**唯一**的判断依据：`spec.md` 与用户指南都改成"做什么 + 什么时候用 +
+    适用哪些站点"，`matches` 仍不进调用方视野（那是执行器与审批者的字段）。
+- **批准卡片判读 `@match` 的范围**（ADR-0015）：分单站点 / 多站点 / 任意站点三档，
+  任意站点（`*://*/*`、`*://*/`、通配主机）用危险色并写明"可以在任何网站上运行"。
+  `*://*/*` 与 `https://a.com/x/*` 在原文里长得一样无害，差别不该留给用户逐字比对。
+
+### 变更（破坏性）
+
+- **`list` 的输出形状变了**：不再包含 `contract`、`entry`、`matches`、`timeoutSeconds` 等字段，
+  只有 `{ id, description }`。提示词里"从 list 读契约"的写法需要改成 `list --full` 或 `describe`。
+  这是 0.5.0 而不是补丁的原因。
+
+### 修复
+
+- **`@match` 按 Chrome match pattern 校验**（ADR-0015），三条原来会被静默接受或报得含糊的写法：
+  - 带端口的模式（`http://127.0.0.1:8787/*`）当场拒绝（`PARSE_MATCH_PORT`）。原先能装上、能通过校验，
+    但永远匹配不上——比较时用的是不含端口的 hostname。
+  - 非 `http`/`https`/`*` 的 scheme（`file:`、`ftp:`）给出专门的码（`PARSE_MATCH_SCHEME`）与理由，
+    不再笼统报"非法模式"；`<all_urls>` 提示改用 `*://*/*`（`PARSE_MATCH_ALL_URLS`）。
+  - scheme 与 host 改为大小写不敏感（规范如此）；`https://example.com`（少了路径）不再被说成
+    "不支持 https://"。
+- **安装期校验 `@entry ⊆ @match`**（`PARSE_ENTRY_OUTSIDE_MATCH`）：用占位值（全填 `x`）渲染 `@entry`，
+  结果必须落在某条 `@match` 内。挡掉的是"装得上、但永远调不通"的脚本。
+- **注入期再断言一次 `location.href`**，越界抛新增的错误码 `PAGE_NAVIGATED`。这一条挡的是
+  "URL 复核通过到脚本真正开跑之间页面跳走了"（重定向到登录页最常见）。以前这种情况会在错误的页面上执行。
+
 ## 0.4.0 — 2026-12-10
 
 ### 新增

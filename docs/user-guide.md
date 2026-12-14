@@ -52,7 +52,7 @@ npm run demo                       # 起演示站点，监听 http://127.0.0.1:8
 另开一个终端，把 `examples/` 下的脚本装进扩展选项页（选择文件 → 「解析并预览批准卡片」→「批准安装」）。嫌逐个装麻烦的话，选项页「配置包」一节可以直接导入 `examples/config-pack-demo.json`，一次装齐八个（导入后勾选、批量批准——批准仍然要你自己点）。然后：
 
 ```bash
-agentscript list                                                     # 应看到 4 个能力
+agentscript list                                                     # 应看到 8 个能力，每条只有 id 与描述
 agentscript run list-items                                           # {"ok":true,"result":{"ids":["apple","pear","plum"]}}
 agentscript run get-item --params '{"id":"apple"}'                   # {"ok":true,"result":{"id":"apple","title":"青苹果","price":"¥6.50"}}
 agentscript run wait-late                                            # 演示轮询等待异步渲染
@@ -127,7 +127,7 @@ async (params) => {
 | `@name` | 是 | 能力名。与 `@namespace` 一起构成**标识**（见下） |
 | `@match` | 是 | 注入范围 + 入口 URL 的校验边界；可写多条 |
 | `@entry` | 是 | 入口 URL 模板，`{{占位符}}` 用参数填充 |
-| `@description` | 否 | 给人和 Agent 看的一句话说明（`agentscript list` 与选项页都会显示） |
+| `@description` | 否 | 给 Agent 判断用的一句话：**做什么 + 什么时候用 + 适用哪些站点**。`agentscript list` 默认只显示它和标识，没写就等于对 Agent 不可见 |
 | `@namespace` | 否 | 身份前半部分，通常写作者主页或项目标识。同名不同命名空间是**两个独立脚本** |
 | `@version` | 否 | 仅展示，不构成自动更新依据 |
 | `@timeout` | 否 | 秒，默认 30；开页 + 执行共用这一个预算 |
@@ -205,7 +205,10 @@ async (params) => {
 ## Agent 调用
 
 ```bash
-agentscript list                                    # 发现能力（实时查询，无缓存；只列启用的脚本）
+agentscript list                                    # 发现能力：每条只有 id 与描述（实时查询，无缓存；只列启用的脚本）
+agentscript list 价格 苹果                          # 搜索：多词 AND，匹配 id 与描述
+agentscript describe get-item list-items            # 取契约：一次多个，逐项返回
+agentscript list --full                             # 一次拿到全部字段（等于对整份清单做 describe）
 agentscript run get-item --params '{"id":"apple"}'                             # 短名（全库唯一时可用）
 agentscript run agentscript-examples/get-item --params '{"id":"apple"}'       # 完整标识
 agentscript run get-item --params '{"id":"apple"}' --browser firefox          # 多浏览器同名时消歧
@@ -222,6 +225,10 @@ agentscript stop                                    # 结束宿主（下次实�
 
 退出码：`0` 成功 / `1` 能力错误 / `2` 系统错误。
 
+`describe` 是**逐项**的：一次点多个标识，某个打错或已停用只影响那一项，其余照常返回；顶层仍是 `{"ok":true,"result":[...]}`、退出码 `0`。所以批量取契约时不必先验证每个名字都存在。
+
+没有 `--full` 的 `list` **不含**参数、返回值、入口与站点匹配——这些属于「怎么调」，要 `describe` 才给。想看某条能力的站点匹配，`describe` 也不给（那是执行器与审批者的字段）；真要排查越界，`URL_MISMATCH` 的 message 里会写出实际 URL。
+
 ### 错误码
 
 | 码 | 含义 | Agent 应对 |
@@ -230,6 +237,7 @@ agentscript stop                                    # 结束宿主（下次实�
 | `CAPABILITY_NOT_FOUND` | 无已连接执行器提供该能力；或脚本已停用 | 先 `list`；message 说「已停用」就去选项页启用，否则让用户装脚本 |
 | `AMBIGUOUS_CAPABILITY` | 短名对应多个脚本，或多执行器同名 | message 里会列出全部候选：同名不同命名空间用完整标识，跨浏览器用 `--browser` |
 | `URL_MISMATCH` | 入口渲染越界或页面被重定向（如跳登录） | 看 message 里的实际 URL；登录问题需用户处理 |
+| `PAGE_NAVIGATED` | 检查通过后、脚本开跑前页面又跳走了 | 可以重试一次；连续出现说明该页面不稳定，考虑换能力 |
 | `TIMEOUT` | 超过 `@timeout` | 可重试；页面可能没加载完 |
 | `SCRIPT_ERROR` | 脚本抛错 / 导航中断 / 返回值不可序列化 | 修脚本 |
 | `RESULT_TOO_LARGE` | 结果超 1 MiB | 让脚本返回更精简的数据 |
@@ -266,7 +274,7 @@ npm run build -w @agentscript/extension
 宿主由 CLI 拉起，跑任意一条命令即可：`agentscript status`。之后执行器通常 5 秒内连上（退避封顶 5s）。若浏览器把扩展的后台页挂起了（Firefox 的事件页、Chrome 的 Service Worker 都会），重连定时器随页面一起消失，只剩 `alarms` 心跳能把它叫醒——这条兜底是分钟级的：解包加载约 30 秒一轮，商店版被钳到 1 分钟以上。嫌慢就点一下工具栏里的 AgentScript 图标，立刻唤醒。
 
 **`agentscript run` 报 `CAPABILITY_NOT_FOUND`。**
-先 `agentscript list` 确认扩展里装了对应脚本、没有被停用、且 `@match` 覆盖目标站点；宿主不缓存脚本清单，离线执行器不提供任何能力。
+先 `agentscript list` 确认扩展里装了对应脚本、没有被停用；再 `agentscript describe <id>` 看它的入口和参数。脚本是否覆盖目标站点由描述负责说明——`list` 与 `describe` 都不返回 `@match`。宿主不缓存脚本清单，离线执行器不提供任何能力。
 
 **升级后发现装的脚本全没了。**
 1.0.0 之前不做数据迁移：脚本库的键从 `name` 改成 `namespace/name`，旧记录被整块清空。选项页会提示一次「旧版本脚本数据已清空」。重新安装即可——配置包是迁移的正路：升级前导出一份，升级后导入并批量批准。
