@@ -68,4 +68,9 @@ for (const target of ['chrome', 'firefox']) {
   test(`${target}：声明 scripting 权限（直达安装依赖注入探针）`, () => {
     assert.ok(read(target).permissions.includes('scripting'));
   });
+
+  // 执行期导航判定只认文档提交事件（见 engine.js watchNavigation）；缺该权限会悄悄退化成只能等超时。
+  test(`${target}：声明 webNavigation 权限（执行期导航判定依赖文档提交事件）`, () => {
+    assert.ok(read(target).permissions.includes('webNavigation'));
+  });
 }

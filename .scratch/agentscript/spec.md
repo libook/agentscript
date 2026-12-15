@@ -30,7 +30,7 @@ AgentScript 单文件（`.agent.js`），两部分声明 + 脚本体：
 3. 开 tab（默认后台 `active:false`；`@visible true` 前台）。
 4. 页面加载后、**注入前一刻**复核 tab 实际 URL 仍匹配 `@match`（登录跳转等 → 不注入、关页、`URL_MISMATCH`，message 带实际 URL）。
 5. `userScripts.execute()` 注入脚本体（隔离 USER_SCRIPT world），传参、等 Promise。包裹脚本的第一行会再断言一次 `location.href` 仍在 `@match` 内——挡住「检查完到开跑之间页面跳走」，失败 → `PAGE_NAVIGATED`。
-6. 结果 JSON 序列化（上限 1 MiB，超限 → `RESULT_TOO_LARGE`，不截断）；`@timeout` 硬超时 → `TIMEOUT`；脚本抛错/导航中断 → `SCRIPT_ERROR`。
+6. 执行期间盯住 `webNavigation.onCommitted`（`frameId === 0`、活动文档、提交时刻 `timeStamp >= 注入时刻`）：顶层文档真的提交即中断，报 `SCRIPT_ERROR`，message 带新地址；同文档 URL 变化（`pushState`/`hash`）不产生提交事件，不算导航。结果 JSON 序列化（上限 1 MiB，超限 → `RESULT_TOO_LARGE`，不截断）；`@timeout` 硬超时 → `TIMEOUT`；脚本抛错/导航中断 → `SCRIPT_ERROR`。
 7. 无论成败关闭 tab。
 
 运行环境：隔离 world + 完整 DOM 读写 + 同源 fetch。无 GM API、无 MAIN world（v2 再议）。页面加载等待由脚本自身轮询，计入超时。登录态靠 profile Cookie，v1 不做登录流程。单页面能力；跨页多步流程由 Agent 串联能力完成（列表能力产出下游参数）。

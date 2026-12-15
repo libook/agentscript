@@ -300,7 +300,7 @@ npm run build -w @agentscript/extension
 
 ## 已知边界（v1）
 
-- 单页面能力：脚本执行期间页面导航会中断脚本（`SCRIPT_ERROR`）。
+- 单页面能力：脚本执行期间页面导航会中断脚本（`SCRIPT_ERROR`，message 带当前地址）。判定只看 `webNavigation` 的文档提交事件，并以其提交时刻晚于注入时刻为准；同文档的 `pushState` / `hash` 变更和 Firefox 重复投递的标签页更新事件都不会误报，也不在页面里留下任何可被探测的标记。
 - 默认在后台开页，浏览器会节流后台标签页的定时器（降到 1s 级）。页面自身的 `setTimeout` 和脚本里的轮询都会变慢，`wait-late` 这类等待可能比预期多花 0~2s。时间敏感的场景用 `@visible true` 放到前台。
 - 不做登录流程；不读页面 JS 变量（无 MAIN world）；无 GM API。
 - Safari 支持在 v2（需 macOS 容器 App）。

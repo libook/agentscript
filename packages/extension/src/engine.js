@@ -13,7 +13,7 @@ const NAVIGATED_SENTINEL = '__AGENTSCRIPT_PAGE_NAVIGATED__';
 
 export class ExecutionEngine {
   constructor({ api, store, channel, logger = () => {} }) {
-    this.api = api;         // { tabs, userScripts, scripting? }
+    this.api = api;         // { tabs, userScripts, webNavigation? }
     this.store = store;     // ScriptStore
     this.channel = channel; // ChannelClient（sendResult/sendError）
     this.log = logger;
@@ -62,14 +62,22 @@ export class ExecutionEngine {
         return this.fail(id, 'URL_MISMATCH', `页面实际 URL ${current.url} 不在 @match 范围内（可能被重定向到登录页）`);
       }
 
-      // 5. 注入执行，等 Promise
+      // 5. 注入执行，等 Promise。
+      // 导航监听必须先挂、再注入：提交可能发生在 execute 返回之后、等待逻辑建立之前。
       const wrapped = this.wrapScript(script, params);
-      const execPromise = this.api.userScripts.execute({
-        target: { tabId },
-        js: [{ code: wrapped }],
-        world: 'USER_SCRIPT',
-      });
-      const results = await this.waitExecution(execPromise, tabId, deadline, record);
+      const startedAt = Date.now();
+      const watch = this.watchNavigation(tabId, startedAt);
+      let results;
+      try {
+        const execPromise = this.api.userScripts.execute({
+          target: { tabId },
+          js: [{ code: wrapped }],
+          world: 'USER_SCRIPT',
+        });
+        results = await this.waitExecution(execPromise, deadline, record, watch.promise);
+      } finally {
+        watch.stop();
+      }
       if (record.cancelled) return;
 
       // 6. 结果处理
@@ -152,25 +160,38 @@ export class ExecutionEngine {
   // 执行期间盯住本标签页的导航。页面被换掉时，脚本所在的执行上下文一起销毁，
   // userScripts.execute 返回的 Promise 从此永远不 settle —— 只靠 @timeout 收场的话，
   // "环境被换掉了"会被报成 TIMEOUT（"跑得太慢"），Agent 会据此调大超时重试，
-  // 而这条路永远不会成功。导航一发生就当场收场，语义准确、也不必干等。
-  async waitExecution(promise, tabId, deadline, record) {
-    let onUpdated;
-    const navigated = new Promise((_, reject) => {
-      onUpdated = (id, info) => {
-        if (id !== tabId) return;
-        // 任何一次文档替换（status=loading 或 URL 变化）都会毁掉执行上下文
-        if (info?.status === 'loading' || info?.url) {
-          const e = new Error('脚本执行期间页面发生导航，执行上下文已销毁');
-          e.code = 'NAVIGATED';
-          reject(e);
-        }
-      };
-      this.api.tabs.onUpdated?.addListener(onUpdated);
-    });
+  // 而这条路永远不会成功。导航一提交就当场收场，语义准确、也不必干等。
+  //
+  // 依据只用 webNavigation.onCommitted：它只在真的文档提交时触发一次，不像 tabs.onUpdated
+  // 在 Firefox 上会把同一 URL 的 loading/url/complete 重复投递（Mozilla bug 1405603），
+  // 也不像 DOM 标记那样会在页面里留下可被探测的痕迹、还要求页面必须有 DOM 可写。
+  // 事件投递可能晚于提交，所以比的是提交时刻 details.timeStamp，而不是收到时刻；
+  // 初始加载的提交早于注入（waitForLoad 已看到 complete），即便迟到也不会误报。
+  watchNavigation(tabId, since) {
+    const onCommitted = this.api.webNavigation?.onCommitted;
+    if (!onCommitted?.addListener) return { promise: new Promise(() => {}), stop() {} };
+    let rejectNav;
+    const promise = new Promise((_, reject) => { rejectNav = reject; });
+    const listener = (details) => {
+      if (details?.tabId !== tabId) return;
+      if (details.frameId !== 0) return; // 子框架导航不销毁顶层执行上下文
+      if (details.documentLifecycle && details.documentLifecycle !== 'active') return; // 预渲染提交不影响当前文档
+      if (!(details.timeStamp >= since)) return;
+      const e = new Error(`脚本执行期间页面发生导航，执行上下文已销毁（当前地址 ${details.url}）`);
+      e.code = 'NAVIGATED';
+      rejectNav(e);
+    };
+    onCommitted.addListener(listener);
+    return {
+      promise,
+      stop() { onCommitted.removeListener(listener); },
+    };
+  }
+
+  async waitExecution(promise, deadline, record, navigated) {
     try {
       return await Promise.race([this.withTimeout(promise, deadline, record), navigated]);
     } finally {
-      this.api.tabs.onUpdated?.removeListener(onUpdated);
       clearTimeout(record.timer);
     }
   }

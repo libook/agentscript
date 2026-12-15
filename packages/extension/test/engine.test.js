@@ -16,20 +16,27 @@ const SOURCE = `// ==AgentScript==
 async (params) => ({ id: params.id, title: document.title });
 `;
 
-// mock browser API：可编程的 tabs / userScripts
+// mock browser API：可编程的 tabs / userScripts / webNavigation
 // blankReads：前 N 次 tabs.get 返回 about:blank + complete，模拟"导航尚未提交"的竞态窗口。
 function mockApi({ finalUrl, executeImpl, loadStatus = 'complete', blankReads = 0 } = {}) {
   const calls = { created: [], removed: [], executed: [] };
   let nextId = 1;
   const tabs = new Map();
-  const updatedListeners = new Set();
+  const committedListeners = new Set();
   return {
     calls,
-    // 模拟浏览器广播标签页更新（导航、加载状态变化）
-    emitUpdated(id, info) {
-      for (const f of [...updatedListeners]) f(id, info, { id });
+    // 模拟浏览器广播顶层/子框架的文档提交
+    emitCommitted(details) {
+      const full = { frameId: 0, documentLifecycle: 'active', url: finalUrl ?? '', ...details };
+      for (const f of [...committedListeners]) f(full);
     },
-    listenerCount() { return updatedListeners.size; },
+    committedListenerCount() { return committedListeners.size; },
+    webNavigation: {
+      onCommitted: {
+        addListener(f) { committedListeners.add(f); },
+        removeListener(f) { committedListeners.delete(f); },
+      },
+    },
     tabs: {
       async create({ url, active }) {
         const id = nextId++;
@@ -48,10 +55,6 @@ function mockApi({ finalUrl, executeImpl, loadStatus = 'complete', blankReads = 
         return { id, url: tab.url, status: tab.status };
       },
       async remove(id) { tabs.delete(id); calls.removed.push(id); },
-      onUpdated: {
-        addListener(f) { updatedListeners.add(f); },
-        removeListener(f) { updatedListeners.delete(f); },
-      },
     },
     userScripts: {
       async execute(injection) {
@@ -184,27 +187,61 @@ test('竞态：导航提交前读到 about:blank+complete，不得误判为已�
   assert.equal(api.calls.executed.length, 1);
 });
 
-test('执行中页面导航 → 立刻 SCRIPT_ERROR，不干等到 @timeout', async (t) => {
+test('执行中页面导航提交 → 立刻 SCRIPT_ERROR，message 带当前地址，不干等到 @timeout', async (t) => {
   // 执行上下文随之销毁，execute 的 Promise 永远不 settle（实测就是这样挂 15s 报 TIMEOUT）
   const { api, channel, engine } = await setup(t, { executeImpl: () => new Promise(() => {}) });
   const started = Date.now();
 
   const running = engine.handleInvoke({ id: 'invNav', name: 'get-item', params: { id: 'a1' } });
-  // 等脚本真的开始执行（此前引擎还在等页面加载，监听尚未注册）
+  // 监听在注入前就已挂上；脚本开始执行即说明监听就位
   for (let i = 0; i < 200 && api.calls.executed.length === 0; i++)
     await new Promise((r) => setTimeout(r, 10));
   assert.equal(api.calls.executed.length, 1, '脚本始终没有开始执行');
-  api.emitUpdated(1, { status: 'loading', url: 'https://example.com/elsewhere' });
+  assert.equal(api.committedListenerCount(), 1, '注入前必须已经挂上提交监听');
+  api.emitCommitted({ tabId: 1, url: 'https://example.com/login', timeStamp: Date.now() });
   await running;
 
   assert.equal(channel.sent[0].type, 'error');
   assert.equal(channel.sent[0].code, 'SCRIPT_ERROR', '不能报 TIMEOUT：那不是"太慢"，是环境被换掉了');
   assert.match(channel.sent[0].message, /导航/);
+  assert.match(channel.sent[0].message, /当前地址 https:\/\/example\.com\/login/);
   assert.ok(Date.now() - started < 1500, `不该等到 @timeout（2s），实际 ${Date.now() - started}ms`);
   assert.deepEqual(api.calls.removed, [1]); // 仍然关页
-  assert.equal(api.listenerCount(), 0); // 监听必须摘掉，否则每次调用漏一个
+  assert.equal(api.committedListenerCount(), 0); // 监听必须摘掉，否则每次调用漏一个
 });
 
+// Firefox 的 tabs.onUpdated 会把同一 URL 的 loading/url/complete 重复投递（bug 1405603），
+// 且投递可能晚于 tabs.get 看到 complete。webNavigation.onCommitted 只会因真实提交触发，
+// 且用提交时刻 details.timeStamp 判定归属：注入之前的提交（比如迟到的初始加载）必须忽略。
+test('迟到的旧提交不会误判导航：timeStamp 早于注入的提交被忽略', async (t) => {
+  const { api, channel, engine } = await setup(t, {
+    executeImpl: () => new Promise((r) => setTimeout(() => r([{ result: { ok: 1 } }]), 150)),
+  });
+  const running = engine.handleInvoke({ id: 'invLate', name: 'get-item', params: { id: 'a1' } });
+  while (api.calls.executed.length === 0) await new Promise((r) => setTimeout(r, 5));
+  api.emitCommitted({ tabId: 1, url: 'https://example.com/items/a1', timeStamp: Date.now() - 500 });
+  await running;
+  assert.equal(channel.sent[0].type, 'result', `被误判：${JSON.stringify(channel.sent[0])}`);
+  assert.deepEqual(channel.sent[0].result, { ok: 1 });
+  assert.equal(api.committedListenerCount(), 0);
+});
+
+// 只认顶层活动文档：子框架导航、预渲染提交、别的标签页的提交都不销毁当前执行上下文。
+// 同文档的 pushState / hash 根本不产生 onCommitted（实测 Firefox），天然不会误伤。
+test('只认顶层活动文档的提交：iframe / 预渲染 / 其它标签页不触发导航失败', async (t) => {
+  const { api, channel, engine } = await setup(t, {
+    executeImpl: () => new Promise((r) => setTimeout(() => r([{ result: { ok: 1 } }]), 150)),
+  });
+  const running = engine.handleInvoke({ id: 'invScope', name: 'get-item', params: { id: 'a1' } });
+  while (api.calls.executed.length === 0) await new Promise((r) => setTimeout(r, 5));
+  const timeStamp = Date.now();
+  api.emitCommitted({ tabId: 1, frameId: 21474836481, url: 'https://example.com/frame', timeStamp });
+  api.emitCommitted({ tabId: 1, documentLifecycle: 'prerender', url: 'https://example.com/prerender', timeStamp });
+  api.emitCommitted({ tabId: 2, url: 'https://example.com/other', timeStamp });
+  await running;
+  assert.equal(channel.sent[0].type, 'result', `被误判：${JSON.stringify(channel.sent[0])}`);
+  assert.deepEqual(channel.sent[0].result, { ok: 1 });
+});
 
 // 实测症状：4 个并发掉线后只清掉 1 个标签页，剩下 3 个永久残留。
 test('孤儿账本：并发记账不丢条目，重连后逐个清理', async (t) => {
