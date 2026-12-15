@@ -107,7 +107,7 @@ async function waitForExecutor(browser, timeoutMs = 10_000) {
 
 // 取值型参数吃掉了下一个词之后，`list --full foo` 会变成 full="foo"、搜索词丢了。
 // 所以布尔开关单独列出：它们不消费后面的位置参数。
-const BOOLEAN_FLAGS = new Set(['full', 'help']);
+const BOOLEAN_FLAGS = new Set(['full', 'help', 'queued']);
 
 function parseArgs(argv) {
   const args = { _: [] };
@@ -130,13 +130,17 @@ const HELP = `agentscript — Agent 受控页面执行工具
   agentscript validate <file>               本地校验 .agent.js（不连宿主、不安装），通过时输出标识与契约
   agentscript pair                          生成配对链接（在浏览器打开并确认）
   agentscript status                        查看执行器连接与队列状态（不自动启动宿主）
+  agentscript tasks [--browser <name>]      列出排队中与执行中的调用（不自动启动宿主）
+  agentscript cancel <id...>                取消指定调用（排队中直接取消；执行中硬终止并等确认）
+  agentscript cancel --queued [--browser <name>]  清空尚未派发的排队调用（不碰执行中）
   agentscript stop                          结束宿主守护进程（下次实际调用会自动启动）
   agentscript unpair <name>                 撤销配对
 输出: stdout 单 JSON。退出码: 0 成功 / 1 能力错误 / 2 系统错误。
      describe 与 run 的寻址规则相同：完整标识唯一，短名只在全库唯一时可用。
-     describe 逐项返回：某项失败不影响其他项，整体仍是"命令成功"（退出码 0）。
+     describe 与 cancel 逐项返回：某项失败不影响其他项，整体仍是"命令成功"（退出码 0）。
 注意: EXECUTOR_OFFLINE（执行中掉线）语义为"结果未知"，写操作请勿盲目重试。
-     EXECUTOR_INCOMPATIBLE 表示扩展与宿主主/次版本不一致：请更新扩展或 CLI，勿重试。`;
+     EXECUTOR_INCOMPATIBLE 表示扩展与宿主主/次版本不一致：请更新扩展或 CLI，勿重试。
+     INVOCATION_CANCELLED：排队中取消＝未执行可重试；执行中取消＝页面已强制关闭、副作用可能已发生。`;
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
@@ -162,6 +166,38 @@ async function main() {
   if (cmd === 'stop') {
     if (!(await daemonAlive())) return emit({ ok: true, result: { stopped: false, note: '宿主未运行' } }, 0);
     const r = await ipc('POST', '/ipc/stop');
+    return emit(r, r.ok ? 0 : 1);
+  }
+
+  // 任务列表与取消同样不自动拉起宿主：没在跑的宿主没有任务可看/可取消，
+  // 把它叫起来再回答"没有任务"既多余又掩盖了"宿主没运行"这个事实。
+  if (cmd === 'tasks') {
+    if (!(await daemonAlive()))
+      return emit({
+        ok: false,
+        error: { code: 'HOST_NOT_RUNNING', message: '宿主未运行，没有可查看的任务。下一次实际调用（list/run/pair/unpair）会自动启动' },
+      }, 1);
+    const qs = new URLSearchParams();
+    if (typeof args.browser === 'string') qs.set('browser', args.browser);
+    const q = qs.toString();
+    const r = await ipc('GET', `/ipc/tasks${q ? `?${q}` : ''}`);
+    return emit(r, r.ok ? 0 : 1);
+  }
+
+  if (cmd === 'cancel') {
+    const queued = args.queued === true;
+    const ids = args._.slice(1);
+    if (!queued && ids.length === 0)
+      return fail('用法: agentscript cancel <id...> 或 agentscript cancel --queued [--browser <name>]');
+    if (!(await daemonAlive()))
+      return emit({
+        ok: false,
+        error: { code: 'HOST_NOT_RUNNING', message: '宿主未运行，没有可取消的调用。下一次实际调用（list/run/pair/unpair）会自动启动' },
+      }, 1);
+    const body = queued
+      ? { queued: true, browser: typeof args.browser === 'string' ? args.browser : undefined }
+      : { ids };
+    const r = await ipc('POST', '/ipc/cancel', body);
     return emit(r, r.ok ? 0 : 1);
   }
 

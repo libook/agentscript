@@ -44,6 +44,7 @@ export const ERROR_CODES = [
   'URL_MISMATCH',
   'PAGE_NAVIGATED',
   'PAGE_INCOMPATIBLE',
+  'INVOCATION_CANCELLED',
   'HOST_NOT_RUNNING',
   'HOST_STOPPING',
   'SYSTEM',
@@ -57,3 +58,8 @@ export const SHUTDOWN_GRACE_MS = 10_000;
 export const PAIR_TOKEN_TTL_MS = 5 * 60_000;
 export const RECONNECT_BASE_MS = 1000;
 export const RECONNECT_CAP_MS = 30_000;
+// 取消排队中调用：确定尚未执行，可安全重试（与执行中取消共用 INVOCATION_CANCELLED，message 区分）
+export const INVOCATION_CANCELLED_QUEUED_MESSAGE = '调用在排队中被取消，尚未执行，可安全重试';
+// 取消执行中调用：宿主发出 cancel 后等执行器关闭临时页并以 INVOCATION_CANCELLED 结算的上限；
+// 超时如实报「未确认」，不谎报成功（ADR-0020）
+export const CANCEL_CONFIRM_MS = 5000;

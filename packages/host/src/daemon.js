@@ -8,7 +8,8 @@ import os from 'node:os';
 import { WebSocketServer } from 'ws';
 import {
   DEFAULT_PORT, HOST_VERSION, RESULT_LIMIT_BYTES, DEFAULT_CONCURRENCY,
-  OFFLINE_GRACE_MS, PAIR_TOKEN_TTL_MS, SHUTDOWN_GRACE_MS,
+  OFFLINE_GRACE_MS, PAIR_TOKEN_TTL_MS, SHUTDOWN_GRACE_MS, CANCEL_CONFIRM_MS,
+  INVOCATION_CANCELLED_QUEUED_MESSAGE,
   isVersionCompatible, versionIncompatibleReason,
 } from './protocol.js';
 import { pairPageHtml } from './pair-page.js';
@@ -111,8 +112,9 @@ function describeOne(query, { caps, allCaps, anyOffline, incompatible }) {
   return { ok: true, ...fullView(hits[0]) };
 }
 
-export async function createDaemon({ port = DEFAULT_PORT, stateDir = defaultStateDir(), onStop = () => {}, stopGraceMs = SHUTDOWN_GRACE_MS } = {}) {
+export async function createDaemon({ port = DEFAULT_PORT, stateDir = defaultStateDir(), onStop = () => {}, stopGraceMs = SHUTDOWN_GRACE_MS, cancelConfirmMs = CANCEL_CONFIRM_MS } = {}) {
   const state = {
+    hostSessionId: crypto.randomBytes(16).toString('hex'), // 本次宿主进程的会话标识（ADR-0020）
     credentials: new Map(), // token -> { name, browser, createdAt }
     pairTokens: new Map(),  // token -> expiresAt
     pendingPairs: new Map(), // token -> { expiresAt }（页面已确认、等扩展认领）
@@ -226,6 +228,23 @@ export async function createDaemon({ port = DEFAULT_PORT, stateDir = defaultStat
         case 'hello': return handleHello(ws, msg);
         case 'result': return handleResult(msg);
         case 'invoke_error': return handleInvokeError(msg);
+        case 'query_tasks':
+          if (!ws.__executor) return send(ws, { type: 'error', code: 'UNAUTHORIZED', message: '未认证连接不能查询任务' });
+          return send(ws, { type: 'tasks', requestId: msg.requestId, tasks: listTasks() });
+        case 'cancel_invocations':
+          if (!ws.__executor) return send(ws, { type: 'error', code: 'UNAUTHORIZED', message: '未认证连接不能取消调用' });
+          return send(ws, {
+            type: 'cancel_result',
+            requestId: msg.requestId,
+            result: await cancelInvocations(msg.ids),
+          });
+        case 'cancel_queued':
+          if (!ws.__executor) return send(ws, { type: 'error', code: 'UNAUTHORIZED', message: '未认证连接不能清空排队' });
+          return send(ws, {
+            type: 'cancel_result',
+            requestId: msg.requestId,
+            result: cancelQueued(),
+          });
         case 'capabilities': return; // 由 queryCapabilities 的临时 listener 处理
         case 'pong': return;
         default:
@@ -275,7 +294,7 @@ export async function createDaemon({ port = DEFAULT_PORT, stateDir = defaultStat
     state.pairedByToken.set(msg.token, { name });
     saveCredentials();
     log('paired', name);
-    send(ws, { type: 'paired', credential, name, hostVersion: HOST_VERSION });
+    send(ws, { type: 'paired', credential, name, hostVersion: HOST_VERSION, hostSessionId: state.hostSessionId });
   }
 
   function handleHello(ws, msg) {
@@ -315,7 +334,7 @@ export async function createDaemon({ port = DEFAULT_PORT, stateDir = defaultStat
     // 反查：ws -> executor（闭包绑定）
     bindExecutor(ws, executor);
     log('executor_online', rec.name);
-    send(ws, { type: 'hello_ok', name: rec.name, hostVersion: HOST_VERSION });
+    send(ws, { type: 'hello_ok', name: rec.name, hostVersion: HOST_VERSION, hostSessionId: state.hostSessionId });
     pumpQueue(executor);
   }
 
@@ -465,6 +484,7 @@ export async function createDaemon({ port = DEFAULT_PORT, stateDir = defaultStat
       const pending = {
         id, capability, name: cap.name, params, executor, resolve,
         timer: null, graceTimer: null, dispatched: false, timeoutSeconds: cap.timeoutSeconds ?? 30,
+        queuedAt: Date.now(), startedAt: null, cancelWaiters: [],
       };
       state.pending.set(id, pending);
       executor.queue.push(pending);
@@ -476,6 +496,7 @@ export async function createDaemon({ port = DEFAULT_PORT, stateDir = defaultStat
     while (executor.online && executor.running < executor.concurrency && executor.queue.length > 0) {
       const pending = executor.queue.shift();
       pending.dispatched = true;
+      pending.startedAt = Date.now();
       executor.running++;
       pending.timer = setTimeout(() => {
         finish(pending.id, { ok: false, error: { code: 'TIMEOUT', message: `能力执行超过超时上限` } });
@@ -494,7 +515,98 @@ export async function createDaemon({ port = DEFAULT_PORT, stateDir = defaultStat
     if (pending.dispatched) pending.executor.running = Math.max(0, pending.executor.running - 1);
     else pending.executor.queue = pending.executor.queue.filter((p) => p.id !== id);
     pumpQueue(pending.executor);
+    // 等确认的取消命令在调用收场这一刻拿到结局：拿到 INVOCATION_CANCELLED 才算取消成功
+    const waiters = pending.cancelWaiters ?? [];
+    pending.cancelWaiters = [];
+    for (const cb of waiters) cb(reply);
     pending.resolve(reply);
+  }
+
+  // ---- 任务视图与取消（ADR-0020）----
+  // 只暴露排队/执行中的调用元信息，不含 params：列出任务不需要把参数敞开给界面或旁观终端。
+  function listTasks({ browser } = {}) {
+    const out = [];
+    for (const p of state.pending.values()) {
+      if (browser && p.executor.name !== browser && p.executor.browser !== browser) continue;
+      const task = {
+        id: p.id,
+        capability: p.capability,
+        executor: p.executor.name,
+        state: p.dispatched ? 'running' : 'queued',
+        queuedAt: p.queuedAt,
+      };
+      if (p.dispatched) task.startedAt = p.startedAt;
+      out.push(task);
+    }
+    out.sort((a, b) => a.queuedAt - b.queuedAt);
+    return out;
+  }
+
+  // 等执行器确认结算该调用。取消返回时目标调用必须已经收场，原 run 也在同一刻拿到
+  // INVOCATION_CANCELLED；执行器 5 秒内没确认就如实说「未确认」，不能谎报成功。
+  function waitCancelOutcome(pending) {
+    return new Promise((resolve) => {
+      let settled = false;
+      const waiter = (reply) => {
+        const cancelled = reply?.ok === false && reply.error?.code === 'INVOCATION_CANCELLED';
+        done(cancelled
+          ? { id: pending.id, cancelled: true }
+          : { id: pending.id, cancelled: false, reason: 'not_found' });
+      };
+      const timer = setTimeout(() => {
+        const idx = pending.cancelWaiters.indexOf(waiter);
+        if (idx >= 0) pending.cancelWaiters.splice(idx, 1);
+        done({ id: pending.id, cancelled: false, reason: 'unconfirmed' });
+      }, cancelConfirmMs);
+      const done = (result) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(result);
+      };
+      pending.cancelWaiters.push(waiter);
+    });
+  }
+
+  async function cancelOne(id) {
+    const pending = state.pending.get(id);
+    if (!pending) return { id, cancelled: false, reason: 'not_found' };
+    if (!pending.dispatched) {
+      finish(id, {
+        ok: false,
+        error: { code: 'INVOCATION_CANCELLED', message: INVOCATION_CANCELLED_QUEUED_MESSAGE },
+      });
+      return { id, cancelled: true };
+    }
+    if (!pending.executor.online || !pending.executor.ws)
+      return { id, cancelled: false, reason: 'unconfirmed' };
+    const outcome = waitCancelOutcome(pending);
+    send(pending.executor.ws, { type: 'cancel', id, reason: 'cancelled' });
+    return outcome;
+  }
+
+  // 逐项返回：失效的 id 归为 not_found 而不整体报错，方便照着过期列表批量取消。
+  async function cancelInvocations(ids) {
+    const list = Array.isArray(ids) ? ids.map((x) => String(x)) : [];
+    const unique = [...new Set(list)];
+    const results = await Promise.all(unique.map((id) => cancelOne(id)));
+    const byId = new Map(results.map((r) => [r.id, r]));
+    return list.map((id) => byId.get(id));
+  }
+
+  function cancelQueued({ browser } = {}) {
+    const targets = [...state.pending.values()]
+      .filter((p) => !p.dispatched && (!browser || p.executor.name === browser || p.executor.browser === browser))
+      .sort((a, b) => a.queuedAt - b.queuedAt);
+    const ids = [];
+    for (const p of targets) {
+      ids.push(p.id);
+      finish(p.id, {
+        ok: false,
+        error: { code: 'INVOCATION_CANCELLED', message: INVOCATION_CANCELLED_QUEUED_MESSAGE },
+      });
+    }
+    return { cancelled: ids.length, ids };
   }
 
   function handleResult(msg) {
@@ -549,11 +661,16 @@ export async function createDaemon({ port = DEFAULT_PORT, stateDir = defaultStat
     const deadline = Date.now() + stopGraceMs;
     const inFlight = () => [...state.pending.values()].some((p) => p.dispatched);
     while (Date.now() < deadline && inFlight()) await new Promise((r) => setTimeout(r, 50));
-    for (const pending of [...state.pending.values()])
+    // 期满仍没结果的在途调用：发取消让执行器硬终止（关闭临时页、清定时器与导航监听），
+    // 调用结果仍按「结果未知」收场——用户停宿主时已经太晚，不能替调用方断言"没执行"
+    for (const pending of [...state.pending.values()]) {
+      if (pending.dispatched && pending.executor.ws)
+        send(pending.executor.ws, { type: 'cancel', id: pending.id, reason: 'shutdown' });
       finish(pending.id, {
         ok: false,
         error: { code: 'EXECUTOR_OFFLINE', message: '宿主停止时调用仍未完成。结果未知：副作用可能已发生，请勿盲目重试写操作' },
       });
+    }
     await new Promise((r) => setTimeout(r, 80)); // 让 shutting_down 帧飞出去再断
     // 主动收起连接，别指望"进程马上就退了"：执行器要靠这次 close 才知道可以走
     // host_stopped 的加速重连（扩展侧只在收到 close 后才安排重试）。
@@ -577,6 +694,9 @@ export async function createDaemon({ port = DEFAULT_PORT, stateDir = defaultStat
     capabilityList,
     describeCapabilities,
     runCapability,
+    tasks: listTasks,
+    cancelInvocations,
+    cancelQueued,
     createPairToken,
     requestStop,
     isStopping: () => state.stopping,

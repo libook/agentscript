@@ -2,6 +2,10 @@
 export const DEFAULT_PORT = 19420;
 export const RESULT_LIMIT_BYTES = 1024 * 1024;
 export const DEFAULT_CONCURRENCY = 4;
+// 取消执行中调用：宿主发 cancel 后执行器关闭临时页、以 INVOCATION_CANCELLED 结算（ADR-0020）。
+// 排队中取消的 message 在宿主侧（确定未执行，可安全重试）；这里是执行中取消的 message。
+export const INVOCATION_CANCELLED_RUNNING_MESSAGE = '调用执行中被取消：临时页面已强制关闭，副作用可能已发生；写操作请先人工确认后再重试';
+
 // 宿主被用户主动停止后：这段时间内加快重连，好让"停掉后马上又用"的那条命令接得上（ADR-0008）
 export const HOST_STOPPED_RETRY_MS = 5_000;
 export const HOST_STOPPED_FAST_MS = 3 * 60_000;

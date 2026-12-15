@@ -491,3 +491,231 @@ test('不兼容执行器重连兼容版本后恢复 online', async (t) => {
   assert.equal(s.extensionVersion, HOST_VERSION);
   ws.close();
 });
+
+// ---- 任务与取消（ADR-0020）----
+
+test('握手：paired 与 hello_ok 下发同一个 hostSessionId，不同宿主进程不同', async (t) => {
+  const daemon = await startDaemon(t);
+  const { paired, hello } = await pairedExecutor(daemon);
+  assert.match(paired.hostSessionId, /^[0-9a-f]{32}$/);
+  assert.equal(hello.hostSessionId, paired.hostSessionId);
+  assert.equal(daemon.state.hostSessionId, paired.hostSessionId);
+
+  const other = await startDaemon(t);
+  const second = await pairedExecutor(other);
+  assert.notEqual(second.hello.hostSessionId, paired.hostSessionId, '宿主每次进程启动都要生成新的会话标识');
+});
+
+test('tasks：列出排队中与执行中调用，按入队时间排序，不含参数；--browser 过滤', async (t) => {
+  const daemon = await startDaemon(t);
+  const { ws } = await pairedExecutor(daemon, { concurrency: 1 });
+  const p1 = daemon.runCapability('get-item', { id: 'a' });
+  const inv1 = await nextMsg(ws);
+  const p2 = daemon.runCapability('get-item', { id: 'b' });
+  await new Promise((r) => setTimeout(r, 50)); // 等第二个调用异步寻址并入队
+
+  const tasks = daemon.tasks();
+  assert.equal(tasks.length, 2);
+  assert.deepEqual(Object.keys(tasks[0]).sort(), ['capability', 'executor', 'id', 'queuedAt', 'startedAt', 'state']);
+  assert.equal(tasks[0].id, inv1.id);
+  assert.equal(tasks[0].capability, '/get-item');
+  assert.equal(tasks[0].executor, 'chrome');
+  assert.equal(tasks[0].state, 'running');
+  assert.equal(typeof tasks[0].queuedAt, 'number');
+  assert.equal(typeof tasks[0].startedAt, 'number');
+  assert.ok(tasks[0].startedAt >= tasks[0].queuedAt);
+  assert.equal('params' in tasks[0], false, '任务列表不得暴露调用参数');
+
+  assert.deepEqual(Object.keys(tasks[1]).sort(), ['capability', 'executor', 'id', 'queuedAt', 'state']);
+  assert.equal(tasks[1].state, 'queued');
+  assert.equal('startedAt' in tasks[1], false);
+  assert.ok(tasks[1].queuedAt >= tasks[0].queuedAt);
+
+  assert.equal(daemon.tasks({ browser: 'chrome' }).length, 2);
+  assert.equal(daemon.tasks({ browser: 'firefox' }).length, 0);
+
+  ws.send(JSON.stringify({ type: 'result', id: inv1.id, result: 1 }));
+  const inv2 = await nextMsg(ws);
+  assert.equal(inv2.type, 'invoke');
+  ws.send(JSON.stringify({ type: 'result', id: inv2.id, result: 2 }));
+  assert.deepEqual(await p1, { ok: true, result: 1 });
+  assert.deepEqual(await p2, { ok: true, result: 2 });
+  assert.deepEqual(daemon.tasks(), []);
+});
+
+test('cancel 排队中：直接以 INVOCATION_CANCELLED（未执行可重试）结算；失效 id 幂等返回 not_found', async (t) => {
+  const daemon = await startDaemon(t);
+  const { ws } = await pairedExecutor(daemon, { concurrency: 1 });
+  const p1 = daemon.runCapability('get-item', { id: 'a' });
+  const inv1 = await nextMsg(ws);
+  const p2 = daemon.runCapability('get-item', { id: 'b' });
+  await new Promise((r) => setTimeout(r, 50));
+  const queuedId = daemon.tasks().find((task) => task.state === 'queued').id;
+
+  const results = await daemon.cancelInvocations([queuedId, 'no-such-id']);
+  assert.deepEqual(results, [
+    { id: queuedId, cancelled: true },
+    { id: 'no-such-id', cancelled: false, reason: 'not_found' },
+  ]);
+  const r2 = await p2;
+  assert.equal(r2.ok, false);
+  assert.equal(r2.error.code, 'INVOCATION_CANCELLED');
+  assert.match(r2.error.message, /未执行/);
+  assert.match(r2.error.message, /可安全重试/);
+
+  // 再次取消已结束的 id：幂等 not_found，不报错
+  assert.deepEqual(await daemon.cancelInvocations([queuedId]), [{ id: queuedId, cancelled: false, reason: 'not_found' }]);
+  assert.deepEqual(daemon.tasks().map((task) => task.id), [inv1.id]);
+
+  ws.send(JSON.stringify({ type: 'result', id: inv1.id, result: 'ok' }));
+  assert.deepEqual(await p1, { ok: true, result: 'ok' });
+});
+
+test('cancel 执行中：发 cancel(reason=cancelled) 并等执行器以 INVOCATION_CANCELLED 结算后才返回', async (t) => {
+  const daemon = await startDaemon(t);
+  const { ws } = await pairedExecutor(daemon);
+  const runP = daemon.runCapability('get-item', { id: 'a' });
+  const invoke = await nextMsg(ws);
+
+  let cancelResolved = false;
+  const cancelP = daemon.cancelInvocations([invoke.id]).then((r) => { cancelResolved = true; return r; });
+  const cancelMsg = await nextMsg(ws);
+  assert.equal(cancelMsg.type, 'cancel');
+  assert.equal(cancelMsg.id, invoke.id);
+  assert.equal(cancelMsg.reason, 'cancelled');
+
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(cancelResolved, false, '执行器未确认前取消命令不得返回成功');
+  assert.equal(daemon.tasks().length, 1, '确认前调用仍在任务列表里');
+
+  ws.send(JSON.stringify({
+    type: 'invoke_error', id: invoke.id, code: 'INVOCATION_CANCELLED',
+    message: '调用执行中被取消：临时页面已强制关闭',
+  }));
+  assert.deepEqual(await cancelP, [{ id: invoke.id, cancelled: true }]);
+  const runRes = await runP;
+  assert.equal(runRes.ok, false);
+  assert.equal(runRes.error.code, 'INVOCATION_CANCELLED');
+  assert.match(runRes.error.message, /页面已强制关闭/);
+  assert.equal(daemon.tasks().length, 0);
+});
+
+test('cancel 执行中：执行器 5 秒内未确认 → 如实报未确认，不谎报成功；调用仍可正常收场', async (t) => {
+  const daemon = await createDaemon({ port: 0, stateDir: null, cancelConfirmMs: 80 });
+  t.after(() => daemon.close());
+  const { ws } = await pairedExecutor(daemon);
+  const runP = daemon.runCapability('get-item', { id: 'a' });
+  const invoke = await nextMsg(ws);
+  const cancelP = daemon.cancelInvocations([invoke.id]);
+  assert.equal((await nextMsg(ws)).type, 'cancel');
+  assert.deepEqual(await cancelP, [{ id: invoke.id, cancelled: false, reason: 'unconfirmed' }]);
+  // 调用仍在：之后正常交结果应成功
+  assert.equal(daemon.tasks()[0].state, 'running');
+  ws.send(JSON.stringify({ type: 'result', id: invoke.id, result: 'done' }));
+  assert.deepEqual(await runP, { ok: true, result: 'done' });
+});
+
+test('cancel 执行中：执行器已离线（无法送达）→ 如实报未确认', async (t) => {
+  const daemon = await startDaemon(t);
+  const { ws } = await pairedExecutor(daemon);
+  const runP = daemon.runCapability('get-item', { id: 'a' });
+  const invoke = await nextMsg(ws);
+  ws.close();
+  await new Promise((r) => setTimeout(r, 50)); // 等宿主感知离线（仍在 10s 宽限内，pending 未收场）
+  assert.deepEqual(await daemon.cancelInvocations([invoke.id]), [{ id: invoke.id, cancelled: false, reason: 'unconfirmed' }]);
+  // 清理宽限定时器与未决调用，避免测试进程被挂住
+  const pend = daemon.state.pending.get(invoke.id);
+  if (pend) { clearTimeout(pend.timer); clearTimeout(pend.graceTimer); }
+  daemon.state.pending.clear();
+  void runP;
+});
+
+test('cancel --queued：只清空未派发队列，不碰执行中；返回数量与 ids（按入队顺序）', async (t) => {
+  const daemon = await startDaemon(t);
+  const { ws } = await pairedExecutor(daemon, { concurrency: 1 });
+  const p1 = daemon.runCapability('get-item', { id: 'a' });
+  const inv1 = await nextMsg(ws);
+  const p2 = daemon.runCapability('get-item', { id: 'b' });
+  const p3 = daemon.runCapability('get-item', { id: 'c' });
+  await new Promise((r) => setTimeout(r, 60));
+  const before = daemon.tasks();
+  const queuedIds = before.filter((x) => x.state === 'queued').map((x) => x.id);
+  assert.equal(queuedIds.length, 2);
+
+  assert.deepEqual(daemon.cancelQueued({ browser: 'firefox' }), { cancelled: 0, ids: [] });
+  assert.deepEqual(daemon.cancelQueued({ browser: 'chrome' }), { cancelled: 2, ids: queuedIds });
+
+  for (const p of [p2, p3]) {
+    const r = await p;
+    assert.equal(r.error.code, 'INVOCATION_CANCELLED');
+    assert.match(r.error.message, /排队中.*未执行/);
+  }
+  assert.deepEqual(daemon.tasks().map((x) => [x.id, x.state]), [[inv1.id, 'running']], '执行中的调用不受清空排队影响');
+
+  ws.send(JSON.stringify({ type: 'result', id: inv1.id, result: 'still running' }));
+  assert.deepEqual(await p1, { ok: true, result: 'still running' });
+});
+
+test('stop 期满：对未完成在途调用发 cancel(shutdown) 硬终止，结果仍按 EXECUTOR_OFFLINE「结果未知」', async (t) => {
+  const daemon = await createDaemon({ port: 0, stateDir: null, stopGraceMs: 120 });
+  t.after(() => daemon.close());
+  const { ws } = await pairedExecutor(daemon);
+  const runP = daemon.runCapability('get-item', { id: 'a' });
+  const invoke = await nextMsg(ws);
+  daemon.requestStop();
+  assert.equal((await nextMsg(ws)).type, 'shutting_down');
+  const cancelMsg = await nextMsg(ws);
+  assert.equal(cancelMsg.type, 'cancel');
+  assert.equal(cancelMsg.id, invoke.id);
+  assert.equal(cancelMsg.reason, 'shutdown');
+  const r = await runP;
+  assert.equal(r.error.code, 'EXECUTOR_OFFLINE');
+  assert.match(r.error.message, /结果未知/);
+});
+
+test('未认证连接不能查询任务或取消调用', async (t) => {
+  const daemon = await startDaemon(t);
+  const ws = await openWs(daemon.port);
+  ws.send(JSON.stringify({ type: 'query_tasks', requestId: 'r1' }));
+  const a = await nextMsg(ws);
+  assert.equal(a.type, 'error');
+  assert.equal(a.code, 'UNAUTHORIZED');
+  ws.send(JSON.stringify({ type: 'cancel_invocations', requestId: 'r2', ids: ['x'] }));
+  assert.equal((await nextMsg(ws)).code, 'UNAUTHORIZED');
+  ws.send(JSON.stringify({ type: 'cancel_queued', requestId: 'r3' }));
+  assert.equal((await nextMsg(ws)).code, 'UNAUTHORIZED');
+  ws.close();
+});
+
+test('执行器连接上的任务查询与取消消息：query_tasks / cancel_invocations / cancel_queued', async (t) => {
+  const daemon = await startDaemon(t);
+  const { ws } = await pairedExecutor(daemon, { concurrency: 1 });
+  const p1 = daemon.runCapability('get-item', { id: 'a' });
+  const inv1 = await nextMsg(ws);
+  const p2 = daemon.runCapability('get-item', { id: 'b' });
+  await new Promise((r) => setTimeout(r, 50));
+
+  ws.send(JSON.stringify({ type: 'query_tasks', requestId: 'q1' }));
+  const q = await nextMsg(ws);
+  assert.equal(q.type, 'tasks');
+  assert.equal(q.requestId, 'q1');
+  assert.equal(q.tasks.length, 2);
+
+  ws.send(JSON.stringify({ type: 'cancel_queued', requestId: 'q2' }));
+  const cq = await nextMsg(ws);
+  assert.equal(cq.type, 'cancel_result');
+  assert.equal(cq.requestId, 'q2');
+  assert.equal(cq.result.cancelled, 1);
+  assert.equal((await p2).error.code, 'INVOCATION_CANCELLED');
+
+  ws.send(JSON.stringify({ type: 'cancel_invocations', requestId: 'q3', ids: [inv1.id] }));
+  const cancelMsg = await nextMsg(ws);
+  assert.equal(cancelMsg.type, 'cancel');
+  assert.equal(cancelMsg.reason, 'cancelled');
+  ws.send(JSON.stringify({ type: 'invoke_error', id: inv1.id, code: 'INVOCATION_CANCELLED', message: '已取消' }));
+  const cr = await nextMsg(ws);
+  assert.equal(cr.type, 'cancel_result');
+  assert.equal(cr.requestId, 'q3');
+  assert.deepEqual(cr.result, [{ id: inv1.id, cancelled: true }]);
+  await p1;
+});

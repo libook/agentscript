@@ -285,3 +285,121 @@ test('CLI 全链路：自动拉起宿主 → pair → 执行器接入 → list �
   assert.equal(relist.code, 0);
   assert.deepEqual(relist.json.result, []);
 });
+test('tasks / cancel / cancel --queued：不自动拉起宿主；全链路逐项取消语义', async (t) => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentscript-tasks-'));
+  const port = 20000 + Math.floor(Math.random() * 20000);
+  const env = { AGENTSCRIPT_STATE_DIR: stateDir, AGENTSCRIPT_PORT: String(port) };
+  t.after(async () => {
+    try {
+      const pid = Number(fs.readFileSync(path.join(stateDir, 'daemon.pid'), 'utf8'));
+      process.kill(pid);
+    } catch {}
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  });
+
+  // 观察/取消类命令不拉起宿主：宿主没运行时报 HOST_NOT_RUNNING（退出码 1），不留 daemon.pid
+  const coldTasks = await cli(['tasks'], env);
+  assert.equal(coldTasks.code, 1);
+  assert.equal(coldTasks.json.error.code, 'HOST_NOT_RUNNING');
+  const coldCancel = await cli(['cancel', 'some-id'], env);
+  assert.equal(coldCancel.code, 1);
+  assert.equal(coldCancel.json.error.code, 'HOST_NOT_RUNNING');
+  const coldQueued = await cli(['cancel', '--queued'], env);
+  assert.equal(coldQueued.code, 1);
+  assert.equal(coldQueued.json.error.code, 'HOST_NOT_RUNNING');
+  const usage = await cli(['cancel'], env);
+  assert.equal(usage.code, 2);
+  assert.equal(usage.json.error.code, 'SYSTEM');
+  assert.equal(fs.existsSync(path.join(stateDir, 'daemon.pid')), false, 'tasks/cancel 不得拉起宿主');
+
+  // 拉起宿主并接入一个 concurrency=1 的模拟执行器
+  assert.equal((await cli(['list'], env)).code, 0);
+  const pair = await cli(['pair'], env);
+  const token = new URLSearchParams(new URL(pair.json.result.url).hash.slice(1)).get('token');
+  const page = new WebSocket(`ws://127.0.0.1:${port}/executor`, { origin: `http://127.0.0.1:${port}` });
+  await once(page, 'open');
+  page.send(JSON.stringify({ type: 'pair', token }));
+  await once(page, 'message');
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/executor`, { origin: 'chrome-extension://testext' });
+  await once(ws, 'open');
+  const msgs = [];
+  const waiters = [];
+  ws.on('message', (raw) => {
+    const m = JSON.parse(raw);
+    if (m.type === 'query_capabilities') {
+      ws.send(JSON.stringify({ type: 'capabilities', requestId: m.requestId, capabilities: [CAP] }));
+      return;
+    }
+    const w = waiters.shift(); if (w) w(m); else msgs.push(m);
+  });
+  const next = () => msgs.length ? Promise.resolve(msgs.shift()) : new Promise((r) => waiters.push(r));
+  ws.send(JSON.stringify({ type: 'pair', token, browser: 'chrome', name: 'chrome' }));
+  const paired = await next();
+  assert.equal(typeof paired.hostSessionId, 'string');
+  ws.send(JSON.stringify({ type: 'hello', credential: paired.credential, version: HOST_VERSION, capabilities: [CAP], concurrency: 1 }));
+  const hello = await next();
+  assert.equal(hello.type, 'hello_ok');
+  assert.equal(hello.hostSessionId, paired.hostSessionId);
+  page.close();
+
+  // 两个调用：第一个执行中，第二个排队
+  const run1P = cli(['run', 'get-item', '--params', '{"id":"1"}'], env);
+  const inv1 = await next();
+  assert.equal(inv1.type, 'invoke');
+  const run2P = cli(['run', 'get-item', '--params', '{"id":"2"}'], env);
+  await new Promise((r) => setTimeout(r, 150));
+
+  const tasks = await cli(['tasks'], env);
+  assert.equal(tasks.code, 0);
+  assert.equal(tasks.json.result.length, 2);
+  const [running, queued] = tasks.json.result;
+  assert.equal(running.id, inv1.id);
+  assert.equal(running.state, 'running');
+  assert.equal(running.capability, '/get-item');
+  assert.equal(running.executor, 'chrome');
+  assert.equal(typeof running.queuedAt, 'number');
+  assert.equal(typeof running.startedAt, 'number');
+  assert.equal(queued.state, 'queued');
+  assert.equal(typeof queued.queuedAt, 'number');
+  assert.equal('startedAt' in queued, false);
+  assert.equal('params' in running, false);
+  assert.equal((await cli(['tasks', '--browser', 'chrome'], env)).json.result.length, 2);
+  assert.deepEqual((await cli(['tasks', '--browser', 'firefox'], env)).json.result, []);
+
+  // 清空排队：只取消未派发的第二个调用
+  const cleared = await cli(['cancel', '--queued'], env);
+  assert.equal(cleared.code, 0);
+  assert.deepEqual(cleared.json, { ok: true, result: { cancelled: 1, ids: [queued.id] } });
+  const run2 = await run2P;
+  assert.equal(run2.code, 1);
+  assert.equal(run2.json.error.code, 'INVOCATION_CANCELLED');
+  assert.match(run2.json.error.message, /未执行/);
+  assert.equal((await cli(['tasks'], env)).json.result.length, 1);
+
+  // 取消执行中：宿主发 cancel；模拟执行器以 INVOCATION_CANCELLED 结算
+  const cancelP = cli(['cancel', inv1.id, 'bogus-id'], env);
+  const cancelMsg = await next();
+  assert.equal(cancelMsg.type, 'cancel');
+  assert.equal(cancelMsg.id, inv1.id);
+  assert.equal(cancelMsg.reason, 'cancelled');
+  ws.send(JSON.stringify({
+    type: 'invoke_error', id: inv1.id, code: 'INVOCATION_CANCELLED',
+    message: '调用执行中被取消：临时页面已强制关闭',
+  }));
+  const cancel = await cancelP;
+  assert.equal(cancel.code, 0);
+  assert.deepEqual(cancel.json, {
+    ok: true,
+    result: [
+      { id: inv1.id, cancelled: true },
+      { id: 'bogus-id', cancelled: false, reason: 'not_found' },
+    ],
+  });
+  const run1 = await run1P;
+  assert.equal(run1.code, 1);
+  assert.equal(run1.json.error.code, 'INVOCATION_CANCELLED');
+  assert.deepEqual((await cli(['tasks'], env)).json.result, []);
+
+  await cli(['stop'], env);
+  ws.close();
+});

@@ -48,6 +48,22 @@ export function handleIpcRequest(req, res, url, daemon, ipcToken) {
     reply({ ok: true, result: daemon.status() });
     return true;
   }
+  // 任务视图与取消是观察/收尾性质：宿主停止过程中仍可用，故放在 isStopping 拦截之前
+  if (url.pathname === '/ipc/tasks' && req.method === 'GET') {
+    reply({ ok: true, result: daemon.tasks({ browser: url.searchParams.get('browser') || undefined }) });
+    return true;
+  }
+  if (url.pathname === '/ipc/cancel' && req.method === 'POST') {
+    readBody(req).then(async (body) => {
+      if (body.queued === true) {
+        reply({ ok: true, result: daemon.cancelQueued({ browser: body.browser || undefined }) });
+        return;
+      }
+      const ids = Array.isArray(body.ids) ? body.ids : [];
+      reply({ ok: true, result: await daemon.cancelInvocations(ids) });
+    }).catch(replyBodyError);
+    return true;
+  }
   // 停止过程中不再接新活：这些调用根本没派发，给一个能安全重试的码（ADR-0008）
   if (daemon.isStopping?.()) {
     reply({ ok: false, error: { code: 'HOST_STOPPING', message: '宿主正在停止，调用未执行，可安全重试（下一条实际命令会自动重新拉起）' } });

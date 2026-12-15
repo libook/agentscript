@@ -2,7 +2,7 @@
 // 依赖注入 browser API 抽象，便于在 Node 中以 mock 测试全流程；
 // 真实环境传 globalThis.chrome / browser。
 import { checkInvocation, urlMatchesPattern, parseScript, matchRegexSource } from '@agentscript/core';
-import { RESULT_LIMIT_BYTES } from './protocol.js';
+import { RESULT_LIMIT_BYTES, INVOCATION_CANCELLED_RUNNING_MESSAGE } from './protocol.js';
 
 // 加载轮询间隔。判定"稳定"需要连续两次读到同一 URL，故实际比页面就绪多花一个间隔。
 const LOAD_POLL_MS = 50;
@@ -24,7 +24,7 @@ export class ExecutionEngine {
 
   // 通道 onInvoke 入口
   async handleInvoke(msg) {
-    if (msg.cancelled) return this.cancel(msg.id);
+    if (msg.cancelled) return this.cancel(msg.id, msg);
     const { id, capability, name, params } = msg;
     // 宿主按能力标识派发；短名兜底只为兼容旧宿主（同一版本两端一起换）
     const scripts = await this.store.list();
@@ -43,7 +43,17 @@ export class ExecutionEngine {
     if (!check.ok) return this.channel.sendError(id, check.error.code, check.error.message);
 
     let tabId = null;
-    const record = { tabId: null, timer: null, cancelled: false };
+    // 取消信号（ADR-0020）：可打断正在等待的加载/执行，且 cancel() 能在 finally 收完页后
+    // 等到 record.done，再按「页面已关闭」结算 INVOCATION_CANCELLED。
+    let rejectCancel;
+    const cancelPromise = new Promise((_, reject) => { rejectCancel = reject; });
+    cancelPromise.catch(() => {}); // 取消的 rejection 由 record.cancelled 统一处理
+    let resolveDone;
+    const done = new Promise((resolve) => { resolveDone = resolve; });
+    const record = {
+      tabId: null, timer: null, cancelled: false, cancelReported: false,
+      stopWatch: null, cancelPromise, rejectCancel, done,
+    };
     this.active.set(id, record);
     // 单一时间预算：页面加载等待与脚本执行共享 @timeout（spec：加载等待计入超时）
     const deadline = Date.now() + script.timeoutSeconds * 1000;
@@ -53,9 +63,10 @@ export class ExecutionEngine {
       tabId = tab.id;
       record.tabId = tabId;
       await this.rememberTab(id, tabId);
+      if (record.cancelled) return;
 
       // 4. 等加载完成
-      await this.waitForLoad(tabId, deadline, check.url);
+      await this.waitForLoad(tabId, deadline, check.url, record);
       if (record.cancelled) return;
 
       // 注入前一刻复核实际 URL
@@ -69,6 +80,7 @@ export class ExecutionEngine {
       const wrapped = this.wrapScript(script, params);
       const startedAt = Date.now();
       const watch = this.watchNavigation(tabId, startedAt);
+      record.stopWatch = watch.stop;
       let results;
       try {
         const execPromise = this.api.userScripts.execute({
@@ -107,11 +119,15 @@ export class ExecutionEngine {
     } finally {
       // 7. 无论成败关页
       clearTimeout(record.timer);
-      if (tabId != null) {
-        try { await this.api.tabs.remove(tabId); } catch {}
-        await this.forgetTab(id);
+      try {
+        if (tabId != null) {
+          try { await this.api.tabs.remove(tabId); } catch {}
+          await this.forgetTab(id);
+        }
+      } finally {
+        this.active.delete(id);
+        resolveDone();
       }
-      this.active.delete(id);
     }
   }
 
@@ -215,9 +231,12 @@ export class ExecutionEngine {
   // 报出一个假的 URL_MISMATCH（并发开页时几乎必现）。故要求同时满足：
   //   ① 已离开 about:blank —— 导航确实提交了；
   //   ② 连续两次轮询读到同一 URL —— 不把重定向链的中间页当成终点。
-  async waitForLoad(tabId, deadline, expectedUrl) {
+  async waitForLoad(tabId, deadline, expectedUrl, record) {
     let settledUrl = null;
     while (Date.now() < deadline) {
+      if (record?.cancelled) {
+        const e = new Error('cancelled'); e.code = 'CANCELLED'; throw e;
+      }
       const tab = await this.api.tabs.get(tabId);
       const url = tab.url ?? '';
       const committed = url !== '' && (url !== 'about:blank' || expectedUrl === 'about:blank');
@@ -267,7 +286,7 @@ export class ExecutionEngine {
 
   async waitExecution(promise, deadline, record, navigated) {
     try {
-      return await Promise.race([this.withTimeout(promise, deadline, record), navigated]);
+      return await Promise.race([this.withTimeout(promise, deadline, record), navigated, record.cancelPromise]);
     } finally {
       clearTimeout(record.timer);
     }
@@ -290,9 +309,32 @@ export class ExecutionEngine {
     this.channel.sendError(id, code, message, bytes);
   }
 
-  cancel(id) {
+  // 硬终止（ADR-0020）：置取消标记、停定时器与导航监听、打断等待，等 finally 关掉临时页
+  // 并清完记账后才返回。reason='cancelled' 时（用户取消）在页面关闭后以
+  // INVOCATION_CANCELLED 结算；宿主超时/停止触发的 cancel 由宿主自己收场，这里不发结果。
+  async cancel(id, opts = {}) {
     const record = this.active.get(id);
-    if (record) record.cancelled = true;
+    if (!record) return false;
+    if (!record.cancelled) {
+      record.cancelled = true;
+      clearTimeout(record.timer);
+      record.stopWatch?.();
+      record.rejectCancel?.(Object.assign(new Error('cancelled'), { code: 'CANCELLED' }));
+    }
+    await record.done;
+    if (opts.reason === 'cancelled' && !record.cancelReported) {
+      record.cancelReported = true;
+      await this.channel.sendError?.(id, 'INVOCATION_CANCELLED', opts.message ?? INVOCATION_CANCELLED_RUNNING_MESSAGE);
+    }
+    return true;
+  }
+
+  // 宿主会话丢失（重连到不同 hostSessionId 或宽限到期）：立即硬终止全部执行中调用。
+  // 宿主已丢失 pending，结果无处可投，因此只终止不发送结算。
+  async terminateAll() {
+    const ids = [...this.active.keys()];
+    await Promise.all(ids.map((id) => this.cancel(id, { reason: 'session_lost' })));
+    return ids;
   }
 
   // 孤儿 tab 记账：重连后清理（ADR-0002）。

@@ -534,3 +534,68 @@ test('包裹脚本的失败也是 resolved 包络：不依赖浏览器的 async 
   assert.equal(env.__agsEnvelope, 'error');
   assert.match(env.error, /^__AGENTSCRIPT_PAGE_INCOMPATIBLE__兼容性断言未通过（返回 false）$/);
 });
+// ===== 取消与硬终止（ADR-0020）=====
+
+test('取消执行中调用：关页、清导航监听，等页面关闭后以 INVOCATION_CANCELLED 结算', async (t) => {
+  const { api, channel, engine } = await setup(t, { executeImpl: () => new Promise(() => {}) });
+  const removedAtSend = [];
+  const orig = channel.sendError;
+  channel.sendError = (...args) => { removedAtSend.push(api.calls.removed.length); orig(...args); };
+
+  const running = engine.handleInvoke({ id: 'invCancel', name: 'get-item', params: { id: 'a1' } });
+  while (api.calls.executed.length === 0) await new Promise((r) => setTimeout(r, 5));
+  assert.equal(api.committedListenerCount(), 1);
+
+  assert.equal(await engine.cancel('nope'), false, '不存在的调用返回 false');
+  assert.equal(await engine.cancel('invCancel', { reason: 'cancelled' }), true);
+  await running;
+
+  assert.deepEqual(api.calls.removed, [1]);
+  assert.equal(api.committedListenerCount(), 0);
+  assert.deepEqual(removedAtSend, [1], '必须等临时页关闭后再结算 INVOCATION_CANCELLED');
+  assert.equal(channel.sent[0].type, 'error');
+  assert.equal(channel.sent[0].code, 'INVOCATION_CANCELLED');
+  assert.match(channel.sent[0].message, /页面已强制关闭/);
+  assert.deepEqual(engine.queueSnapshot(), []);
+});
+
+test('宿主超时/停止触发的取消：同样硬终止并关页，但不另发结果或错误', async (t) => {
+  const { api, channel, engine } = await setup(t, { executeImpl: () => new Promise(() => {}) });
+  const running = engine.handleInvoke({ id: 'invTimeoutCancel', name: 'get-item', params: { id: 'a1' } });
+  while (api.calls.executed.length === 0) await new Promise((r) => setTimeout(r, 5));
+
+  assert.equal(await engine.cancel('invTimeoutCancel', { reason: 'timeout' }), true);
+  await running;
+  assert.deepEqual(channel.sent, [], '宿主已按 TIMEOUT/EXECUTOR_OFFLINE 收场，执行器不得再发结果');
+  assert.deepEqual(api.calls.removed, [1]);
+  assert.equal(api.committedListenerCount(), 0);
+});
+
+test('加载阶段取消：不等 @timeout，立刻关页并以 INVOCATION_CANCELLED 结算', async (t) => {
+  const { api, channel, engine } = await setup(t, { loadStatus: 'loading' });
+  const started = Date.now();
+  const running = engine.handleInvoke({ id: 'invLoadCancel', name: 'get-item', params: { id: 'a1' } });
+  while (api.calls.created.length === 0) await new Promise((r) => setTimeout(r, 5));
+  assert.equal(api.calls.executed.length, 0);
+
+  assert.equal(await engine.cancel('invLoadCancel', { reason: 'cancelled' }), true);
+  await running;
+  assert.ok(Date.now() - started < 1500, `不应等到 @timeout（2s），实际 ${Date.now() - started}ms`);
+  assert.deepEqual(api.calls.removed, [1]);
+  assert.equal(channel.sent[0].code, 'INVOCATION_CANCELLED');
+});
+
+test('宿主会话丢失：terminateAll 硬终止全部活跃调用，不发结算', async (t) => {
+  const { api, channel, engine } = await setup(t, { executeImpl: () => new Promise(() => {}) });
+  const a = engine.handleInvoke({ id: 'inv-t1', name: 'get-item', params: { id: 'a1' } });
+  const b = engine.handleInvoke({ id: 'inv-t2', name: 'get-item', params: { id: 'a2' } });
+  while (api.calls.executed.length < 2) await new Promise((r) => setTimeout(r, 5));
+
+  const ids = await engine.terminateAll();
+  await Promise.all([a, b]);
+  assert.deepEqual(ids.sort(), ['inv-t1', 'inv-t2']);
+  assert.deepEqual(channel.sent, []);
+  assert.deepEqual([...api.calls.removed].sort(), [1, 2]);
+  assert.equal(api.committedListenerCount(), 0);
+  assert.deepEqual(engine.queueSnapshot(), []);
+});

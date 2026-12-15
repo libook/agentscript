@@ -26,7 +26,7 @@ test('options.js 引用的每个 id 都在 options.html 里（否则那个控件
 
 test('options.html 的每个 id 都被用到（动态拼接的 tab/panel 除外）', () => {
   // 这两组由 tabEl()/panelEl() 按名字拼出来，不会以字面量出现在 $() 里
-  const dynamic = ['tabScripts', 'tabLog', 'tabSettings', 'panelScripts', 'panelLog', 'panelSettings'];
+  const dynamic = ['tabScripts', 'tabTasks', 'tabLog', 'tabSettings', 'panelScripts', 'panelTasks', 'panelLog', 'panelSettings'];
   // 覆盖层的标题只做 aria-labelledby 的目标，不被 JS 读写
   const labelledBy = ['addTitle', 'approvalTitle', 'importTitle'];
   // 表单里的提交按钮由 form 的 submit 事件驱动，不需要单独绑定
@@ -51,8 +51,8 @@ test('批准卡片默认聚焦「取消」而不是「批准」（回车误批�
 
 // ADR-0013：破坏性操作需要显式意图。静态写死的两个按钮必须初始 disabled，
 // 并且由确认勾选的 change 事件来解锁——反过来（默认可用、点了才问）就等于没有护栏。
-test('清空记录与清除凭据：按钮初始禁用，且由确认勾选解锁', () => {
-  for (const [button, checkbox] of [['clearLog', 'clearLogConfirm'], ['clearCredential', 'clearCredConfirm']]) {
+test('清空记录、清除凭据与清空排队：按钮初始禁用，且由确认勾选解锁', () => {
+  for (const [button, checkbox] of [['clearLog', 'clearLogConfirm'], ['clearCredential', 'clearCredConfirm'], ['clearQueue', 'clearQueueConfirm']]) {
     const tag = new RegExp(`<button id="${button}"[^>]*>`).exec(html);
     assert.ok(tag, `找不到按钮 #${button}`);
     assert.match(tag[0], /\bdisabled\b/, `#${button} 必须初始 disabled`);
@@ -230,4 +230,18 @@ test('批量批准列表的复选框独占一列，选中状态整行可见', ()
   assert.match(js, /select\.className = 'select'/, '复选框要包在独立的选择列里');
   assert.match(js, /wrap\.append\(select, body\)/, '选择列与内容区必须分别挂进行容器');
   assert.match(js, /e\.wrap\.classList\.toggle\('selected', e\.selected\)/, '全选/取消全选也要同步选中高亮');
+});
+
+// 任务标签页（ADR-0020）：排队中可直接取消；执行中取消必须先看副作用提示并勾选确认；
+// 清空排队是危险操作，沿用确认勾选解锁（上面已由护栏覆盖初始禁用与解锁）。
+test('任务标签页：独立标签与面板、执行中取消行内确认、清空排队确认勾选', () => {
+  assert.match(html, /id="tabTasks"[^>]*aria-controls="panelTasks"[^>]*data-tab="tasks"/, '任务标签必须控制自己的面板');
+  assert.match(html, /id="panelTasks"[^>]*role="tabpanel"[^>]*aria-labelledby="tabTasks"/, '任务面板要带正确的可访问性关联');
+  assert.match(js, /const TABS = \['scripts', 'tasks', 'log', 'settings'\]/, '任务页必须加入标签切换');
+  assert.match(js, /if \(name === 'tasks'\) refreshTasks\(\{ force: true \}\)/, '切到任务页要立刻刷新');
+  assert.match(js, /if \(running\) \{\s*confirmingTaskId = task\.id;/, '执行中取消必须先展开行内确认');
+  assert.match(js, /t\('task_cancel_running_text'\)/, '行内确认必须写明副作用可能已发生');
+  assert.match(js, /yes\.disabled = !cb\.checked/, '确认取消按钮要由勾选解锁');
+  assert.match(js, /if \(!cb\.checked\) return;/, '点击确认取消时必须再校验勾选');
+  assert.match(html, /<button id="clearQueue"[^>]*\bdisabled\b[^>]*aria-disabled="true"/, '清空排队按钮必须初始禁用');
 });

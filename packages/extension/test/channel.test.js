@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { ChannelClient, memoryStorage, RECONNECT_CAP_MS } from '../src/channel.js';
-import { parseVersion, isVersionCompatible } from '../src/protocol.js';
+import { parseVersion, isVersionCompatible, INVOCATION_CANCELLED_RUNNING_MESSAGE } from '../src/protocol.js';
 import { InvocationLog } from '../src/invocation-log.js';
 import { createDaemon } from '../../host/src/daemon.js';
 import WebSocket from 'ws';
@@ -406,4 +406,205 @@ test('不兼容恢复：对方升级后下一次握手成功自动回到 online'
   assert.ok((await storage.get(['credential'])).credential, '凭据仍保留');
   await waitFor(() => client.state === 'online', 4000);
   assert.equal(daemon.status()[0].online, true);
+});
+// ---- 任务、取消与会话校验（ADR-0020）----
+
+import os from 'node:os';
+import path from 'node:path';
+
+async function onlineChannel(t, { daemonOptions = {}, clientOptions = {}, concurrency = 4, name = 'chrome' } = {}) {
+  const daemon = await createDaemon({ port: 0, stateDir: null, ...daemonOptions });
+  t.after(() => daemon.close());
+  const storage = clientOptions.storage ?? memoryStorage();
+  const events = [];
+  const client = new ChannelClient({
+    port: daemon.port, WebSocketImpl: OriginWebSocket, browser: name, version: EXT_VERSION,
+    ...clientOptions,
+    storage,
+    onStatus: clientOptions.onStatus ?? ((s) => events.push(['status', s])),
+  });
+  t.after(() => client.stop());
+  await client.start();
+  client.setCapabilities([CAP], concurrency);
+  const token = daemon.createPairToken();
+  const page = new WebSocket(`ws://127.0.0.1:${daemon.port}/executor`, { origin: `http://127.0.0.1:${daemon.port}` });
+  await new Promise((r) => page.on('open', r));
+  page.send(JSON.stringify({ type: 'pair', token }));
+  await new Promise((r) => page.on('message', r));
+  page.close();
+  client.claimPairToken(token);
+  await waitFor(() => client.state === 'online');
+  return { daemon, client, storage, events };
+}
+
+test('任务查询与清空排队：经已认证执行器连接往返；未连接时如实报 offline', async (t) => {
+  const offline = await setup(t);
+  await offline.client.start();
+  assert.deepEqual(await offline.client.listTasks(), { ok: false, reason: 'offline' });
+
+  const { daemon, client } = await onlineChannel(t, { concurrency: 1 });
+  assert.equal(client.hostSessionId, daemon.state.hostSessionId);
+
+  const p1 = daemon.runCapability('get-item', { id: '1' });
+  await waitFor(() => daemon.state.pending.size === 1);
+  const p2 = daemon.runCapability('get-item', { id: '2' });
+  await waitFor(() => daemon.state.pending.size === 2);
+
+  const list = await client.listTasks();
+  assert.equal(list.ok, true);
+  assert.equal(list.tasks.length, 2);
+  assert.equal(list.tasks[0].state, 'running');
+  assert.equal(list.tasks[1].state, 'queued');
+  assert.equal('params' in list.tasks[0], false);
+
+  const cleared = await client.cancelQueued();
+  assert.equal(cleared.ok, true);
+  assert.equal(cleared.result.cancelled, 1);
+  assert.deepEqual(cleared.result.ids, [list.tasks[1].id]);
+  const r2 = await p2;
+  assert.equal(r2.error.code, 'INVOCATION_CANCELLED');
+  assert.match(r2.error.message, /未执行/);
+
+  await client.sendResult(list.tasks[0].id, { done: true });
+  assert.deepEqual(await p1, { ok: true, result: { done: true } });
+});
+
+test('取消执行中调用：通道把 cancel 交给引擎，引擎关闭页面并结算后宿主才返回', async (t) => {
+  let engineCancel = null;
+  const { daemon, client } = await onlineChannel(t, {
+    daemonOptions: { cancelConfirmMs: 300 },
+    clientOptions: {
+      onInvoke: (msg) => {
+        if (!msg.cancelled) return;
+        engineCancel = msg;
+        // 模拟引擎：关闭临时页后再以 INVOCATION_CANCELLED 结算
+        setTimeout(() => {
+          client.sendError(msg.id, 'INVOCATION_CANCELLED', INVOCATION_CANCELLED_RUNNING_MESSAGE);
+        }, 40);
+      },
+    },
+  });
+  const runP = daemon.runCapability('get-item', {});
+  await waitFor(() => daemon.state.pending.size === 1);
+  const id = [...daemon.state.pending.keys()][0];
+  const r = await client.cancelInvocations([id]);
+  assert.deepEqual(r, { ok: true, result: [{ id, cancelled: true }] });
+  assert.equal(engineCancel?.type, 'cancel');
+  assert.equal(engineCancel?.reason, 'cancelled');
+  const runRes = await runP;
+  assert.equal(runRes.error.code, 'INVOCATION_CANCELLED');
+  assert.match(runRes.error.message, /页面已强制关闭/);
+});
+
+test('断联宽限：宽限内重连到同一宿主会话则继续，不终止执行中调用，结果照常补交', async (t) => {
+  let lost = 0;
+  const { daemon, client } = await onlineChannel(t, {
+    clientOptions: { sessionGraceMs: 5000, onSessionLost: () => { lost++; } },
+  });
+  const runP = daemon.runCapability('get-item', {});
+  await waitFor(() => daemon.state.pending.size === 1);
+  const id = [...daemon.state.pending.keys()][0];
+
+  daemon.state.executors.get('chrome').ws.close();
+  await waitFor(() => client.state !== 'online');
+  assert.equal(client.sessionAtRisk, true);
+  await waitFor(() => client.state === 'online', 4500);
+  assert.equal(lost, 0, '同一宿主会话重连不得终止执行中调用');
+  assert.equal(client.sessionAtRisk, false);
+  assert.equal(client.hostSessionId, daemon.state.hostSessionId);
+
+  await client.sendResult(id, { late: true });
+  assert.deepEqual(await runP, { ok: true, result: { late: true } });
+});
+
+test('断联后重连到不同宿主会话：立即终止执行中调用，旧会话 outbox 作废', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentscript-session-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, 'credentials.json'), JSON.stringify({
+    'cred-1': { name: 'chrome', browser: 'chrome', createdAt: new Date().toISOString() },
+  }));
+  const storage = memoryStorage({
+    credential: 'cred-1',
+    outbox: { old: { type: 'result', id: 'old', result: 1 } },
+  });
+  let lost = 0;
+  const daemon1 = await createDaemon({ port: 0, stateDir: dir });
+  const port = daemon1.port;
+  let daemon2 = null;
+  t.after(async () => { await daemon1.close().catch(() => {}); await daemon2?.close().catch(() => {}); });
+
+  const client = new ChannelClient({
+    port, storage, WebSocketImpl: OriginWebSocket, browser: 'chrome', version: EXT_VERSION,
+    sessionGraceMs: 5000, onSessionLost: () => { lost++; },
+  });
+  t.after(() => client.stop());
+  await client.start();
+  client.setCapabilities([CAP], 4);
+  await waitFor(() => client.state === 'online');
+
+  const runP = daemon1.runCapability('get-item', {});
+  await waitFor(() => daemon1.state.pending.size === 1);
+  const pending1 = [...daemon1.state.pending.values()];
+  const sid1 = daemon1.state.hostSessionId;
+
+  // 宿主重启：旧连接断开、同一端口起新会话
+  await daemon1.close();
+  for (const p of pending1) {
+    clearTimeout(p.timer); clearTimeout(p.graceTimer);
+    p.resolve({ ok: false, error: { code: 'SYSTEM', message: 'test cleanup' } });
+  }
+  daemon1.state.pending.clear();
+  await waitFor(() => client.state !== 'online');
+  daemon2 = await createDaemon({ port, stateDir: dir });
+  assert.notEqual(daemon2.state.hostSessionId, sid1);
+
+  await waitFor(() => lost === 1, 5000);
+  await waitFor(() => client.state === 'online', 5000);
+  assert.equal(client.hostSessionId, daemon2.state.hostSessionId);
+  const { outbox } = await storage.get(['outbox']);
+  assert.deepEqual(outbox, {}, '旧会话的补交结果不得带进新会话');
+  void runP;
+});
+
+test('断联宽限到期仍未重连：立即终止扩展端全部执行中调用', async (t) => {
+  let lost = 0;
+  const { daemon, client } = await onlineChannel(t, {
+    clientOptions: { sessionGraceMs: 120, onSessionLost: () => { lost++; } },
+  });
+  const runP = daemon.runCapability('get-item', {});
+  await waitFor(() => daemon.state.pending.size === 1);
+  const pend = [...daemon.state.pending.values()][0];
+
+  client.ws.close(); // 断联
+  await waitFor(() => client.sessionAtRisk, 500);
+  await waitFor(() => lost === 1, 1000);
+
+  clearTimeout(pend.timer); clearTimeout(pend.graceTimer);
+  pend.resolve({ ok: false, error: { code: 'SYSTEM', message: 'test cleanup' } });
+  daemon.state.pending.clear();
+  void runP;
+});
+
+test('收到 shutting_down 不算断联失败：宿主停止流程不触发会话丢失终止', async (t) => {
+  let lost = 0;
+  const { daemon, client } = await onlineChannel(t, {
+    daemonOptions: { stopGraceMs: 80 },
+    clientOptions: { sessionGraceMs: 60, onSessionLost: () => { lost++; } },
+  });
+  daemon.requestStop();
+  await waitFor(() => client.state === 'host_stopped');
+  await new Promise((r) => setTimeout(r, 250));
+  assert.equal(lost, 0);
+  assert.equal(client.sessionAtRisk, false);
+});
+
+test('调用记录：用户取消由执行器以 INVOCATION_CANCELLED 结算，不先记 UNKNOWN', async (t) => {
+  const { client, invLog } = await withLog(t);
+  client.onInvoke = async (msg) => {
+    if (msg.cancelled) await client.sendError(msg.id, 'INVOCATION_CANCELLED', '取消');
+  };
+  await client.handleMessage({ type: 'invoke', id: 'iv-user-cancel', capability: 'agentscript-examples/get-item', params: {} });
+  await client.handleMessage({ type: 'cancel', id: 'iv-user-cancel', reason: 'cancelled' });
+  const [r] = (await invLog.list()).records;
+  assert.equal(r.status, 'INVOCATION_CANCELLED');
 });

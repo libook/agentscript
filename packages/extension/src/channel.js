@@ -15,6 +15,9 @@ export const STOP_WATCHDOG_MS = 15_000;
 // 建连阶段的上限。回环上握手是微秒级，8 秒还没 open 就是出事了（端口被僵尸进程占着、
 // 防火墙丢包）。没有这条上限时会永远停在"正在连接宿主…"，见 connect() 的 lost()。
 export const HANDSHAKE_TIMEOUT_MS = 8000;
+// 宿主断联后的会话宽限（ADR-0020）：与宿主 OFFLINE_GRACE_MS 对齐。宽限内继续重连；
+// 重连到同一宿主会话（hostSessionId 相同）则继续，会话变了或宽限到期就立即终止执行中调用。
+export const SESSION_LOST_GRACE_MS = 10_000;
 
 export function detectBrowser() {
   const ua = globalThis.navigator?.userAgent ?? '';
@@ -39,13 +42,19 @@ export function memoryStorage(initial = {}) {
 }
 
 export class ChannelClient {
-  constructor({ port = 19420, storage, WebSocketImpl = WebSocket, browser = detectBrowser(), version = '', onInvoke, onStatus, onPaired, logger = () => {}, invocationLog = null }) {
+  constructor({ port = 19420, storage, WebSocketImpl = WebSocket, browser = detectBrowser(), version = '', onInvoke, onStatus, onPaired, onSessionLost = null, logger = () => {}, invocationLog = null, sessionGraceMs = SESSION_LOST_GRACE_MS }) {
     this.port = port;
     this.storage = storage;
     this.WebSocketImpl = WebSocketImpl;
     this.browser = browser;
     this.version = version; // 扩展 manifest 版本，hello 时上报；与宿主版本按主/次版本判定兼容（ADR-0019）
     this.hostVersion = '';  // 宿主最近一次在 paired / hello_ok / incompatible 里上报的版本
+    this.hostSessionId = ''; // 宿主本次进程的会话标识（hello_ok 下发，用于断联重连时判断会话是否还在，ADR-0020）
+    this.onSessionLost = onSessionLost;
+    this.sessionGraceMs = sessionGraceMs;
+    this.sessionAtRisk = false;      // 连接断开后处于会话宽限期
+    this.sessionGraceTimer = null;
+    this.shuttingDown = false;       // 当前连接已收到 shutting_down（不算断联失败）
     this.onInvoke = onInvoke ?? (() => {});
     this.onStatus = onStatus ?? (() => {});
     this.onPaired = onPaired ?? (() => {});
@@ -64,6 +73,9 @@ export class ChannelClient {
     this.concurrency = 4;
     this.stopped = false;
     this.onQueryCapabilities = null; // 注入：实时返回能力摘要（ADR-0001 宿主无镜像）
+    // 选项页查询任务/取消控制消息的请求-响应台账（ADR-0020）
+    this.pendingRequests = new Map();
+    this.requestSeq = 0;
   }
 
   async start() {
@@ -78,6 +90,8 @@ export class ChannelClient {
     clearTimeout(this.retryTimer);
     clearTimeout(this.stopWatchdog);
     clearTimeout(this.connectTimer);
+    this.clearSessionGrace();
+    this.failPendingRequests('offline');
     this.ws?.close();
     this.setState('idle');
   }
@@ -89,6 +103,8 @@ export class ChannelClient {
     clearTimeout(this.retryTimer);
     clearTimeout(this.stopWatchdog);
     clearTimeout(this.connectTimer);
+    this.clearSessionGrace();
+    this.failPendingRequests('offline');
     try { this.ws?.close(); } catch { /* 连接可能已经没了 */ }
     this.ws = null;
     try {
@@ -145,6 +161,7 @@ export class ChannelClient {
     // 不兼容状态的自动重试保持原状态，不闪回「正在连接」；手动点击才如实显示尝试过程
     if (!(this.state === 'incompatible' && !manual))
       this.setState(this.inHostStoppedWindow() && !manual ? 'host_stopped' : 'connecting');
+    this.shuttingDown = false; // 新连接尚未收到 shutting_down
     let ws;
     try {
       ws = new this.WebSocketImpl(`ws://127.0.0.1:${this.port}/executor`);
@@ -156,8 +173,12 @@ export class ChannelClient {
     const lost = () => {
       if (this.ws !== ws) return;      // 已经收过场，或已被更新的连接顶替
       this.ws = null;
+      this.failPendingRequests('offline');
       clearTimeout(this.connectTimer);
       if (this.state === 'rejected') return;   // 凭据失效：停止重试，等人重新配对
+      // 在线连接意外断开（不是收到 shutting_down）：启动会话宽限，等重连确认宿主会话是否还在；
+      // 宽限期间不停止执行中的脚本（ADR-0020）。
+      if (!this.stopped && this.state === 'online' && !this.shuttingDown) this.startSessionGrace();
       if (!this.stopped) this.scheduleRetry();
     };
 
@@ -222,11 +243,42 @@ export class ChannelClient {
   }
 
   // 进入版本不兼容：保留凭据（仍有效，不触发重新配对），断开当前连接并排一次自动重试。
+  clearSessionGrace() {
+    clearTimeout(this.sessionGraceTimer);
+    this.sessionGraceTimer = null;
+    this.sessionAtRisk = false;
+  }
+
+  // 断联后保留会话 10 秒：期间自动重连；重连到同一 hostSessionId 就继续，
+  // 会话变了（宿主重启，pending 丢失）或到期仍没重连上，立即硬终止扩展端全部执行中调用。
+  startSessionGrace() {
+    if (this.sessionAtRisk || this.stopped) return;
+    this.sessionAtRisk = true;
+    clearTimeout(this.sessionGraceTimer);
+    this.sessionGraceTimer = setTimeout(() => {
+      this.sessionGraceTimer = null;
+      if (!this.sessionAtRisk) return;
+      this.endHostSession('grace expired').catch((e) => this.log(`endHostSession failed: ${e?.message ?? e}`));
+    }, this.sessionGraceMs);
+    this.log(`host connection lost, holding active invocations for up to ${this.sessionGraceMs}ms`);
+  }
+
+  async endHostSession(reason) {
+    this.clearSessionGrace();
+    this.failPendingRequests('offline');
+    this.log(`host session lost: ${reason}`);
+    try { await this.onSessionLost?.(); }
+    catch (e) { this.log(`onSessionLost failed: ${e?.message ?? e}`); }
+    // 旧宿主的 pending 已经没了，旧会话的结果/错误补交不进新会话，留着只会越积越多
+    try { await this.storage.set({ outbox: {} }); } catch { /* 存储不可用不影响终止执行 */ }
+  }
+
   enterIncompatible(hostVersion) {
     this.hostVersion = typeof hostVersion === 'string' ? hostVersion : '';
     this.hostStoppedUntil = 0;
     clearTimeout(this.stopWatchdog);
     clearTimeout(this.connectTimer);
+    this.failPendingRequests('incompatible');
     this.log(`incompatible with host: host=${this.hostVersion || '?'} extension=${this.version || '?'}`);
     this.setState('incompatible');
     const ws = this.ws;
@@ -241,9 +293,22 @@ export class ChannelClient {
 
   async handleMessage(msg) {
     switch (msg.type) {
-      case 'hello_ok':
+      case 'hello_ok': {
         // 宿主版本也要校验：旧宿主不认识版本校验，仍会回不带 hostVersion 的 hello_ok
         if (!this.hostVersionCompatible(msg.hostVersion)) { this.enterIncompatible(msg.hostVersion); break; }
+        const sessionId = typeof msg.hostSessionId === 'string' ? msg.hostSessionId : '';
+        // 会话宽限期内重连：同一宿主会话→继续会话；会话变了（宿主重启）或没带会话标识→立即终止执行
+        if (this.sessionAtRisk) {
+          if (sessionId !== '' && sessionId === this.hostSessionId) {
+            clearTimeout(this.sessionGraceTimer);
+            this.sessionGraceTimer = null;
+            this.sessionAtRisk = false;
+            this.log('reconnected to the same host session, continuing');
+          } else {
+            await this.endHostSession('host session changed');
+          }
+        }
+        if (sessionId) this.hostSessionId = sessionId;
         this.hostStoppedUntil = 0;
         this.retryDelay = RECONNECT_BASE_MS;
         this.hostVersion = msg.hostVersion;
@@ -253,11 +318,13 @@ export class ChannelClient {
         await this.storage.set({ executorName: msg.name });
         await this.flushOutbox(); // 重连补交在途结果
         break;
+      }
       case 'shutting_down':
         // 用户主动停止了宿主（不是掉线）：显示可解释的状态，并把重连调快（ADR-0008）。
         // 但**不主动断线**——宿主那边还有优雅期，在途调用正等着把结果交回去；
         // 我们先断，结果就无处可投，调用方只能等到一句"结果未知"。
         // 连接由宿主在优雅期满后关闭，onclose 会走 host_stopped 的加速重连。
+        this.shuttingDown = true;
         this.log('host stopped by user');
         this.hostStoppedUntil = Date.now() + HOST_STOPPED_FAST_MS;
         this.setState('host_stopped');
@@ -293,13 +360,71 @@ export class ChannelClient {
         this.send({ type: 'capabilities', requestId: msg.requestId, capabilities: caps });
         break;
       }
+      case 'tasks':
+      case 'cancel_result':
+        this.resolveRequest(msg);
+        break;
       case 'cancel':
-        // 宿主不再等了（它在自己的超时上放弃）。调用可能已经产生副作用，但结果永远
-        // 交不回来——按 UNKNOWN 记，不按错误码记：这不是"失败"，是"不知道"。
-        await this.settleInvocation(msg.id, { status: 'UNKNOWN' });
-        this.onInvoke({ ...msg, cancelled: true });
+        if (msg.reason === 'cancelled') {
+          // 用户取消：由引擎硬终止（关临时页、清定时器与导航监听），关闭后发 INVOCATION_CANCELLED 结算
+          await this.onInvoke({ ...msg, cancelled: true });
+        } else {
+          // 宿主在自身超时/停止上放弃等待：宿主已按 TIMEOUT / EXECUTOR_OFFLINE 收场，
+          // 执行器只负责硬终止，不另发一个宿主不会认的结果；调用记录记 UNKNOWN（不知道结果）
+          await this.settleInvocation(msg.id, { status: 'UNKNOWN' });
+          await this.onInvoke({ ...msg, cancelled: true });
+        }
         break;
     }
+  }
+
+  // ---- 选项页任务视图与取消（ADR-0020）----
+  // 请求-响应走同一条已认证执行器连接；宿主按 requestId 回 tasks / cancel_result。
+  sendRequest(msg, timeoutMs) {
+    if (this.ws?.readyState !== 1) return Promise.resolve({ ok: false, reason: 'offline' });
+    const requestId = `req-${++this.requestSeq}`;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        if (!this.pendingRequests.has(requestId)) return;
+        this.pendingRequests.delete(requestId);
+        resolve({ ok: false, reason: 'timeout' });
+      }, timeoutMs);
+      this.pendingRequests.set(requestId, {
+        resolve: (value) => { clearTimeout(timer); resolve(value); },
+      });
+      this.send({ ...msg, requestId });
+    });
+  }
+
+  resolveRequest(msg) {
+    const waiter = this.pendingRequests.get(msg.requestId);
+    if (!waiter) return;
+    this.pendingRequests.delete(msg.requestId);
+    waiter.resolve(msg);
+  }
+
+  failPendingRequests(reason) {
+    const waiters = [...this.pendingRequests.values()];
+    this.pendingRequests.clear();
+    for (const w of waiters) w.resolve({ ok: false, reason });
+  }
+
+  async listTasks({ timeoutMs = 3000 } = {}) {
+    const r = await this.sendRequest({ type: 'query_tasks' }, timeoutMs);
+    if (r.ok === false) return r;
+    return { ok: true, tasks: Array.isArray(r.tasks) ? r.tasks : [] };
+  }
+
+  async cancelInvocations(ids, { timeoutMs = 8000 } = {}) {
+    const r = await this.sendRequest({ type: 'cancel_invocations', ids }, timeoutMs);
+    if (r.ok === false) return r;
+    return { ok: true, result: Array.isArray(r.result) ? r.result : [] };
+  }
+
+  async cancelQueued({ timeoutMs = 3000 } = {}) {
+    const r = await this.sendRequest({ type: 'cancel_queued' }, timeoutMs);
+    if (r.ok === false) return r;
+    return { ok: true, result: r.result ?? { cancelled: 0, ids: [] } };
   }
 
   // 认领用户已在配对页确认的令牌（扩展侧发起，Origin 为扩展）
@@ -314,7 +439,13 @@ export class ChannelClient {
       let msg; try { msg = JSON.parse(ev.data); } catch { return; }
       await this.handleMessage(msg);
     };
-    ws.onclose = () => { if (this.ws === ws) { this.ws = null; if (!this.stopped && this.state !== 'rejected') this.scheduleRetry(); } };
+    ws.onclose = () => {
+      if (this.ws !== ws) return;
+      this.ws = null;
+      this.failPendingRequests('offline');
+      if (!this.stopped && this.state === 'online' && !this.shuttingDown) this.startSessionGrace();
+      if (!this.stopped && this.state !== 'rejected') this.scheduleRetry();
+    };
     ws.onerror = () => { try { ws.close(); } catch {} };
   }
 

@@ -121,7 +121,7 @@ document.addEventListener('keydown', (e) => {
 
 // ---------- 标签页 ----------
 
-const TABS = ['scripts', 'log', 'settings'];
+const TABS = ['scripts', 'tasks', 'log', 'settings'];
 const tabEl = (name) => $(`tab${name[0].toUpperCase()}${name.slice(1)}`);
 const panelEl = (name) => $(`panel${name[0].toUpperCase()}${name.slice(1)}`);
 
@@ -133,6 +133,7 @@ function selectTab(name, { focus = false } = {}) {
     panelEl(n).hidden = !selected;
   }
   if (focus) tabEl(name).focus();
+  if (name === 'tasks') refreshTasks({ force: true });
   if (name === 'log') refreshLog({ force: true });
   if (name === 'scripts') refreshScripts();
 }
@@ -948,6 +949,162 @@ $('approveSelected').addEventListener('click', async () => {
   await refreshScripts();
 });
 
+// ---------- 任务页（ADR-0020）----------
+// 列出宿主侧排队中与执行中的调用；排队中可直接取消，执行中取消需行内确认（副作用可能已发生）。
+
+let tasksView = { response: null, tasks: [] };
+let tasksSig = '';
+let confirmingTaskId = null;
+
+async function refreshTasks({ force = false } = {}) {
+  if (!force && $('panelTasks').hidden) return;
+  let r;
+  try { r = await api.runtime.sendMessage({ type: 'tasks' }); }
+  catch { r = { ok: false, reason: 'offline' }; }
+  const tasks = r?.ok ? (r.tasks ?? []) : [];
+  if (confirmingTaskId && !tasks.some((task) => task.id === confirmingTaskId && task.state === 'running'))
+    confirmingTaskId = null;
+  const sig = JSON.stringify([r?.ok, r?.reason, tasks, i18n.lang, confirmingTaskId]);
+  tasksView = { response: r, tasks };
+  if (!force && sig === tasksSig) return;
+  tasksSig = sig;
+  renderTasks();
+}
+
+function tasksStatusText(r) {
+  if (r?.ok) return t('tasks_count', { count: tasksView.tasks.length });
+  return t(r?.reason === 'timeout' ? 'tasks_query_timeout' : 'tasks_offline');
+}
+
+function renderTasks() {
+  const { response: r, tasks } = tasksView;
+  $('tasksHint').textContent = tasksStatusText(r);
+  const tbody = $('taskRows');
+  tbody.textContent = '';
+  for (const task of tasks) tbody.appendChild(taskRow(task));
+  $('tasksEmpty').hidden = !r?.ok || tasks.length > 0;
+}
+
+function taskRow(task) {
+  const frag = document.createDocumentFragment();
+  const running = task.state === 'running';
+  const tr = document.createElement('tr');
+
+  const id = document.createElement('td');
+  id.className = 'mono';
+  id.textContent = task.id;
+
+  const cap = document.createElement('td');
+  cap.className = 'mono';
+  cap.textContent = task.capability ?? '—';
+
+  const executor = document.createElement('td');
+  executor.textContent = task.executor ?? '—';
+
+  const state = document.createElement('td');
+  const badge = document.createElement('span');
+  badge.className = running ? 'badge on' : 'badge warn';
+  badge.textContent = running ? t('task_state_running') : t('task_state_queued');
+  state.appendChild(badge);
+
+  const time = document.createElement('td');
+  time.className = 'time';
+  const ts = running ? (task.startedAt ?? task.queuedAt) : task.queuedAt;
+  time.textContent = ts ? fmtTime(ts, i18n.lang) : '—';
+  time.title = ts ? fmtDateTime(ts, i18n.lang) : '';
+
+  const action = document.createElement('td');
+  const cancelBtn = document.createElement('button');
+  cancelBtn.className = running ? 'small danger' : 'small';
+  cancelBtn.textContent = t('task_cancel');
+  cancelBtn.onclick = () => {
+    if (running) {
+      confirmingTaskId = task.id;
+      renderTasks();
+    } else {
+      cancelTask(task.id);
+    }
+  };
+  action.appendChild(cancelBtn);
+  tr.append(id, cap, executor, state, time, action);
+  frag.appendChild(tr);
+
+  if (running && confirmingTaskId === task.id) {
+    const detail = document.createElement('tr');
+    detail.className = 'detail';
+    const cell = document.createElement('td');
+    cell.colSpan = 6;
+    const bar = document.createElement('div');
+    bar.className = 'confirm-bar';
+    const text = document.createElement('p');
+    text.textContent = t('task_cancel_running_text');
+
+    const check = document.createElement('label');
+    check.className = 'confirm';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    const cbLabel = document.createElement('span');
+    cbLabel.textContent = t('task_cancel_running_confirm');
+    check.append(cb, cbLabel);
+
+    const tools = document.createElement('div');
+    tools.className = 'toolbar';
+    const back = document.createElement('button');
+    back.className = 'small';
+    back.textContent = t('task_cancel_back');
+    back.onclick = () => { confirmingTaskId = null; renderTasks(); };
+    const yes = document.createElement('button');
+    yes.className = 'small danger';
+    yes.textContent = t('task_cancel_running_yes');
+    yes.disabled = true;
+    yes.setAttribute('aria-disabled', 'true');
+    cb.onchange = () => {
+      yes.disabled = !cb.checked;
+      yes.setAttribute('aria-disabled', String(!cb.checked));
+    };
+    yes.onclick = async () => {
+      if (!cb.checked) return;
+      confirmingTaskId = null;
+      await cancelTask(task.id);
+    };
+    tools.append(check, back, yes);
+    bar.append(text, tools);
+    cell.appendChild(bar);
+    detail.appendChild(cell);
+    frag.appendChild(detail);
+  }
+  return frag;
+}
+
+async function cancelTask(id) {
+  let r;
+  try { r = await api.runtime.sendMessage({ type: 'cancel_task', id }); }
+  catch { r = { ok: false, reason: 'offline' }; }
+  const item = r?.ok ? (r.result ?? []).find((x) => x.id === id) : null;
+  if (item?.cancelled) $('tasksMsg').textContent = t('task_cancelled', { id });
+  else if (item) $('tasksMsg').textContent = t(item.reason === 'unconfirmed' ? 'task_cancel_unconfirmed' : 'task_not_found', { id });
+  else $('tasksMsg').textContent = t(r?.reason === 'timeout' ? 'tasks_query_timeout' : 'tasks_offline');
+  await refreshTasks({ force: true });
+}
+
+// 清空排队是危险操作：确认勾选解锁，点击时再校验一次（ADR-0013）
+$('clearQueueConfirm').addEventListener('change', (e) => {
+  $('clearQueue').disabled = !e.target.checked;
+  $('clearQueue').setAttribute('aria-disabled', String(!e.target.checked));
+});
+$('clearQueue').addEventListener('click', async () => {
+  if (!$('clearQueueConfirm').checked) return;
+  let r;
+  try { r = await api.runtime.sendMessage({ type: 'clear_queue' }); }
+  catch { r = { ok: false, reason: 'offline' }; }
+  $('clearQueueConfirm').checked = false;
+  $('clearQueue').disabled = true;
+  $('clearQueue').setAttribute('aria-disabled', 'true');
+  if (r?.ok) $('tasksMsg').textContent = t('tasks_cleared', { count: r.result?.cancelled ?? 0 });
+  else $('tasksMsg').textContent = t(r?.reason === 'timeout' ? 'tasks_query_timeout' : 'tasks_offline');
+  await refreshTasks({ force: true });
+});
+
 // ---------- 调用记录 ----------
 
 function statusLabel(status) {
@@ -1408,6 +1565,7 @@ window.addEventListener('beforeunload', (e) => {
     renderStatus();
     renderScripts();
     refreshLog({ force: true });
+    if (!$('panelTasks').hidden) refreshTasks({ force: true });
     if (!$('importOverlay').hidden) renderImportList();
     if (!$('approvalOverlay').hidden && prepared) renderApproval();
   });
@@ -1430,6 +1588,7 @@ window.addEventListener('beforeunload', (e) => {
   await refreshLog({ force: true });
   setInterval(refreshStatus, 3000);
   setInterval(() => refreshLog(), 3000); // 数据变了才重绘（见 refreshLog 的签名判断）
+  setInterval(() => refreshTasks(), 3000); // 仅在任务标签页可见时轮询
 
   // 直达安装（ADR-0009）：横幅按钮打开的页面带 #install，取出后台暂存的源码直接进批准流程
   if (location.hash === '#install') {

@@ -353,6 +353,7 @@ pre.code { background: var(--surface-2); padding: var(--space-3); overflow: auto
 
   <nav class="tabs" role="tablist">
     <button role="tab" id="tabScripts" class="tab" aria-controls="panelScripts" aria-selected="true" data-tab="scripts" data-i18n="tab_scripts"></button>
+    <button role="tab" id="tabTasks" class="tab" aria-controls="panelTasks" aria-selected="false" tabindex="-1" data-tab="tasks" data-i18n="tab_tasks"></button>
     <button role="tab" id="tabLog" class="tab" aria-controls="panelLog" aria-selected="false" tabindex="-1" data-tab="log" data-i18n="tab_log"></button>
     <button role="tab" id="tabSettings" class="tab" aria-controls="panelSettings" aria-selected="false" tabindex="-1" data-tab="settings" data-i18n="tab_settings"></button>
   </nav>
@@ -401,6 +402,31 @@ pre.code { background: var(--surface-2); padding: var(--space-3); overflow: auto
           </div>
         </div>
       </div>
+    </section>
+
+    <section id="panelTasks" class="panel" role="tabpanel" aria-labelledby="tabTasks" hidden>
+      <p class="muted" data-i18n="tasks_desc"></p>
+      <div class="toolbar">
+        <span id="tasksHint" class="faint" role="status"></span>
+        <span class="spacer"></span>
+        <label class="confirm"><input type="checkbox" id="clearQueueConfirm"> <span data-i18n="tasks_clear_queue_confirm"></span></label>
+        <button id="clearQueue" class="danger" disabled aria-disabled="true" data-i18n="tasks_clear_queue"></button>
+      </div>
+      <p id="tasksMsg" class="muted" role="status"></p>
+      <table>
+        <thead>
+          <tr>
+            <th data-i18n="tasks_col_id"></th>
+            <th data-i18n="tasks_col_capability"></th>
+            <th data-i18n="tasks_col_executor"></th>
+            <th data-i18n="tasks_col_state"></th>
+            <th data-i18n="tasks_col_time"></th>
+            <th data-i18n="tasks_col_action"></th>
+          </tr>
+        </thead>
+        <tbody id="taskRows"></tbody>
+      </table>
+      <p id="tasksEmpty" class="muted" hidden data-i18n="tasks_empty"></p>
     </section>
 
     <section id="panelLog" class="panel" role="tabpanel" aria-labelledby="tabLog" hidden>

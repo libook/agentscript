@@ -62,6 +62,25 @@ agentscript run my-shop/order-detail --params '{"orderId":"12345"}'  # 3. 调用
 - 并行 = 同时起多个 `agentscript run` 进程。每个浏览器默认并发 4，超过的自动排队，不会报错，只是慢。步骤间有依赖时按顺序串。
 - 中途某步失败，汇报时写清哪些步骤已经成功、哪一步失败、失败码是什么——写操作尤其不能含糊。
 
+## 查看与取消调用
+
+调用发出后要撤销、或需要看积压情况时：
+
+```bash
+agentscript tasks                          # 列出宿主侧排队中与执行中的调用（按入队时间，不含参数）
+agentscript tasks --browser chrome         # 只看某个执行器
+agentscript cancel 3f2a9c1b                # 取消指定调用；可一次给多个 id
+agentscript cancel --queued                # 清空尚未派发的排队调用（不碰执行中）
+agentscript cancel --queued --browser chrome
+```
+
+- `tasks` 返回 `{"ok":true,"result":[{"id","capability","executor","state":"queued"|"running","queuedAt","startedAt?"}]}`。`queued` 表示还没派发、肯定没执行；`running` 表示执行器正在跑。任务页/列表只存在宿主内存，宿主重启即清空。
+- `tasks` 与 `cancel` 和 `status` 一样**不拉起宿主**：宿主没运行时返回 `HOST_NOT_RUNNING`（退出码 1），先用实际命令（`list`/`run`）把它叫起来。
+- `cancel <id...>` **逐项返回**，顶层 `ok:true`、退出码 0：`[{"id","cancelled":true}]`、`{"id","cancelled":false,"reason":"not_found"}`（已结束或不存在）、`{"id","cancelled":false,"reason":"unconfirmed"}`（执行器在线但 5 秒内没确认，**调用可能还在跑**）。不要整体当失败，逐项看结果。
+- `cancel --queued` 返回 `{"cancelled":数量,"ids":[...]}`，只清排队中，不动执行中。
+- 取消排队中的调用：原 `run` 拿到 `INVOCATION_CANCELLED`，message 说明尚未执行，可安全重试。
+- 取消执行中的调用：宿主要等执行器关闭临时页面并以 `INVOCATION_CANCELLED` 结算后才报 `cancelled:true`；这是**硬终止**，脚本可能已经改了站点数据，写操作请先让用户人工确认。
+
 ## 错误码与处置
 
 | `error.code` | 含义 | 怎么处理 |
@@ -77,8 +96,9 @@ agentscript run my-shop/order-detail --params '{"orderId":"12345"}'  # 3. 调用
 | `RESULT_TOO_LARGE` | 返回值超过 1 MiB | 页面数据太大，需改脚本只返回必要字段 |
 | `EXECUTOR_OFFLINE` | 执行器离线。**看 message 区分两种语义** | 见下 |
 | `EXECUTOR_INCOMPATIBLE` | 扩展与宿主版本不兼容（要求主版本和次版本一致）；或 `list` 时没有任何兼容在线执行器但存在不兼容执行器 | 不要重试；请用户更新扩展或 CLI 使两者版本一致（凭据仍有效，无需重新配对），`agentscript status` 可看 `incompatibleReason` |
+| `INVOCATION_CANCELLED` | 调用被取消。**看 message 区分两种语义** | 排队中取消（message 说尚未执行）→ 可安全重试；执行中取消（message 说临时页已强制关闭、副作用可能已发生）→ 写操作先请用户人工确认，只读可重试 |
 | `EXECUTOR_NOT_FOUND` | `--browser` 指定的名字从未配对过 | 重试无用；用 `agentscript status` 看可用名字，或去掉 `--browser` |
-| `HOST_NOT_RUNNING` | 仅 `status` 会返回：宿主没在跑 | 不是故障，下一条实际命令会自动拉起 |
+| `HOST_NOT_RUNNING` | 宿主没在跑；`status`、`tasks`、`cancel` 不自动拉起 | 不是故障，下一条实际命令（`list`/`run`/`pair`/`unpair`）会自动拉起 |
 | `HOST_STOPPING` | 宿主正在停止，调用未派发 | **未执行**，可安全重试；下一条命令会重新拉起宿主 |
 | `SYSTEM` | 宿主/端口等系统问题 | 请用户查看 `~/.agentscript/daemon.log`（Windows：`%USERPROFILE%\.agentscript\daemon.log`） |
 
