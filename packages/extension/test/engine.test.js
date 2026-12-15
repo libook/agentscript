@@ -75,10 +75,29 @@ function fakeChannel() {
   };
 }
 
-async function setup(t, apiOpts) {
+function scriptWithBody(body) {
+  return SOURCE.replace(/async \(params\) => \(\{ id: params\.id, title: document\.title \}\);\n$/, body + '\n');
+}
+
+// 在 Node 里执行真实包裹脚本：提供最小 document/location mock，
+// 用来验证 wrapScript 的入口形态、断言判定与哨兵映射。
+function runInPage({ document = {} } = {}) {
+  return async ({ js }) => {
+    const u = new URL('https://example.com/items/a1');
+    const location = { href: u.href, protocol: u.protocol, hostname: u.hostname, pathname: u.pathname, search: u.search };
+    try {
+      const result = await new Function('document', 'location', 'code', 'return eval(code);')(document, location, js[0].code);
+      return [{ result }];
+    } catch (e) {
+      return [{ error: String(e) }];
+    }
+  };
+}
+
+async function setup(t, apiOpts, source = SOURCE) {
   const storage = memoryStorage();
   const store = new ScriptStore(storage);
-  const prepared = store.prepare(SOURCE);
+  const prepared = store.prepare(source);
   await store.install(prepared);
   const api = mockApi(apiOpts);
   const channel = fakeChannel();
@@ -165,8 +184,8 @@ test('注入时页面已跳走 → PAGE_NAVIGATED，且 message 带实际地址'
       const u = new URL('https://example.com/login');
       const location = { href: u.href, protocol: u.protocol, hostname: u.hostname, pathname: u.pathname, search: u.search };
       try {
-        await new Function('document', 'location', 'code', 'return eval(code);')({ title: 'T' }, location, js[0].code);
-        return [{ result: '不该跑到这里' }];
+        const result = await new Function('document', 'location', 'code', 'return eval(code);')({ title: 'T' }, location, js[0].code);
+        return [{ result }];
       } catch (e) {
         return [{ error: String(e) }]; // 浏览器就是这么回报的：错误塞在结果里
       }
@@ -305,4 +324,213 @@ test('孤儿 tab：执行中崩溃遗留记账，cleanupOrphans 清理', async (
   await engine.cleanupOrphans();
   const { orphanTabs } = await storage.get(['orphanTabs']);
   assert.deepEqual(orphanTabs, {});
+});
+
+// ===== 兼容性断言（ADR-0018）=====
+// 脚本体可以是 { assertCompatible?, run }：断言通过（严格 === true）才运行主体。
+// 未通过一律 PAGE_INCOMPATIBLE，和脚本自己抛错的 SCRIPT_ERROR 分开。
+
+test('兼容性断言：通过后才运行主体，params 与 this 都能拿到', async (t) => {
+  const doc = { title: 'T', querySelector: (sel) => (sel === 'h1.title' ? { textContent: 'A1' } : null) };
+  const source = scriptWithBody(`({
+    assertCompatible(params) {
+      return params.id === 'a1' && typeof this.run === 'function' && document.querySelector('h1.title') !== null;
+    },
+    run(params) {
+      return { id: params.id, title: document.title, fromEntry: typeof this.assertCompatible === 'function' };
+    },
+  })`);
+  const { api, channel, engine } = await setup(t, { executeImpl: runInPage({ document: doc }) }, source);
+  await engine.handleInvoke({ id: 'invOk', name: 'get-item', params: { id: 'a1' } });
+  assert.equal(channel.sent[0].type, 'result', `实际：${JSON.stringify(channel.sent[0])}`);
+  assert.deepEqual(channel.sent[0].result, { id: 'a1', title: 'T', fromEntry: true });
+  assert.equal(api.calls.created.length, 1);
+  assert.equal(api.calls.executed.length, 1);
+  assert.deepEqual(api.calls.removed, [1]);
+});
+
+test('兼容性断言：可以是 async，轮询等待懒加载节点后返回 true', async (t) => {
+  let hits = 0;
+  const doc = {
+    title: 'T',
+    querySelector() { hits++; return hits >= 3 ? { textContent: 'late' } : null; },
+  };
+  const source = scriptWithBody(`({
+    async assertCompatible() {
+      for (let i = 0; i < 10; i++) {
+        if (document.querySelector('#late')) return true;
+        await new Promise((r) => setTimeout(r, 5));
+      }
+      return false;
+    },
+    run(params) { return { id: params.id, title: document.title }; },
+  })`);
+  const { channel, engine } = await setup(t, { executeImpl: runInPage({ document: doc }) }, source);
+  await engine.handleInvoke({ id: 'invAsync', name: 'get-item', params: { id: 'a1' } });
+  assert.equal(channel.sent[0].type, 'result', `实际：${JSON.stringify(channel.sent[0])}`);
+  assert.deepEqual(channel.sent[0].result, { id: 'a1', title: 'T' });
+});
+
+test('对象形态：省略 assertCompatible 等价于直接运行 run', async (t) => {
+  const source = scriptWithBody(`({
+    run(params) { return { id: params.id, title: document.title }; },
+  })`);
+  const { channel, engine } = await setup(t, { executeImpl: runInPage({ document: { title: 'T' } }) }, source);
+  await engine.handleInvoke({ id: 'invNoAssert', name: 'get-item', params: { id: 'a1' } });
+  assert.equal(channel.sent[0].type, 'result', `实际：${JSON.stringify(channel.sent[0])}`);
+  assert.deepEqual(channel.sent[0].result, { id: 'a1', title: 'T' });
+});
+
+test('函数形态旧脚本完全兼容（等价于只有 run）', async (t) => {
+  const { channel, engine } = await setup(t, { executeImpl: runInPage({ document: { title: '旧脚本' } }) });
+  await engine.handleInvoke({ id: 'invLegacy', name: 'get-item', params: { id: 'a1' } });
+  assert.equal(channel.sent[0].type, 'result', `实际：${JSON.stringify(channel.sent[0])}`);
+  assert.deepEqual(channel.sent[0].result, { id: 'a1', title: '旧脚本' });
+});
+
+// 只有严格 === true 才算通过；其余返回值一律未通过，并客观写出实际返回了什么。
+const NOT_TRUE = [
+  ['返回 false', 'false', '兼容性断言未通过（返回 false）'],
+  ['返回 undefined（忘了 return true）', 'undefined', '兼容性断言未通过（返回 undefined）'],
+  ['返回非布尔值', '"ok"', '兼容性断言未通过（返回 "ok"）'],
+  ['返回 null', 'null', '兼容性断言未通过（返回 null）'],
+  ['返回 0', '0', '兼容性断言未通过（返回 0）'],
+  ['返回对象', '({ a: 1 })', '兼容性断言未通过（返回 {"a":1}）'],
+];
+for (const [label, expr, expected] of NOT_TRUE) {
+  test(`兼容性断言未通过：${label} → PAGE_INCOMPATIBLE，主体不执行`, async (t) => {
+    const doc = { title: 'T' };
+    const source = scriptWithBody(`({
+      assertCompatible: () => (${expr}),
+      run: (params) => { document.ran = true; return { id: params.id, title: document.title }; },
+    })`);
+    const { api, channel, engine } = await setup(t, { executeImpl: runInPage({ document: doc }) }, source);
+    await engine.handleInvoke({ id: 'invNotTrue', name: 'get-item', params: { id: 'a1' } });
+    assert.equal(channel.sent[0].type, 'error', `实际：${JSON.stringify(channel.sent[0])}`);
+    assert.equal(channel.sent[0].code, 'PAGE_INCOMPATIBLE');
+    assert.equal(channel.sent[0].message, expected);
+    assert.equal(doc.ran, undefined, '断言未通过时主体不得执行');
+    assert.deepEqual(api.calls.removed, [1]);
+  });
+}
+
+test('兼容性断言抛出 Error：用其 message 作为原因', async (t) => {
+  const source = scriptWithBody(`({
+    assertCompatible() { throw new Error('页面缺少 h1.title'); },
+    run: () => ({ id: 'a1' }),
+  })`);
+  const { channel, engine } = await setup(t, { executeImpl: runInPage() }, source);
+  await engine.handleInvoke({ id: 'invThrowError', name: 'get-item', params: { id: 'a1' } });
+  assert.equal(channel.sent[0].code, 'PAGE_INCOMPATIBLE');
+  assert.equal(channel.sent[0].message, '页面缺少 h1.title');
+});
+
+test('兼容性断言抛出空 message 的 Error：客观说明未通过，不编原因', async (t) => {
+  for (const code of ["throw new Error('')", "throw new Error('   ')"]) {
+    const source = scriptWithBody(`({
+      assertCompatible() { ${code}; },
+      run: () => ({ id: 'a1' }),
+    })`);
+    const { channel, engine } = await setup(t, { executeImpl: runInPage() }, source);
+    await engine.handleInvoke({ id: 'invEmptyError', name: 'get-item', params: { id: 'a1' } });
+    assert.equal(channel.sent[0].code, 'PAGE_INCOMPATIBLE');
+    assert.equal(channel.sent[0].message, '兼容性断言未通过（抛出了 Error，但没有 message）');
+  }
+});
+
+test('兼容性断言抛出非 Error 值：客观说明未通过并附上抛出值', async (t) => {
+  const cases = [
+    ["throw 'boom'", '兼容性断言未通过（抛出了 "boom"）'],
+    ['throw 42', '兼容性断言未通过（抛出了 42）'],
+    ['throw undefined', '兼容性断言未通过（抛出了 undefined）'],
+  ];
+  for (const [code, expected] of cases) {
+    const source = scriptWithBody(`({
+      assertCompatible() { ${code}; },
+      run: () => ({ id: 'a1' }),
+    })`);
+    const { channel, engine } = await setup(t, { executeImpl: runInPage() }, source);
+    await engine.handleInvoke({ id: 'invThrowValue', name: 'get-item', params: { id: 'a1' } });
+    assert.equal(channel.sent[0].code, 'PAGE_INCOMPATIBLE');
+    assert.equal(channel.sent[0].message, expected);
+  }
+});
+
+test('兼容性断言返回循环引用对象：说明文字不崩（不直接 JSON.stringify）', async (t) => {
+  const source = scriptWithBody(`({
+    assertCompatible() { const o = {}; o.self = o; return o; },
+    run: () => ({ id: 'a1' }),
+  })`);
+  const { channel, engine } = await setup(t, { executeImpl: runInPage() }, source);
+  await engine.handleInvoke({ id: 'invCircular', name: 'get-item', params: { id: 'a1' } });
+  assert.equal(channel.sent[0].code, 'PAGE_INCOMPATIBLE');
+  assert.equal(channel.sent[0].message, '兼容性断言未通过（返回 object）');
+});
+
+// 入口形态错误是"脚本写错了"（SCRIPT_ERROR），不是页面不兼容。
+const BAD_ENTRY = [
+  ['不是函数也不是对象', '42', /必须求值为函数，或 \{ assertCompatible, run \} 对象/, /实际是 42/],
+  ['对象是 null', 'null', /必须求值为函数，或 \{ assertCompatible, run \} 对象/, /实际是 null/],
+  ['对象缺少 run', '({ assertCompatible: () => true })', /run 缺失/],
+  ['run 不是函数', '({ run: "x" })', /run 必须是函数，实际是 "x"/],
+  ['assertCompatible 不是函数', '({ assertCompatible: true, run: () => 1 })', /assertCompatible 必须是函数，实际是 true/],
+];
+for (const [label, body, ...patterns] of BAD_ENTRY) {
+  test(`入口形态错误：${label} → SCRIPT_ERROR 并说明实际形态`, async (t) => {
+    const source = scriptWithBody(body);
+    const { api, channel, engine } = await setup(t, { executeImpl: runInPage() }, source);
+    await engine.handleInvoke({ id: 'invBadEntry', name: 'get-item', params: { id: 'a1' } });
+    assert.equal(channel.sent[0].type, 'error', `实际：${JSON.stringify(channel.sent[0])}`);
+    assert.equal(channel.sent[0].code, 'SCRIPT_ERROR');
+    for (const re of patterns) assert.match(channel.sent[0].message, re);
+    assert.deepEqual(api.calls.removed, [1]);
+  });
+}
+
+test('兼容性断言等待耗尽共享 @timeout → TIMEOUT（不是 PAGE_INCOMPATIBLE）', async (t) => {
+  const source = scriptWithBody(`({
+    assertCompatible: () => new Promise(() => {}),
+    run: () => ({ id: 'a1' }),
+  })`).replace('@timeout 2', '@timeout 1');
+  const { api, channel, engine } = await setup(t, { executeImpl: runInPage() }, source);
+  await engine.handleInvoke({ id: 'invAssertTimeout', name: 'get-item', params: { id: 'a1' } });
+  assert.equal(channel.sent[0].code, 'TIMEOUT');
+  assert.deepEqual(api.calls.removed, [1]);
+});
+
+test('兼容性断言期间页面导航提交 → SCRIPT_ERROR，message 带新地址', async (t) => {
+  const source = scriptWithBody(`({
+    assertCompatible: () => new Promise(() => {}),
+    run: () => ({ id: 'a1' }),
+  })`);
+  // 导航后执行上下文销毁，execute 的 Promise 永不 settle
+  const { api, channel, engine } = await setup(t, { executeImpl: () => new Promise(() => {}) }, source);
+  const running = engine.handleInvoke({ id: 'invAssertNav', name: 'get-item', params: { id: 'a1' } });
+  while (api.calls.executed.length === 0) await new Promise((r) => setTimeout(r, 5));
+  api.emitCommitted({ tabId: 1, url: 'https://example.com/login', timeStamp: Date.now() });
+  await running;
+  assert.equal(channel.sent[0].code, 'SCRIPT_ERROR');
+  assert.match(channel.sent[0].message, /导航/);
+  assert.match(channel.sent[0].message, /当前地址 https:\/\/example\.com\/login/);
+  assert.deepEqual(api.calls.removed, [1]);
+});
+
+// Chrome 对 async 脚本的 Promise rejection 只返回空 result、不填 error（实测）；
+// 包裹脚本必须把成功与失败都变成 resolved 的包络对象，失败才不会在 Chrome 上变成 ok:true/null。
+test('包裹脚本的失败也是 resolved 包络：不依赖浏览器的 async rejection 上报', async (t) => {
+  const source = scriptWithBody(`({
+    assertCompatible() { return false; },
+    run() { return { ran: true }; },
+  })`);
+  const { store } = await setup(t, {}, source);
+  const [script] = await store.list();
+  const engine = new ExecutionEngine({ api: {}, store, channel: {} });
+  const code = engine.wrapScript(script, { id: 'a1' });
+  const env = await new Function('document', 'location', 'code', 'return eval(code);')(
+    { title: 'T' },
+    { href: 'https://example.com/items/a1', protocol: 'https:', hostname: 'example.com', pathname: '/items/a1', search: '' },
+    code,
+  );
+  assert.equal(env.__agsEnvelope, 'error');
+  assert.match(env.error, /^__AGENTSCRIPT_PAGE_INCOMPATIBLE__兼容性断言未通过（返回 false）$/);
 });

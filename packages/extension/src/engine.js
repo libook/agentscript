@@ -10,6 +10,8 @@ const LOAD_POLL_MS = 50;
 // 注入期断言的失败哨兵：脚本自己也可能 throw，用一段够独特的前缀把两者分开。
 // 后面跟的是实际 URL，报错时直接给用户看。
 const NAVIGATED_SENTINEL = '__AGENTSCRIPT_PAGE_NAVIGATED__';
+// 兼容性断言未通过的哨兵：和脚本普通报错分开，映射为 PAGE_INCOMPATIBLE。
+const INCOMPATIBLE_SENTINEL = '__AGENTSCRIPT_PAGE_INCOMPATIBLE__';
 
 export class ExecutionEngine {
   constructor({ api, store, channel, logger = () => {} }) {
@@ -82,16 +84,15 @@ export class ExecutionEngine {
 
       // 6. 结果处理
       const first = Array.isArray(results) ? results[0] : results;
-      if (first?.error) {
-        const detail = String(first.error);
-        // 注入那一刻页面已经不在 @match 里了：这不是脚本的错，重试才有意义
-        if (detail.includes(NAVIGATED_SENTINEL)) {
-          const actual = detail.split(NAVIGATED_SENTINEL)[1].trim();
-          return this.fail(id, 'PAGE_NAVIGATED', `注入时页面已跳走，实际地址 ${actual} 不在 @match 范围内`);
-        }
-        return this.fail(id, 'SCRIPT_ERROR', detail);
-      }
-      const value = first?.result ?? null;
+      if (first?.error) return this.failDetail(id, first.error);
+      const envelope = first?.result;
+      // 包裹脚本把成功/失败都包成 resolved 的包络对象再交回来：Chrome 对 async 脚本的
+      // Promise rejection 只返回空 result、不填 error（实测），不能让失败被报成成功 null。
+      if (envelope && typeof envelope === 'object' && envelope.__agsEnvelope === 'error')
+        return this.failDetail(id, envelope.error);
+      const value = envelope && typeof envelope === 'object' && envelope.__agsEnvelope === 'ok'
+        ? (envelope.value ?? null)
+        : (first?.result ?? null);
       const json = JSON.stringify(value);
       if (json === undefined) return this.fail(id, 'SCRIPT_ERROR', '返回值不可 JSON 序列化');
       const bytes = new TextEncoder().encode(json).length;
@@ -115,10 +116,86 @@ export class ExecutionEngine {
   }
 
   wrapScript(script, params) {
-    // 脚本体约定：async (params) => result。包成 IIFE，返回 Promise 由 userScripts.execute 等待。
+    // 脚本体约定：async (params) => result，或 { assertCompatible?, run } 对象。
     // 入库的是完整 source；执行时重新解析取脚本体，并去掉尾随分号避免 (expr;) 语法错误。
     const body = parseScript(script.source).body.replace(/;\s*$/, '');
-    return `${this.navigationGuard(script.matches)}(${body})(${JSON.stringify(params)})`;
+    const sentinel = JSON.stringify(INCOMPATIBLE_SENTINEL);
+    // 说明实际值用，不直接 JSON.stringify 整个值：循环引用会抛，超长对象会淹没报错。
+    // 所有结果/异常都包进 resolved 的包络对象：Chrome 对 async 脚本的 rejection 只给空
+    // result 不填 error，直接 reject 会让失败在 Chrome 上变成 ok:true / result:null。
+    return `(async () => {
+  try {
+    ${this.navigationGuard(script.matches)}
+    const __agsDescribe = (v) => {
+      if (v === undefined) return 'undefined';
+      if (v === null) return 'null';
+      const t = typeof v;
+      if (t === 'number' || t === 'boolean' || t === 'bigint' || t === 'symbol') return String(v);
+      if (t === 'function') return 'function';
+      let s;
+      try { s = JSON.stringify(v); } catch { s = undefined; }
+      if (s === undefined) return Array.isArray(v) ? 'array' : t === 'string' ? 'string' : 'object';
+      return s.length > 120 ? s.slice(0, 117) + '...' : s;
+    };
+    const __agsIncompatible = (reason) => {
+      throw new Error(${sentinel} + reason);
+    };
+    const __agsEntry = (${body});
+    let __agsRun;
+    let __agsAssert = null;
+    if (typeof __agsEntry === 'function') {
+      __agsRun = __agsEntry;
+    } else if (__agsEntry !== null && typeof __agsEntry === 'object') {
+      if (typeof __agsEntry.run !== 'function') {
+        throw new Error('脚本体必须求值为函数，或 { assertCompatible, run } 对象：run ' +
+          ('run' in __agsEntry ? '必须是函数，实际是 ' + __agsDescribe(__agsEntry.run) : '缺失'));
+      }
+      if ('assertCompatible' in __agsEntry && typeof __agsEntry.assertCompatible !== 'function') {
+        throw new Error('assertCompatible 必须是函数，实际是 ' + __agsDescribe(__agsEntry.assertCompatible));
+      }
+      __agsRun = __agsEntry.run;
+      __agsAssert = 'assertCompatible' in __agsEntry ? __agsEntry.assertCompatible : null;
+    } else {
+      throw new Error('脚本体必须求值为函数，或 { assertCompatible, run } 对象，实际是 ' + __agsDescribe(__agsEntry));
+    }
+    const __agsParams = ${JSON.stringify(params)};
+    if (__agsAssert) {
+      let __agsResult;
+      try {
+        __agsResult = await __agsAssert.call(__agsEntry, __agsParams);
+      } catch (e) {
+        if (e instanceof Error) {
+          const m = typeof e.message === 'string' ? e.message.trim() : '';
+          __agsIncompatible(m || '兼容性断言未通过（抛出了 Error，但没有 message）');
+        }
+        __agsIncompatible('兼容性断言未通过（抛出了 ' + __agsDescribe(e) + '）');
+      }
+      if (__agsResult !== true) {
+        __agsIncompatible('兼容性断言未通过（返回 ' + __agsDescribe(__agsResult) + '）');
+      }
+    }
+    const __agsValue = await __agsRun.call(__agsEntry, __agsParams);
+    return { __agsEnvelope: 'ok', value: __agsValue };
+  } catch (e) {
+    return { __agsEnvelope: 'error', error: e && typeof e.message === 'string' ? e.message : String(e) };
+  }
+})()`;
+  }
+
+  // 把页面返回的错误串映射成协议错误码：兼容性断言未通过、注入期导航、其余脚本报错。
+  failDetail(id, detail) {
+    const text = String(detail ?? '');
+    if (text.includes(INCOMPATIBLE_SENTINEL)) {
+      const idx = text.indexOf(INCOMPATIBLE_SENTINEL);
+      const reason = text.slice(idx + INCOMPATIBLE_SENTINEL.length).trim();
+      return this.fail(id, 'PAGE_INCOMPATIBLE', reason || '兼容性断言未通过');
+    }
+    // 注入那一刻页面已经不在 @match 里了：这不是脚本的错，重试才有意义
+    if (text.includes(NAVIGATED_SENTINEL)) {
+      const actual = text.split(NAVIGATED_SENTINEL)[1].trim();
+      return this.fail(id, 'PAGE_NAVIGATED', `注入时页面已跳走，实际地址 ${actual} 不在 @match 范围内`);
+    }
+    return this.fail(id, 'SCRIPT_ERROR', text);
   }
 
   // 注入期再断言一次实际落点（ADR-0015）。宿主侧那道检查到注入之间有个窗口，

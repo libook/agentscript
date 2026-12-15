@@ -46,16 +46,24 @@
   }
 }
 */
-async (params) => {
-  const title = document.querySelector('h1.title');
-  if (!title) throw new Error('页面没有 h1.title：可能被重定向，或该条目不存在');
-  const price = document.querySelector('.price');
-  return {
-    id: params.id,
-    title: title.textContent.trim(),
-    price: price ? price.textContent.trim() : null,
-  };
-};
+({
+  // 兼容性断言：每次调用先确认页面仍是脚本期待的结构；必须显式 return true 才算通过。
+  assertCompatible() {
+    if (!document.querySelector('h1.title')) {
+      throw new Error('页面没有 h1.title：可能被重定向，或该条目不存在');
+    }
+    return true;
+  },
+  async run(params) {
+    const title = document.querySelector('h1.title');
+    const price = document.querySelector('.price');
+    return {
+      id: params.id,
+      title: title.textContent.trim(),
+      price: price ? price.textContent.trim() : null,
+    };
+  },
+})
 ```
 
 ### 元数据块
@@ -98,7 +106,16 @@ async (params) => {
 
 ### 脚本体
 
-- 元数据块和 schema 块之后的全部内容就是脚本体，必须是一个**函数表达式**：`async (params) => { ... }` 或 `async () => ({ ... })`。不要写 `function main() {}`、`export`、`import`。
+- 元数据块和 schema 块之后的全部内容就是脚本体，形态二选一，都支持同步或异步函数，接收同一份已校验的 `params`，`this` 绑定为入口对象：
+  - **函数表达式**：`async (params) => { ... }` 或 `async () => ({ ... })`，等价于只有 `run`，向后兼容老脚本；
+  - **对象**：`({ assertCompatible?, run })`（写成 `({ ... })` 或 `{ ... }` 对象字面量表达式都行）：`run` 必填且必须是函数；`assertCompatible` 可选，写了就必须是函数。不要写 `function main() {}`、`export`、`import`。
+- 入口形态在**运行时**校验（`agentscript validate` 与安装只静态解析，不执行 JS）：不是函数也不是带 `run` 函数的对象、`run` 缺失/不是函数、`assertCompatible` 不是函数，都得到 `SCRIPT_ERROR`，message 写明实际形态与期望形态。
+- **兼容性断言（`assertCompatible`，ADR-0018）**：每次调用先执行它，确认脚本依赖的页面结构与 Web API 仍成立；只有 `await assertCompatible(params) === true` 才通过，随后才运行 `run`。其余一律 `PAGE_INCOMPATIBLE`，`run` 不执行、页面立刻关闭、不自动重试：
+  - 抛出带 message 的 `Error` → 该 message 原样作为原因。缺元素/接口时优先这样写：`throw new Error('页面缺少 h1.title：站点可能已改版')`；
+  - 抛出空 message 的 `Error`、抛出非 `Error` 值，或返回任何非 `true` 值（`false`、忘了 `return` 的 `undefined`、`null`、字符串、对象等）→ 运行时客观说明「兼容性断言未通过」以及实际抛出/返回了什么，如 `兼容性断言未通过（返回 undefined）`。所以**必须显式 `return true`**，不能只写条件表达式而不返回，也不能靠"没抛错"就算通过。
+  - 可以 `async` 轮询等待懒加载节点；等待与主体共用同一个 `@timeout` 预算（整体超时仍是 `TIMEOUT`，不是 `PAGE_INCOMPATIBLE`），轮询上限要留在 `@timeout` 内。断言期间页面整页导航 → `SCRIPT_ERROR`，message 带新地址。
+  - **只读、轻量**：只查 DOM、查 Web API 是否存在、等待轮询、必要滚动；不提交表单、不调用写接口、不点击会改变状态的按钮。只判断技术适配，不承担业务前置条件（"登录是否过期""订单是否已发货"放在 `run` 里）。
+  - 断言和主体共用同一份批准源码、同一个 `@match` 边界、同一次注入与同一个 `@timeout`；需要额外 URL 时一并写进 `@match`。不做运行时沙箱，两者同权。
 - 返回值必须能 JSON 序列化，整体不超过 1 MiB。返回纯对象或数组，不要返回 DOM 节点、`undefined` 之外的奇怪类型或循环引用。
 - 用 `throw new Error('…')` 报错，message 会原样作为 `SCRIPT_ERROR` 的 message 回到调用方：写清「哪里不对 + 可能原因 + 下一步怎么办」，这是你能给调用方留的最好线索。
 - 运行环境：隔离 world，完整 DOM 读写 + 同源 `fetch`（受页面 CSP/CORS 约束）；**没有 GM_* API**，不能跨域请求，不能读页面 JS 变量，只能读 DOM。
@@ -115,30 +132,40 @@ async (params) => {
 - 等待与超时用同一个 `deadline`，避免"点了但没等到结果"时把已发生的副作用报成失败。
 - 提交按钮只点一次；不要写自动重试逻辑（重试由调用方在明确结果后决定，避免重复提交）。
 
-模板：
+模板（演示用兼容性断言确认表单存在，再做写操作）：
 
 ```js
-async (params) => {
-  const deadline = Date.now() + 8000;
-  let form = null;
-  while (Date.now() < deadline) {
-    form = document.querySelector('form#note-form');
-    if (form) break;
-    await new Promise((r) => setTimeout(r, 100));
-  }
-  if (!form) throw new Error('未找到 form#note-form：页面未加载完，或站点改版');
+({
+  async assertCompatible() {
+    // 只确认页面结构成立；不填表、不提交、不改数据。轮询上限留在 @timeout 内
+    for (let i = 0; i < 50; i++) {
+      if (document.querySelector('form#note-form')) return true;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    throw new Error('页面缺少 form#note-form：站点可能已改版');
+  },
+  async run(params) {
+    const deadline = Date.now() + 8000;
+    let form = null;
+    while (Date.now() < deadline) {
+      form = document.querySelector('form#note-form');
+      if (form) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    if (!form) throw new Error('未找到 form#note-form');
 
-  form.querySelector('textarea[name="note"]').value = params.note;
-  form.querySelector('button[type="submit"]').click();
+    form.querySelector('textarea[name="note"]').value = params.note;
+    form.querySelector('button[type="submit"]').click();
 
-  while (Date.now() < deadline) {
-    const status = document.querySelector('#status')?.textContent ?? '';
-    if (status.startsWith('已保存')) return { submitted: true, status };
-    if (status.includes('失败')) return { submitted: false, status };
-    await new Promise((r) => setTimeout(r, 100));
-  }
-  return { submitted: false, status: '提交后未见结果' };
-};
+    while (Date.now() < deadline) {
+      const status = document.querySelector('#status')?.textContent ?? '';
+      if (status.startsWith('已保存')) return { submitted: true, status };
+      if (status.includes('失败')) return { submitted: false, status };
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    return { submitted: false, status: '提交后未见结果' };
+  },
+})
 ```
 
 ## 校验与常见错误
@@ -169,6 +196,8 @@ agentscript validate path/to/script.agent.js
 | `SCHEMA_*` | Schema 写法有误（`type` 取值非法、`required` 非字符串数组、`pattern` 非法正则等），按 message 指出的位置改 |
 
 校验通过后，仍要提醒用户：选择器是否选得中、页面结构是否如你所见，只有装好实际调用一次才知道；第一次调用建议选只读参数，或先让用户确认。
+
+`agentscript validate` 只做静态解析，不执行 JS，所以查不出入口形态错误和兼容性断言是否通过；这些在调用时暴露：入口形态错误/脚本抛错是 `SCRIPT_ERROR`，兼容性断言未通过是 `PAGE_INCOMPATIBLE`（不要重试，转告用户脚本已不适配当前页面、需要作者更新或停用）。
 
 ## 交付话术
 

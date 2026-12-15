@@ -71,6 +71,7 @@ agentscript run my-shop/order-detail --params '{"orderId":"12345"}'  # 3. 调用
 | `AMBIGUOUS_CAPABILITY` | 短名对应多个脚本，或同一能力在多个浏览器上 | 按 message 列的候选改用完整标识，或加 `--browser <name>` |
 | `URL_MISMATCH` | 入口渲染后不在脚本声明的范围内，或页面被重定向（常见：登录失效跳到登录页） | 看 message 里的实际 URL；登录问题请用户在浏览器里登录后重试 |
 | `PAGE_NAVIGATED` | 检查通过后、脚本开跑前页面又跳走了 | 可重试一次；连续出现说明该页面不稳定，告诉用户 |
+| `PAGE_INCOMPATIBLE` | 脚本自带的兼容性断言未通过：页面可能已改版，脚本不再适配（message 是断言给出的原因或实际返回值/抛出值） | 不要重试；脚本需要作者更新或停用，把 message 里的原因转告用户 |
 | `TIMEOUT` | 超过脚本的 `@timeout` | 可重试一次；仍超时说明页面慢或入口不对 |
 | `SCRIPT_ERROR` | 脚本抛错、页面中途导航、返回值不可序列化 | 读 message；这是脚本侧问题，不要原样反复重试 |
 | `RESULT_TOO_LARGE` | 返回值超过 1 MiB | 页面数据太大，需改脚本只返回必要字段 |

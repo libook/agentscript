@@ -18,9 +18,17 @@ export const NEW_SCRIPT_SKELETON = `// ==AgentScript==
 }
 */
 
-async (params) => {
-  return { title: document.title };
-};
+({
+  // 可选：执行前检查页面结构与 Web API 是否仍符合脚本预期。
+  // 必须显式 return true 才算通过；任何非 true 返回值或抛错都会让调用以 PAGE_INCOMPATIBLE 结束。
+  // 只做只读、轻量的技术适配检查，不提交表单、不调用写接口、不点击会改变状态的按钮。
+  assertCompatible() {
+    return true;
+  },
+  async run(params) {
+    return { title: document.title };
+  },
+})
 `;
 
 // 标识变了 = 这已经不是原来那个脚本。编辑器里改 @name / @namespace 一律确认后

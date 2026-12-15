@@ -40,6 +40,10 @@ _Avoid_: 接口注释
 一个能力的调用接口：参数的 JSON Schema、返回值的 JSON Schema、超时与入口模板。
 _Avoid_: 接口声明, 约定
 
+**兼容性断言（Compatibility Assertion）**:
+脚本中可选的一段检查，由执行器在脚本主体运行之前执行，用来确认脚本所依赖的页面结构与 Web API 在当前页面仍然成立。它只判断技术适配，不承担业务前置条件；只有检查明确通过时才允许主体运行。
+_Avoid_: 适配检查, 前置检查, 健康检查
+
 **入口模板（Entry Template）**:
 带参数占位符的 URL 模板，声明一次调用应在哪个页面上执行；渲染结果必须落在站点匹配范围内。
 _Avoid_: 目标页面, 路径
@@ -121,6 +125,7 @@ _Avoid_: 区域设置, 浏览器语言
 | 能力 | capability |
 | 能力标识 | capability id |
 | 能力清单 | capability list |
+| 兼容性断言 | compatibility assertion |
 | 描述 | description |
 | 脚本 | script |
 | 调用记录 | invocation log |

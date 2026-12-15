@@ -108,16 +108,26 @@ agentscript run agentscript-examples-alice/item-by-id --params '{"id":"pear"}'  
   }
 }
 */
-async (params) => {
-  const title = document.querySelector('h1.title');
-  if (!title) throw new Error('页面没有 h1.title：可能被重定向，或该条目不存在');
-  const price = document.querySelector('.price');
-  return {
-    id: params.id,
-    title: title.textContent.trim(),
-    price: price ? price.textContent.trim() : null,
-  };
-};
+({
+  // 兼容性断言：每次调用先确认当前页面仍是脚本期待的条目页。
+  // 必须显式 return true 才算通过；任何非 true 返回值或抛错都按未通过处理（PAGE_INCOMPATIBLE）。
+  // 只做只读、轻量的技术适配检查，不提交表单、不调用写接口、不点击会改变页面状态的按钮。
+  assertCompatible() {
+    if (!document.querySelector('h1.title')) {
+      throw new Error('页面没有 h1.title：可能被重定向，或该条目不存在');
+    }
+    return true;
+  },
+  async run(params) {
+    const title = document.querySelector('h1.title');
+    const price = document.querySelector('.price');
+    return {
+      id: params.id,
+      title: title.textContent.trim(),
+      price: price ? price.textContent.trim() : null,
+    };
+  },
+})
 ```
 
 元数据标签逐个说明（注释只能写在代码块外面——**元数据块和 Schema 块里出现任何非 `@标签`、非 JSON 的内容都会导致安装失败**）：
@@ -142,7 +152,13 @@ async (params) => {
 - **元数据块**由 `// ==AgentScript==` 与 `// ==/AgentScript==` 界定，内部逐行 `@标签 值`；标签语义**参考 Userscript 规范**（`@name` `@namespace` `@description` `@version` `@match`，Tampermonkey 用户会眼熟），`@entry`、`@timeout`、`@visible` 是本格式特有。定界符大小写不敏感；从现成 Userscript 迁移只需替换这一对定界符。
 - **Schema 块**是一个 `/* @schema ... */` 块注释，内容是标准 JSON Schema（draft 2020-12）。`params` 必填、`returns` 选填。全文只允许一个，须位于元数据块之后、脚本体之前。`@entry` 的每个 `{{占位符}}` 必须在 `params` 里声明。
 - 校验器是纯解释执行实现（扩展页面的 CSP 禁止 eval），支持 `type` / `properties` / `required` / `additionalProperties` / `items` / `enum` / `const` / `pattern` / `format` / 数值与长度约束 / `anyOf` `oneOf` `allOf` / 文档内 `$defs` + `$ref`；**不支持远程 `$ref`**。写错的关键字（如 `"type": "strng"`）在安装阶段就报错，不会拖到调用时。
-- **脚本体**是 `async (params) => result`，即"一个函数表达式"，不要写 `function main(){}` 或 `export`。返回值必须 JSON 可序列化，上限 1 MiB。抛错即 `SCRIPT_ERROR`，message 会带回给 Agent。
+- **脚本体**有两种形态，都支持同步或异步函数，接收同一份已校验的 `params`，`this` 绑定为入口对象：
+  - 函数表达式 `async (params) => result`：等价于只有 `run`，旧脚本无需改动（其余示例如 `wait-late`、`submit-note` 仍是这种形态）。
+  - 对象 `({ assertCompatible?, run })`（写成 `({ ... })` 或 `{ ... }` 对象字面量表达式都行）：`run` 必填且必须是函数；`assertCompatible` 可选，写了就必须是函数。不要写 `function main(){}` 或 `export`。入口形态写错（不是函数也不是带 `run` 函数的对象、`run` 缺失或不是函数、`assertCompatible` 不是函数）会在运行时以 `SCRIPT_ERROR` 失败，message 写明实际形态；`agentscript validate` 只做静态解析，不执行 JS，查不出这类问题。
+  - **兼容性断言** `assertCompatible(params)` 在每次 `run` 前自动执行，用来确认脚本依赖的页面结构与 Web API 仍然成立（站点改版后就不适配了）。只有**显式 `return true`** 才算通过——`await assertCompatible()` 严格等于 `true` 才放行：返回 `false`、忘了 `return` 得到 `undefined`、返回其它值、抛出 `Error` 或其它值，全部算未通过，调用以 `PAGE_INCOMPATIBLE` 结束，主体不执行、页面立刻关闭、不自动重试。原因会原样带回：抛出带 message 的 `Error` 用该 message（建议写清缺了什么、可能是什么原因）；空 message 的 `Error`、抛出的非 Error 值、或任何非 `true` 返回值会客观说明「兼容性断言未通过」以及实际抛/返回了什么（如「返回 undefined」）。
+  - 断言可以 `async` 轮询等待懒加载元素；等待计入共享 `@timeout`（与主体共用同一预算，整体超时仍报 `TIMEOUT`）。断言期间页面发生整页导航，沿用执行期导航语义（`SCRIPT_ERROR`，message 带新地址）。断言和主体共用同一份批准源码、同一个 `@match` 边界与同一次注入；需要访问额外 URL 时，必须把对应地址一并写进 `@match`（批准时展示的范围也随之扩大）。
+  - 不做运行时沙箱：断言与主体同权，靠批准时审计完整源码与规范约束。**断言只做只读、轻量的技术适配检查**：查 DOM、查 Web API 是否存在、等待轮询、必要滚动；不要提交表单、不要调用写接口、不要点击会改变状态的按钮。它只判断「页面还能不能被这个脚本操作」，不承担「订单是否已发货」这类业务前置条件（业务判断放在 `run` 里）。
+  - 返回值必须 JSON 可序列化，上限 1 MiB。脚本自身抛错即 `SCRIPT_ERROR`，message 会带回给 Agent。
 - **`@match` 不匹配端口，也不接受端口写法**（与 WebExtension match pattern 语义一致）：`http://127.0.0.1/*` 能匹配 `http://127.0.0.1:8787/items`；写成 `http://127.0.0.1:8787/*` 会在解析时被拒。也就是说**范围按主机算、覆盖该主机的所有端口**：`http://localhost/*` 会涵盖 localhost 上所有本地服务页。端口只出现在具体 URL 上，也就是 `@entry`（`@entry http://127.0.0.1:8787/items/{{id}}` 没问题）；想收窄到特定端口只能让 `@entry` 指向它，或脚本里自己检查 `location.port`。`*` 只用于协议、主机前缀和路径，例如 `https://*.example.com/app/*`。
 - 运行环境：隔离 world，完整 DOM 读写 + 同源 fetch。**没有 GM_* API**，不能跨域请求，不能读页面 JS 变量（只能 DOM）。
 - 每次调用：渲染入口 → 开新标签页 → 执行 → **关闭标签页**。页面间无共享状态；等 SPA 渲染请自行轮询（见 `examples/wait-late.agent.js`），耗时计入 `@timeout`。
@@ -230,7 +246,7 @@ agentscript stop                                    # 结束宿主（下次实�
 
 退出码：`0` 成功 / `1` 能力错误 / `2` 系统错误。
 
-`validate` 是本地命令：只读取并解析 `.agent.js`，不拉起宿主、不碰状态目录。通过时输出标识与契约（不回显脚本体）；失败时 `error.code` 就是安装阶段的 `PARSE_*` 错误码，`error.line` 给出行号——与选项页安装走的是同一个解析器，所以校验通过就等于能装上。它不检查页面选择器是否真的能选中东西，那只能靠调用时验证。
+`validate` 是本地命令：只读取并解析 `.agent.js`，不拉起宿主、不碰状态目录。通过时输出标识与契约（不回显脚本体）；失败时 `error.code` 就是安装阶段的 `PARSE_*` 错误码，`error.line` 给出行号——与选项页安装走的是同一个解析器，所以校验通过就等于能装上。它不检查页面选择器是否真的能选中东西，也不执行脚本体（入口形态、兼容性断言结果只能在调用时验证）。
 
 `describe` 是**逐项**的：一次点多个标识，某个打错或已停用只影响那一项，其余照常返回；顶层仍是 `{"ok":true,"result":[...]}`、退出码 `0`。所以批量取契约时不必先验证每个名字都存在。
 
@@ -245,8 +261,9 @@ agentscript stop                                    # 结束宿主（下次实�
 | `AMBIGUOUS_CAPABILITY` | 短名对应多个脚本，或多执行器同名 | message 里会列出全部候选：同名不同命名空间用完整标识，跨浏览器用 `--browser` |
 | `URL_MISMATCH` | 入口渲染越界或页面被重定向（如跳登录） | 看 message 里的实际 URL；登录问题需用户处理 |
 | `PAGE_NAVIGATED` | 检查通过后、脚本开跑前页面又跳走了 | 可以重试一次；连续出现说明该页面不稳定，考虑换能力 |
-| `TIMEOUT` | 超过 `@timeout` | 可重试；页面可能没加载完 |
-| `SCRIPT_ERROR` | 脚本抛错 / 导航中断 / 返回值不可序列化 | 修脚本 |
+| `PAGE_INCOMPATIBLE` | 兼容性断言未通过：页面可能已改版，脚本不再适配（message 是断言给出的原因，或实际返回值/抛出值） | 不要重试；转告用户脚本需要作者更新或停用 |
+| `TIMEOUT` | 超过 `@timeout`（页面加载、兼容性断言与主体共用这一预算） | 可重试；页面可能没加载完 |
+| `SCRIPT_ERROR` | 脚本抛错 / 入口形态不对 / 导航中断 / 返回值不可序列化 | 修脚本 |
 | `RESULT_TOO_LARGE` | 结果超 1 MiB | 让脚本返回更精简的数据 |
 | `EXECUTOR_OFFLINE` | 执行器离线 | **注意**：排队中掉线=未执行，可重试；**执行中掉线（10s 宽限后）=结果未知，副作用可能已发生，写操作勿盲目重试** |
 | `EXECUTOR_NOT_FOUND` | `--browser` 指定的名字从未配对过（区别于掉线） | 重试无用；用 `agentscript status` 看可用名字，或去掉 `--browser` |
@@ -305,6 +322,7 @@ npm run build -w @agentscript/extension
 ## 已知边界（v1）
 
 - 单页面能力：脚本执行期间页面导航会中断脚本（`SCRIPT_ERROR`，message 带当前地址）。判定只看 `webNavigation` 的文档提交事件，并以其提交时刻晚于注入时刻为准；同文档的 `pushState` / `hash` 变更和 Firefox 重复投递的标签页更新事件都不会误报，也不在页面里留下任何可被探测的标记。
+- 兼容性断言不做运行时沙箱：它与脚本主体同权，靠批准时审计完整源码和「只读、轻量」的编写规范约束；断言未通过时主体不会执行，但断言本身仍可能产生它主动做出的副作用（所以不要在里面写操作）。
 - 默认在后台开页，浏览器会节流后台标签页的定时器（降到 1s 级）。页面自身的 `setTimeout` 和脚本里的轮询都会变慢，`wait-late` 这类等待可能比预期多花 0~2s。时间敏感的场景用 `@visible true` 放到前台。
 - 不做登录流程；不读页面 JS 变量（无 MAIN world）；无 GM API。
 - Safari 支持在 v2（需 macOS 容器 App）。

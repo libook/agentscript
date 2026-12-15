@@ -15,7 +15,10 @@ AgentScript 单文件（`.agent.js`），两部分声明 + 脚本体：
 
 1. **元数据块**（`// ==AgentScript==` 至 `// ==/AgentScript==` 之间的单行 `@标签`；标签语义参考 Userscript 规范，定界符与扩展名是本格式自己的）：`@name`、`@namespace`、`@description`、`@version`（仅展示）、`@match`（URL 模式，注入范围 + 入口校验边界；语法按 Chrome match pattern 校验，见 ADR-0015）、`@entry`（带 `{{param}}` 占位符的 URL 模板）、`@timeout`（秒，默认 30）、`@visible`（可选，true 时前台开页，默认后台）。**身份 = `@namespace` + `@name`**（ADR-0007）：组合唯一即标识，同名不同命名空间是两个互不相干的能力；`@namespace` 缺省时标识写作 `/name`（前缀留空）。
 2. **Schema 块**：一个 `/* @schema ... */` 块注释，内含 JSON（draft 2020-12）：`params`（必填）与 `returns`（选填）两个 JSON Schema。规则：位于元数据块之后、代码之前；全文仅一个；内容不得含 `*/`；解析失败 = 安装失败（报错带行号）。
-3. **脚本体**：异步入口 `async (params) => result`，返回值必须 JSON 可序列化。
+3. **脚本体**：两种形态之一，均可用同步或异步函数，接收同一份已校验的 `params`，`this` 绑定为入口对象：
+   - 函数表达式 `async (params) => result`，等价于只有 `run`（向后兼容）；
+   - 对象 `{ assertCompatible?, run }`：`run` 必填且必须是函数；`assertCompatible` 可选，存在就必须是函数。入口形态在运行时校验，不合法 → `SCRIPT_ERROR`（message 说明实际形态与期望）。返回值必须 JSON 可序列化。
+   - **兼容性断言（`assertCompatible`，ADR-0018）**：每次 `run` 前自动执行，用来确认脚本依赖的页面结构与 Web API 仍成立。只有 `await assertCompatible(params) === true` 才通过；其余一律 `PAGE_INCOMPATIBLE`，主体不执行、立即关页、不自动重试：抛 `Error` 且 message 非空 → 用该 message；抛空 message 的 `Error`、抛非 `Error` 值、或返回任何非 `true` 值 → 客观说明未通过及实际抛/返回了什么。断言与主体共用同一份源码批准、同一包裹脚本、同一临时页、同一 `USER_SCRIPT` world、同一 `@match`/`@entry`/`@timeout`/`@visible` 与导航监听；需要额外 URL 时必须写进 `@match`。不做运行时沙箱：断言与主体同权，规范要求只读、轻量，只做技术适配判断，不承担业务前置条件（不提交表单、不调写接口、不点改变状态的按钮）。
 
 **无 `@effect`**：不做运行时无法强制的声明（ADR-0004）。
 
@@ -29,8 +32,8 @@ AgentScript 单文件（`.agent.js`），两部分声明 + 脚本体：
 2. 渲染 `@entry` → 校验渲染 URL 匹配 `@match`，失败 → `URL_MISMATCH`。
 3. 开 tab（默认后台 `active:false`；`@visible true` 前台）。
 4. 页面加载后、**注入前一刻**复核 tab 实际 URL 仍匹配 `@match`（登录跳转等 → 不注入、关页、`URL_MISMATCH`，message 带实际 URL）。
-5. `userScripts.execute()` 注入脚本体（隔离 USER_SCRIPT world），传参、等 Promise。包裹脚本的第一行会再断言一次 `location.href` 仍在 `@match` 内——挡住「检查完到开跑之间页面跳走」，失败 → `PAGE_NAVIGATED`。
-6. 执行期间盯住 `webNavigation.onCommitted`（`frameId === 0`、活动文档、提交时刻 `timeStamp >= 注入时刻`）：顶层文档真的提交即中断，报 `SCRIPT_ERROR`，message 带新地址；同文档 URL 变化（`pushState`/`hash`）不产生提交事件，不算导航。结果 JSON 序列化（上限 1 MiB，超限 → `RESULT_TOO_LARGE`，不截断）；`@timeout` 硬超时 → `TIMEOUT`；脚本抛错/导航中断 → `SCRIPT_ERROR`。
+5. `userScripts.execute()` 注入包裹后的脚本体（隔离 USER_SCRIPT world），传参、等 Promise。包裹脚本先断言 `location.href` 仍在 `@match` 内（挡住「检查完到开跑之间页面跳走」，失败 → `PAGE_NAVIGATED`），再校验入口形态并执行兼容性断言：断言未通过 → `PAGE_INCOMPATIBLE`（message 为原因），通过后才运行主体（`run` 或函数表达式）。断言与主体共享这一次注入、同一个 `@timeout` 预算与导航监听；断言异步等待计入超时，整体超时仍报 `TIMEOUT`；断言期间页面导航沿用执行期导航语义。
+6. 执行期间盯住 `webNavigation.onCommitted`（`frameId === 0`、活动文档、提交时刻 `timeStamp >= 注入时刻`）：顶层文档真的提交即中断，报 `SCRIPT_ERROR`，message 带新地址；同文档 URL 变化（`pushState`/`hash`）不产生提交事件，不算导航。结果 JSON 序列化（上限 1 MiB，超限 → `RESULT_TOO_LARGE`，不截断）；`@timeout` 硬超时 → `TIMEOUT`；脚本抛错/入口形态错误/导航中断 → `SCRIPT_ERROR`；兼容性断言未通过 → `PAGE_INCOMPATIBLE`（主体不执行）。
 7. 无论成败关闭 tab。
 
 运行环境：隔离 world + 完整 DOM 读写 + 同源 fetch。无 GM API、无 MAIN world（v2 再议）。页面加载等待由脚本自身轮询，计入超时。登录态靠 profile Cookie，v1 不做登录流程。单页面能力；跨页多步流程由 Agent 串联能力完成（列表能力产出下游参数）。
@@ -40,10 +43,10 @@ AgentScript 单文件（`.agent.js`），两部分声明 + 脚本体：
 - `agentscript list [关键词...] [--full]`：实时向所有已连接执行器查询，只列**启用**的脚本。默认是**能力清单**：每条只有 `id`（`命名空间/名称`）与 `description`，用于判断「该不该调」（ADR-0014）。位置参数即搜索：多词 AND、大小写折叠的子串匹配、范围是 `id` 与 `description`、保持原排序。`--full` 把同一次查询切成立契约形状（与 `describe` 的成功项逐字段相同，成功项另带 `ok: true` 作为逐项状态）。同一 `id` 在多个执行器上存在时只出现一次。
 - `agentscript describe <id|name>...`：取**能力契约**。不限条数、一次往返；**逐项返回**——成功项给 `{ id, ok: true, description, contract, entry, timeoutSeconds, visible, version }`，失败项给 `{ id, ok: false, error }`（找不到、已停用、短名歧义都只影响这一项）；顶层 `ok: true`、退出码 0。`matches` 不出现：它是执行器与审批者的字段。
 - `agentscript run <id|name> --params '<json>' [--browser <name>]`：优先按 `命名空间/名称` 精确匹配；只给短名时在全库唯一则可用，重名报 `AMBIGUOUS_CAPABILITY` 并列出全部候选 `id`；跨浏览器同名同样报歧义并提示 `--browser`。
-- `agentscript validate <file>`：本地校验脚本，不拉起宿主、不碰状态目录，走与安装同一个 `parseScript`。通过时输出 `{ file, id, name, namespace, description, version, matches, entry, timeoutSeconds, visible, contract }`（不回显脚本体），退出码 0；解析失败时退出码 1、`error.code` 为 `PARSE_*` 错误码、`error.line` 给行号；读不到文件等系统问题退出码 2。只证明脚本能通过安装校验，不证明页面选择器有效。
+- `agentscript validate <file>`：本地校验脚本，不拉起宿主、不碰状态目录，走与安装同一个 `parseScript`。通过时输出 `{ file, id, name, namespace, description, version, matches, entry, timeoutSeconds, visible, contract }`（不回显脚本体），退出码 0；解析失败时退出码 1、`error.code` 为 `PARSE_*` 错误码、`error.line` 给行号；读不到文件等系统问题退出码 2。只证明脚本能通过安装校验，不证明页面选择器有效；脚本体只在运行时求值，入口形态（函数或 `{ assertCompatible, run }`）与断言结果只能在调用时验证。
 - `agentscript pair` / `status` / `unpair <name>` / `stop`。
 - stdout 单 JSON：`{"ok":true,"result":...}` 或 `{"ok":false,"error":{"code","message"}}`；退出码区分成功/能力错误/系统错误。
-- 错误码 v1 定死：`EXECUTOR_OFFLINE` `CAPABILITY_NOT_FOUND` `INVALID_PARAMS` `TIMEOUT` `SCRIPT_ERROR` `RESULT_TOO_LARGE` `URL_MISMATCH` `PAGE_NAVIGATED`（v1.1 增补 `AMBIGUOUS_CAPABILITY`、`EXECUTOR_NOT_FOUND`、`HOST_NOT_RUNNING`、`HOST_STOPPING` 及系统类错误，见议题）。
+- 错误码 v1 定死：`EXECUTOR_OFFLINE` `CAPABILITY_NOT_FOUND` `INVALID_PARAMS` `TIMEOUT` `SCRIPT_ERROR` `RESULT_TOO_LARGE` `URL_MISMATCH` `PAGE_NAVIGATED`；v1.1 增补 `PAGE_INCOMPATIBLE`（ADR-0018：兼容性断言未通过）与 `AMBIGUOUS_CAPABILITY`、`EXECUTOR_NOT_FOUND`、`HOST_NOT_RUNNING`、`HOST_STOPPING` 及系统类错误（见议题）。
 
 ## 通道、配对与重连（ADR-0002）
 

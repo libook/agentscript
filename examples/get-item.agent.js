@@ -28,13 +28,23 @@
   }
 }
 */
-async (params) => {
-  const title = document.querySelector('h1.title');
-  if (!title) throw new Error('页面没有 h1.title：可能被重定向，或该条目不存在');
-  const price = document.querySelector('.price');
-  return {
-    id: params.id,
-    title: title.textContent.trim(),
-    price: price ? price.textContent.trim() : null,
-  };
-};
+({
+  // 兼容性断言：每次调用先确认当前页面仍是脚本期待的条目页。
+  // 必须显式 return true 才算通过；任何非 true 返回值或抛错都按未通过处理（PAGE_INCOMPATIBLE）。
+  // 只做只读、轻量的技术适配检查，不提交表单、不调用写接口、不点击会改变页面状态的按钮。
+  assertCompatible() {
+    if (!document.querySelector('h1.title')) {
+      throw new Error('页面没有 h1.title：可能被重定向，或该条目不存在');
+    }
+    return true;
+  },
+  async run(params) {
+    const title = document.querySelector('h1.title');
+    const price = document.querySelector('.price');
+    return {
+      id: params.id,
+      title: title.textContent.trim(),
+      price: price ? price.textContent.trim() : null,
+    };
+  },
+})
