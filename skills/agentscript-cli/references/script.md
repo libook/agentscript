@@ -1,0 +1,180 @@
+# 编写脚本
+
+一个能力 = 一个 `.agent.js` 文件。现有能力不满足需求，或用户明确要求为新站点写脚本时，走这条流程。你负责产出文件并自检通过；**安装与批准由用户在浏览器扩展的选项页完成**，你无法代劳。
+
+## 流程
+
+1. **问清需求。** 需要的只有：目标页面 URL（或站点 + 页面路径）、要读哪些数据或做哪个动作、输入参数、期望返回字段、是不是写操作。能从用户已有信息里推断的就不要反问；确实缺目标 URL 或页面动作时先问一句。
+2. **先查已有能力。** `agentscript list`（或带关键词）确认没有现成的；已有能力能覆盖就别重造。
+3. **确认页面结构。** 用你有的取页能力（如抓取目标 URL 的 HTML）确认标题、列表项、表单、按钮的真实标签、class、id、属性，以及页面是否为异步渲染、提交后结果写在哪。需要登录态的页面抓不到时，请用户开开发者工具贴出相关元素的外层 HTML 或截图描述，**不要编造选择器**。
+4. **写文件。** 按下面的格式写成一个 `.agent.js` 文件，保存到用户可访问的路径（用户没指定就放在当前工作目录，文件名用能力名）。
+5. **校验。** `agentscript validate <file>`，失败就按 `error.code` 与 `error.line` 改，直到 `ok: true`。校验只证明脚本能装上，不证明选择器在真实页面上选得中——交付时不要说"已经验证能跑"。
+6. **交付。** 告诉用户：文件绝对路径、能力标识（`命名空间/名称`）、一句话说明它做什么、参数示例、是否写操作；并说明安装方式：在浏览器扩展的 AgentScript 选项页选择这个文件（或粘贴内容）→「解析并预览批准卡片」→「批准安装」。装好后可 `agentscript list` 确认、再按调用流程试调。
+
+## 文件结构
+
+三部分，顺序固定：元数据块 → `@schema` 块 → 脚本体。
+
+```js
+// ==AgentScript==
+// @name        get-item
+// @namespace   agentscript-examples
+// @description 读取演示站点单个条目的标题与价格，适用于 127.0.0.1:8787 的 /items/<id> 页面
+// @version     1.0.0
+// @match       http://127.0.0.1/*
+// @entry       http://127.0.0.1:8787/items/{{id}}
+// @timeout     30
+// ==/AgentScript==
+/* @schema
+{
+  "params": {
+    "type": "object",
+    "properties": {
+      "id": { "type": "string", "description": "条目 id，由 list-items 获得" }
+    },
+    "required": ["id"],
+    "additionalProperties": false
+  },
+  "returns": {
+    "type": "object",
+    "properties": {
+      "id": { "type": "string" },
+      "title": { "type": "string" },
+      "price": { "type": ["string", "null"] }
+    },
+    "required": ["id", "title"]
+  }
+}
+*/
+async (params) => {
+  const title = document.querySelector('h1.title');
+  if (!title) throw new Error('页面没有 h1.title：可能被重定向，或该条目不存在');
+  const price = document.querySelector('.price');
+  return {
+    id: params.id,
+    title: title.textContent.trim(),
+    price: price ? price.textContent.trim() : null,
+  };
+};
+```
+
+### 元数据块
+
+由 `// ==AgentScript==` 与 `// ==/AgentScript==` 界定，内部每行一个 `// @标签 值`。块内不要写普通注释或空标签；定界符大小写不敏感。
+
+| 标签 | 必填 | 用法 |
+|---|---|---|
+| `@name` | 是 | 能力名。与 `@namespace` 组成标识，照用户或站点习惯起短名 |
+| `@namespace` | 建议 | 身份前缀（站点域名、项目名），同名不同命名空间是两个独立脚本；省略时标识写作 `/name` |
+| `@description` | 强烈建议 | **`agentscript list` 里唯一能看到的判断依据**：写清「做什么 + 什么时候用 + 适用哪个站点或页面」。不写就等于对 Agent 不可见 |
+| `@version` | 否 | 仅展示，如 `1.0.0` |
+| `@match` | 是 | 注入与入口校验的边界，可多条。见下 |
+| `@entry` | 是 | 入口 URL 模板，`{{参数名}}` 用参数填充 |
+| `@timeout` | 否 | 正数秒，默认 30；开页与执行共用 |
+| `@visible` | 否 | `true` 时前台开页（默认后台、不抢焦点）。页面慢或定时器敏感时用 |
+
+**`@match` 规则**（按 Chrome match pattern）：
+
+- 格式只能是 `scheme://host/path`，路径必须以 `/` 开头，可用 `*` 通配，例如 `https://example.com/orders/*`、`https://*.example.com/*`。
+- scheme 只允许 `http`、`https`、`*`（`*` 同时代表两者）；不接受 `file:`、`ftp:`。
+- host 只允许 `域名`、`*.域名`、`*`。**不能写端口，也不能写 IPv6 字面量**：`http://127.0.0.1:8787/*` 会报 `PARSE_MATCH_PORT`。匹配范围按主机算，`http://127.0.0.1/*` 覆盖该主机的所有端口；端口只能出现在 `@entry`，要限定端口就让 `@entry` 指向它，或在脚本里检查 `location.port`。
+- 不接受 `<all_urls>`，要表示任意站点写 `*://*/*`。
+- **只声明真的需要的站点与路径**。`*://*/*` 会让批准卡片标红「可以在任何网站上运行」，用户很可能拒绝。
+
+**`@entry` 规则**：
+
+- 每个 `{{占位符}}` 都必须在 `params.properties` 里声明（顶层），否则 `PARSE_ENTRY_PLACEHOLDER_UNDECLARED`；参数值会做 URL 编码后填入。
+- 安装期会用占位值 `x` 渲染 `@entry`，结果必须落在某条 `@match` 内（`PARSE_ENTRY_OUTSIDE_MATCH`）。所以别让 `@match` 的约束依赖参数取值。
+- 入口应指向脚本真正要操作的那个页面；每次调用都从这个地址新开标签页。
+
+### `@schema` 块
+
+- 一个 `/* @schema ... */` 块注释，全文只能有一个，位于元数据块之后、脚本体之前。
+- 内容是**严格 JSON**：不能有注释、不能有尾逗号。块里不是合法 JSON 会报 `PARSE_SCHEMA_BAD_JSON`。
+- 元数据块与 `@schema` 块之间只允许空白，**不能夹注释或其他内容**（`PARSE_CODE_BEFORE_SCHEMA`）。
+- `params` 必填（object schema，描述调用参数）；`returns` 选填（描述返回结构，调用方靠它知道怎么读结果）。
+- 支持的 JSON Schema 关键字：`type`、`properties`、`required`、`additionalProperties`、`items`、`enum`、`const`、`pattern`、`format`、数值与长度约束、`anyOf`/`oneOf`/`allOf`、`$defs` + `$ref`；不支持远程 `$ref`。写错的 `type`、非数组 `required`、非法正则等会在校验阶段报 `SCHEMA_*` 错误。
+- 参数尽量收紧：必传（`required`）必写、不想让调用方多传就 `additionalProperties: false`、有固定取值就 `enum`。约束写得准，调用方传错时得到的 `INVALID_PARAMS` 才说得清。
+
+### 脚本体
+
+- 元数据块和 schema 块之后的全部内容就是脚本体，必须是一个**函数表达式**：`async (params) => { ... }` 或 `async () => ({ ... })`。不要写 `function main() {}`、`export`、`import`。
+- 返回值必须能 JSON 序列化，整体不超过 1 MiB。返回纯对象或数组，不要返回 DOM 节点、`undefined` 之外的奇怪类型或循环引用。
+- 用 `throw new Error('…')` 报错，message 会原样作为 `SCRIPT_ERROR` 的 message 回到调用方：写清「哪里不对 + 可能原因 + 下一步怎么办」，这是你能给调用方留的最好线索。
+- 运行环境：隔离 world，完整 DOM 读写 + 同源 `fetch`（受页面 CSP/CORS 约束）；**没有 GM_* API**，不能跨域请求，不能读页面 JS 变量，只能读 DOM。
+- 每次调用都是独立的：渲染入口开新标签页 → 执行 → 关闭标签页。页面之间不共享状态；多页流程拆成多个能力，由调用方串联。
+- 登录态用浏览器现有 Cookie。Cookie 失效被跳到登录页时，调用直接以 `URL_MISMATCH` 结束，脚本不会执行。
+- **单页面能力**：执行期间页面发生整页导航（点了跳转链接、表单默认提交跳走）会中断脚本并得到 `SCRIPT_ERROR`。遇到会跳页的动作：能阻止默认跳转并改为同页确认的就阻止（如 `event.preventDefault()` / 页面自己接管提交），否则把动作与读结果拆成两个能力，或让脚本提前返回 `{"submitted": true}` 这类可确认结果。
+- 默认后台开页时浏览器会把后台标签页的定时器压到约 1 秒级，轮询等待会比预期慢；等页面异步渲染用轮询，耗时都计入 `@timeout`。对时间敏感或依赖页面自身定时器的场景加 `@visible true`。
+
+## 写操作的脚本
+
+会改站点数据的能力（名称或 `@description` 里应明确标出「写操作」）：
+
+- 动作之后**在页面上确认结果**再返回，不要点完就说成功。轮询等结果写回 DOM，返回 `{ submitted: true, status }` 或 `{ submitted: false, status }`。
+- 等待与超时用同一个 `deadline`，避免"点了但没等到结果"时把已发生的副作用报成失败。
+- 提交按钮只点一次；不要写自动重试逻辑（重试由调用方在明确结果后决定，避免重复提交）。
+
+模板：
+
+```js
+async (params) => {
+  const deadline = Date.now() + 8000;
+  let form = null;
+  while (Date.now() < deadline) {
+    form = document.querySelector('form#note-form');
+    if (form) break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  if (!form) throw new Error('未找到 form#note-form：页面未加载完，或站点改版');
+
+  form.querySelector('textarea[name="note"]').value = params.note;
+  form.querySelector('button[type="submit"]').click();
+
+  while (Date.now() < deadline) {
+    const status = document.querySelector('#status')?.textContent ?? '';
+    if (status.startsWith('已保存')) return { submitted: true, status };
+    if (status.includes('失败')) return { submitted: false, status };
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  return { submitted: false, status: '提交后未见结果' };
+};
+```
+
+## 校验与常见错误
+
+写完先跑：
+
+```bash
+agentscript validate path/to/script.agent.js
+```
+
+通过时退出码 0，输出标识、`matches`、`entry`、`contract` 等（不回显脚本体）；失败时退出码 1，`error.code` 是安装阶段同一个解析器的错误码，`error.line` 是出问题的行号。
+
+| 错误码 | 原因与改法 |
+|---|---|
+| `PARSE_MISSING_META_BLOCK` / `PARSE_MISSING_SCHEMA` / `PARSE_MISSING_BODY` | 三部分缺了一项；检查定界符与 `/* @schema */` 是否写对 |
+| `PARSE_MISSING_NAME` / `PARSE_MISSING_MATCH` / `PARSE_MISSING_ENTRY` | 必填标签没写 |
+| `PARSE_DUPLICATE_TAG` | 同一非 `@match` 标签写了两次 |
+| `PARSE_BAD_TIMEOUT` | `@timeout` 不是正数 |
+| `PARSE_MATCH_PORT` | `@match` 里写了端口；改成主机级模式，端口放进 `@entry` |
+| `PARSE_MATCH_SCHEME` | `@match` 用了 `http`/`https`/`*` 之外的 scheme |
+| `PARSE_MATCH_ALL_URLS` | 用了 `<all_urls>`，改成 `*://*/*` |
+| `PARSE_BAD_MATCH_PATTERN` / `PARSE_BAD_MATCH_HOST` | 模式写残或缺路径；补齐成 `scheme://host/path` |
+| `PARSE_ENTRY_PLACEHOLDER_UNDECLARED` | `@entry` 的 `{{占位符}}` 没在 `params.properties` 里声明 |
+| `PARSE_ENTRY_OUTSIDE_MATCH` | 占位值 `x` 渲染出的入口不在 `@match` 内；放宽 `@match` 或改 `@entry` |
+| `PARSE_SCHEMA_BAD_JSON` | `@schema` 里不是严格 JSON（注释、尾逗号、单引号） |
+| `PARSE_SCHEMA_MISSING_PARAMS` | `@schema` 里缺 `params` |
+| `PARSE_CODE_BEFORE_SCHEMA` / `PARSE_SCHEMA_BEFORE_META` / `PARSE_MULTIPLE_SCHEMA` | 块的位置或数量不对：元数据块 → `@schema` → 脚本体，中间只留空白 |
+| `SCHEMA_*` | Schema 写法有误（`type` 取值非法、`required` 非字符串数组、`pattern` 非法正则等），按 message 指出的位置改 |
+
+校验通过后，仍要提醒用户：选择器是否选得中、页面结构是否如你所见，只有装好实际调用一次才知道；第一次调用建议选只读参数，或先让用户确认。
+
+## 交付话术
+
+交付时按这个结构说，不要只说"写好了"：
+
+- 文件：`<绝对路径>`；能力标识：`命名空间/名称`
+- 做什么、读还是写、参数与返回的简短说明，给一条可直接复制的调用示例
+- 安装步骤：打开扩展选项页 → 选择（或粘贴）这个文件 →「解析并预览批准卡片」→ 核对站点范围与代码 →「批准安装」
+- 已通过 `agentscript validate`；尚未在真实页面验证选择器

@@ -1,0 +1,5 @@
+interface:
+  display_name: "AgentScript 页面操作"
+  short_description: "受控地读取或操作浏览器页面，并编写新的 .agent.js 脚本"
+policy:
+  allow_implicit_invocation: false

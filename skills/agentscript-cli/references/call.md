@@ -1,0 +1,105 @@
+# 调用能力
+
+用户要在某个页面上读数据、点按钮或提交表单时，走这条流程。一条命令向 stdout 输出单行 JSON。
+
+## 流程
+
+```bash
+agentscript list                          # 1. 看有哪些能力（只给 id 与 description）
+agentscript list 订单 详情                 #    也可带关键词：多词 AND，匹配 id 与描述
+agentscript describe my-shop/order-detail # 2. 取契约：参数、返回、入口
+agentscript run my-shop/order-detail --params '{"orderId":"12345"}'  # 3. 调用
+```
+
+第 1 步输出（没有命中时是空数组 `[]`，不是错误）：
+
+```json
+{"ok":true,"result":[{"id":"my-shop/order-detail","description":"读取订单详情页的金额与状态，适用于 my-shop.example 的订单页"}]}
+```
+
+`list` 只回答「该不该调」。参数、返回、入口这些「怎么调」要第 2 步才给（`agentscript list --full` 可一次拿全部字段，适合先看清单再批量取契约）：
+
+```json
+{"ok":true,"result":[{"ok":true,"id":"my-shop/order-detail","description":"…","contract":{"params":{"type":"object","properties":{"orderId":{"type":"string"}},"required":["orderId"],"additionalProperties":false},"returns":{"type":"object","properties":{"status":{"type":"string"},"amount":{"type":"string"}}}},"entry":"https://my-shop.example/orders/{{orderId}}","timeoutSeconds":30,"visible":false,"version":"1.0.0"}]}
+```
+
+`describe` 是**逐项**的：一次可传多个标识，某个打错只让那一项 `ok:false`，其余照常返回，顶层仍是 `ok:true`、退出码 `0`。所以可以放心批量取契约。
+
+```json
+{"ok":true,"result":[{"ok":true,"id":"my-shop/order-detail","description":"…","contract":{},"entry":"…","timeoutSeconds":30,"visible":false,"version":"1.0.0"},{"id":"/nope","ok":false,"error":{"code":"CAPABILITY_NOT_FOUND","message":"没有已连接执行器提供能力 /nope"}}]}
+```
+
+第 3 步成功与失败：
+
+```json
+{"ok":true,"result":{"status":"已发货","amount":"¥99.00"}}
+{"ok":false,"error":{"code":"INVALID_PARAMS","message":"/ Instance does not have required property \"orderId\"."}}
+```
+
+## 寻址规则
+
+- **完整标识**是 `命名空间/名称`，如 `my-shop/order-detail`；没有命名空间的脚本写作 `/order-detail`。
+- **短名**（只写 `order-detail`）只在全库唯一时可用。重名会报 `AMBIGUOUS_CAPABILITY`，message 列出全部候选，改用完整标识。
+- 同一个能力装在多个浏览器上时，不带 `--browser` 会报歧义。`agentscript status` 的 `name` 字段就是 `--browser` 可用的值：
+
+```json
+{"ok":true,"result":[{"name":"chrome","browser":"chrome","online":true,"running":0,"queued":0,"concurrency":4}]}
+```
+
+  `status` 不会启动宿主：宿主没在跑时它返回 `HOST_NOT_RUNNING`（退出码 1），这不是故障，下一次 `list`/`describe`/`run` 会自动把宿主拉起来。`status` 里 `online:false` 表示配对过但浏览器没连上。
+
+## 参数与返回
+
+- `contract.params` 是 JSON Schema：看 `properties`（参数名与类型、说明、`enum`、`pattern`、数值范围）、`required`（必传）、`additionalProperties:false`（不许多传字段）。没有参数时整个 `--params` 可省略。
+- `--params` 必须是合法 JSON 对象；写错 JSON 会得到 `INVALID_PARAMS`，message 形如 `--params 不是合法 JSON`。
+- 参数校验不通过时 message 直接指出哪一项不合格（如 `Property "foo" is not allowed (additionalProperties: false)`、`/id Expected string`），据此改参数，不要猜着重试。
+- `contract.returns` 描述返回结构；为 `null` 表示未声明，按实际返回读取即可。
+- 返回是脚本给的 JSON 值，原样放在 `result` 里；上限 1 MiB，超了是 `RESULT_TOO_LARGE`。
+
+## 多步与并行
+
+- 多步流程由你串联：上一个能力返回的 id/URL 喂给下一个。例：`list-items` 返回 `{"ids":["apple","pear"]}`，再逐个 `run get-item --params '{"id":"apple"}'`。
+- 并行 = 同时起多个 `agentscript run` 进程。每个浏览器默认并发 4，超过的自动排队，不会报错，只是慢。步骤间有依赖时按顺序串。
+- 中途某步失败，汇报时写清哪些步骤已经成功、哪一步失败、失败码是什么——写操作尤其不能含糊。
+
+## 错误码与处置
+
+| `error.code` | 含义 | 怎么处理 |
+|---|---|---|
+| `INVALID_PARAMS` | 参数不合 `contract.params` | 按 message 改参数重试 |
+| `CAPABILITY_NOT_FOUND` | 没有在线执行器提供这个能力；或脚本已停用 | 先 `list` 确认；message 说「已停用」→ 请用户在选项页启用；说「有执行器离线」→ 请用户打开浏览器；都没有 → 走编写脚本流程 |
+| `AMBIGUOUS_CAPABILITY` | 短名对应多个脚本，或同一能力在多个浏览器上 | 按 message 列的候选改用完整标识，或加 `--browser <name>` |
+| `URL_MISMATCH` | 入口渲染后不在脚本声明的范围内，或页面被重定向（常见：登录失效跳到登录页） | 看 message 里的实际 URL；登录问题请用户在浏览器里登录后重试 |
+| `PAGE_NAVIGATED` | 检查通过后、脚本开跑前页面又跳走了 | 可重试一次；连续出现说明该页面不稳定，告诉用户 |
+| `TIMEOUT` | 超过脚本的 `@timeout` | 可重试一次；仍超时说明页面慢或入口不对 |
+| `SCRIPT_ERROR` | 脚本抛错、页面中途导航、返回值不可序列化 | 读 message；这是脚本侧问题，不要原样反复重试 |
+| `RESULT_TOO_LARGE` | 返回值超过 1 MiB | 页面数据太大，需改脚本只返回必要字段 |
+| `EXECUTOR_OFFLINE` | 执行器离线。**看 message 区分两种语义** | 见下 |
+| `EXECUTOR_NOT_FOUND` | `--browser` 指定的名字从未配对过 | 重试无用；用 `agentscript status` 看可用名字，或去掉 `--browser` |
+| `HOST_NOT_RUNNING` | 仅 `status` 会返回：宿主没在跑 | 不是故障，下一条实际命令会自动拉起 |
+| `HOST_STOPPING` | 宿主正在停止，调用未派发 | **未执行**，可安全重试；下一条命令会重新拉起宿主 |
+| `SYSTEM` | 宿主/端口等系统问题 | 请用户查看 `~/.agentscript/daemon.log`（Windows：`%USERPROFILE%\.agentscript\daemon.log`） |
+
+**`EXECUTOR_OFFLINE` 的两种语义必须分清：**
+
+- message 说「未执行」「执行器未连接」→ 调用没跑，**可安全重试**。若提示浏览器扩展被挂起，请用户点一下浏览器里的 AgentScript 图标唤醒，或让浏览器保持打开。
+- message 说「结果未知：副作用可能已发生」→ 调用已经跑起来但结果没回来（执行中掉线超过宽限期，或宿主停止时在途未完成）。**写操作绝不要直接重试**：先告诉用户这一步结果未知、可能在站点上已经生效，请用户到页面上确认后再决定；只读能力可以重试一次。
+
+## 写操作
+
+名称或描述里出现提交、保存、删除、发送、下单等字样的能力会真正改动站点数据：
+
+1. 调用前把要调的能力、每个参数的值、会造成什么影响告诉用户并取得确认；用户已经明确要求执行的那一次不必重复问。
+2. 记住返回里的 `submitted` 之类字段不一定是成功证明，但失败码一定是没成或结果未知，按上表处置。
+3. 结果未知时不要用同一参数再调一次来"试试看"。
+
+## 命令行细节
+
+- 参数里含引号或换行时，整个 JSON 用单引号包住（bash / PowerShell 均可）；cmd.exe 下把内部双引号写成 `\"`。优先把参数拼成紧凑单行 JSON 再传。
+- Windows 的 Git Bash（MSYS）会把以 `/` 开头的参数当路径展开：调无命名空间的脚本 `/hello` 时，用短名 `hello`，或加环境变量：
+
+```bash
+MSYS_NO_PATHCONV=1 agentscript run /hello --params '{}'
+```
+
+- 需要看全部命令与选项：`agentscript --help`。
