@@ -143,7 +143,7 @@ async (params) => {
 - **Schema 块**是一个 `/* @schema ... */` 块注释，内容是标准 JSON Schema（draft 2020-12）。`params` 必填、`returns` 选填。全文只允许一个，须位于元数据块之后、脚本体之前。`@entry` 的每个 `{{占位符}}` 必须在 `params` 里声明。
 - 校验器是纯解释执行实现（扩展页面的 CSP 禁止 eval），支持 `type` / `properties` / `required` / `additionalProperties` / `items` / `enum` / `const` / `pattern` / `format` / 数值与长度约束 / `anyOf` `oneOf` `allOf` / 文档内 `$defs` + `$ref`；**不支持远程 `$ref`**。写错的关键字（如 `"type": "strng"`）在安装阶段就报错，不会拖到调用时。
 - **脚本体**是 `async (params) => result`，即"一个函数表达式"，不要写 `function main(){}` 或 `export`。返回值必须 JSON 可序列化，上限 1 MiB。抛错即 `SCRIPT_ERROR`，message 会带回给 Agent。
-- **`@match` 不匹配端口**（与 WebExtension match pattern 语义一致）：`http://127.0.0.1/*` 能匹配 `http://127.0.0.1:8787/items`。`*` 只用于协议、主机前缀和路径，例如 `https://*.example.com/app/*`。
+- **`@match` 不匹配端口，也不接受端口写法**（与 WebExtension match pattern 语义一致）：`http://127.0.0.1/*` 能匹配 `http://127.0.0.1:8787/items`；写成 `http://127.0.0.1:8787/*` 会在解析时被拒。也就是说**范围按主机算、覆盖该主机的所有端口**：`http://localhost/*` 会涵盖 localhost 上所有本地服务页。端口只出现在具体 URL 上，也就是 `@entry`（`@entry http://127.0.0.1:8787/items/{{id}}` 没问题）；想收窄到特定端口只能让 `@entry` 指向它，或脚本里自己检查 `location.port`。`*` 只用于协议、主机前缀和路径，例如 `https://*.example.com/app/*`。
 - 运行环境：隔离 world，完整 DOM 读写 + 同源 fetch。**没有 GM_* API**，不能跨域请求，不能读页面 JS 变量（只能 DOM）。
 - 每次调用：渲染入口 → 开新标签页 → 执行 → **关闭标签页**。页面间无共享状态；等 SPA 渲染请自行轮询（见 `examples/wait-late.agent.js`），耗时计入 `@timeout`。
 - 登录态用浏览器现有 Cookie。Cookie 失效被跳到登录页时，调用返回 `URL_MISMATCH`（不会在错误页面上执行）。

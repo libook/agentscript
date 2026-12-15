@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  validateMatchPattern, urlMatchesPattern, matchScope, matchRegexSource, ScriptParseError,
+  validateMatchPattern, urlMatchesPattern, matchScope, matchRegexSource, parseScript, ScriptParseError,
 } from '../src/index.js';
 
 const codeOf = (fn) => {
@@ -110,4 +110,55 @@ test('一条可用模式都没有时，正则源码谁都不匹配（宁可不�
   const re = new RegExp(matchRegexSource([]));
   assert.equal(re.test('https://example.com/x'), false);
   assert.equal(new RegExp(matchRegexSource(['garbage'])).test('https://example.com/x'), false);
+});
+
+// 多条 @match 里只有一条写错时，光说"模式不合法"不够——作者得逐条删着试才知道是哪一条。
+// 实测过：删掉报错那条还看到同样的提示主体，很容易以为校验没更新。
+test('多条 @match 只有一条写错：报错行号指向那一条', () => {
+  const src = (matches) => [
+    '// ==AgentScript==',
+    '// @name wide',
+    '// @description 测试',
+    ...matches.map((m) => `// @match ${m}`),
+    '// @entry https://example.com/',
+    '// ==/AgentScript==',
+    '/* @schema',
+    '{ "params": { "type": "object", "properties": {} } }',
+    '*/',
+    "async () => 'ok';",
+  ].join('\n');
+  const lineOfMatch = (matches, expectCode) => {
+    try { parseScript(src(matches)); } catch (e) {
+      assert.equal(e.code, expectCode);
+      return e.line;
+    }
+    return assert.fail('应当抛错');
+  };
+  // 第 1 条写错 → 第 4 行；第 2 条写错 → 第 5 行（行号跟着那条走，不是固定值）
+  assert.equal(lineOfMatch(['http://127.0.0.1:8787/*', 'https://example.com/*'], 'PARSE_MATCH_PORT'), 4);
+  assert.equal(lineOfMatch(['https://example.com/*', 'https://example.com'], 'PARSE_BAD_MATCH_PATTERN'), 5);
+  assert.equal(lineOfMatch(['https://example.com/*', '<all_urls>'], 'PARSE_MATCH_ALL_URLS'), 5);
+});
+
+test('@entry 落在 @match 之外：行号指向 @entry 那一行', () => {
+  const source = [
+    '// ==AgentScript==',
+    '// @name wide',
+    '// @description 测试',
+    '// @match https://example.com/*',
+    '// @entry https://other.example/',
+    '// ==/AgentScript==',
+    '/* @schema',
+    '{ "params": { "type": "object", "properties": {} } }',
+    '*/',
+    "async () => 'ok';",
+  ].join('\n');
+  try {
+    parseScript(source);
+    assert.fail('应当抛错');
+  } catch (e) {
+    assert.equal(e.code, 'PARSE_ENTRY_OUTSIDE_MATCH');
+    assert.equal(e.line, 5);
+    assert.match(e.message, /第 5 行/);
+  }
 });

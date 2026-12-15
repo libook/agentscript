@@ -18,6 +18,10 @@ const SCHEMA_BLOCK_RE = /\/\*\s*@schema\b([\s\S]*?)\*\//g;
 
 function parseMetadata(blockText, blockStartLine) {
   const meta = {};
+  // 行号：`@match` 可以有多条，只报"哪一条不合法"而不说是哪一行，作者得逐条删着找
+  // （实测过：删掉报错那条还看到同样的提示，很容易以为校验没更新）。
+  const matchLines = [];
+  const lineOf = {};
   const lines = blockText.split('\n');
   for (let i = 0; i < lines.length; i++) {
     const m = lines[i].match(/^\s*\/\/\s*@(\w+)\s*(.*)$/);
@@ -26,13 +30,15 @@ function parseMetadata(blockText, blockStartLine) {
     const value = rawValue.trim();
     if (key === 'match') {
       (meta.matches ??= []).push(value);
+      matchLines.push(blockStartLine + i);
     } else if (key in meta) {
       throw new ScriptParseError('PARSE_DUPLICATE_TAG', `元数据标签 @${key} 重复`, blockStartLine + i);
     } else {
       meta[key] = value;
+      lineOf[key] = blockStartLine + i;
     }
   }
-  return meta;
+  return { meta, matchLines, lineOf };
 }
 
 export function parseScript(source) {
@@ -41,12 +47,13 @@ export function parseScript(source) {
     throw new ScriptParseError('PARSE_MISSING_META_BLOCK', '缺少 ==AgentScript== 元数据块（从 Userscript 迁移时，把 ==UserScript== 定界符改成 ==AgentScript== 即可）');
   const metaEnd = metaMatch.index + metaMatch[0].length;
   const blockStartLine = source.slice(0, metaMatch.index).split('\n').length;
-  const meta = parseMetadata(metaMatch[1], blockStartLine);
+  const { meta, matchLines, lineOf } = parseMetadata(metaMatch[1], blockStartLine);
 
   if (!meta.name) throw new ScriptParseError('PARSE_MISSING_NAME', '缺少 @name');
   if (!meta.matches?.length) throw new ScriptParseError('PARSE_MISSING_MATCH', '缺少 @match');
   if (!meta.entry) throw new ScriptParseError('PARSE_MISSING_ENTRY', '缺少 @entry');
-  for (const pattern of meta.matches) validateMatchPattern(pattern);
+  // 逐条校验时带上各自的行号：多条 @match 里只有一条写错时，得指出是哪一行
+  meta.matches.forEach((pattern, i) => validateMatchPattern(pattern, matchLines[i]));
 
   let timeoutSeconds = 30;
   if (meta.timeout !== undefined) {
@@ -98,7 +105,11 @@ export function parseScript(source) {
   // "存在一个合法入口"；真正兜底的是运行期的两道检查。
   const probeUrl = renderEntry(meta.entry, Object.fromEntries(placeholders.map((p) => [p, 'x'])));
   if (!meta.matches.some((pattern) => urlMatchesPattern(probeUrl, pattern)))
-    throw new ScriptParseError('PARSE_ENTRY_OUTSIDE_MATCH', `@entry 渲染结果 ${probeUrl} 落在 @match 之外（占位值按 x 计）`);
+    throw new ScriptParseError(
+      'PARSE_ENTRY_OUTSIDE_MATCH',
+      `@entry 渲染结果 ${probeUrl} 落在 @match 之外（占位值按 x 计）`,
+      lineOf.entry,
+    );
 
   const body = source.slice(schemaMatch.index + schemaMatch[0].length).trim();
   if (!body) throw new ScriptParseError('PARSE_MISSING_BODY', '缺少脚本体');
@@ -140,10 +151,10 @@ export function capabilityMatchesQuery(cap, query) {
 // host 只允许 *、*.域名、域名，**不允许端口**，scheme 与 host 大小写不敏感。
 const MATCH_RE = /^(https?|\*):\/\/([^/]+)(\/.*)$/i;
 
-export function validateMatchPattern(pattern) {
+export function validateMatchPattern(pattern, line = null) {
   const raw = String(pattern);
   if (raw.trim().toLowerCase() === '<all_urls>')
-    throw new ScriptParseError('PARSE_MATCH_ALL_URLS', '@match 不支持 <all_urls>，请改用 *://*/*');
+    throw new ScriptParseError('PARSE_MATCH_ALL_URLS', '@match 不支持 <all_urls>，请改用 *://*/*', line);
   const m = MATCH_RE.exec(raw);
   if (!m) {
     // 认得出 scheme、而且是被有意排除的那几种，才说"协议不支持"；
@@ -154,10 +165,12 @@ export function validateMatchPattern(pattern) {
       throw new ScriptParseError(
         'PARSE_MATCH_SCHEME',
         `@match 只支持 http、https 与 * 三种 scheme，不支持 ${scheme[1].toLowerCase()}://：${raw}`,
+        line,
       );
     throw new ScriptParseError(
       'PARSE_BAD_MATCH_PATTERN',
       `非法 @match 模式（要写成 scheme://host/path，例如 https://example.com/*）：${raw}`,
+      line,
     );
   }
   const host = m[2];
@@ -166,9 +179,10 @@ export function validateMatchPattern(pattern) {
     throw new ScriptParseError(
       'PARSE_MATCH_PORT',
       `@match 的 host 只能是主机名、* 或 *.域名：不支持端口，也不支持 IPv6 字面量（${host}）`,
+      line,
     );
   if (host !== '*' && !/^(\*\.)?[^*]+$/i.test(host))
-    throw new ScriptParseError('PARSE_BAD_MATCH_HOST', `非法 @match 主机：${raw}`);
+    throw new ScriptParseError('PARSE_BAD_MATCH_HOST', `非法 @match 主机：${raw}`, line);
 }
 
 export function urlMatchesPattern(url, pattern) {
