@@ -6,6 +6,8 @@ import { groupScripts, formatSubtitle } from './library.js';
 import { NEW_SCRIPT_SKELETON, isRename, exportFileName } from './editor.js';
 import { diffLines, toHunks, metaDiff, versionUnchanged } from './diff.js';
 import { buildPack, packFileName, parsePack, FORMAT_VERSION } from './config-pack.js';
+import { parseScriptFiles } from './file-import.js';
+import { markDuplicates, setEntrySelected, selectAllEntries, selectNoneEntries } from './batch-approval.js';
 import { InvocationLog, logFileName } from './invocation-log.js';
 import { I18n } from './i18n.js';
 import { bcp47, fmtTime, fmtDateTime, fmtDate, fmtRelative, fmtDuration, fmtBytes, localDayKey } from './format.js';
@@ -36,6 +38,7 @@ let prepared = null;        // 待批准的脚本（批准卡片里那份）
 let pendingFilled = false;  // 输入框里的内容是不是直达安装塞进来的
 let importEntries = [];
 let importSettings = {};
+let importKind = 'pack';    // 批量批准列表的来源：'pack'（配置包）| 'files'（本地多文件）
 let logLimit = LOG_PAGE;
 let lastLogSig = '';
 const knownStatuses = new Set(['ok', 'UNKNOWN']);
@@ -454,10 +457,38 @@ $('emptyAdd').addEventListener('click', openAdd);
 $('addClose').addEventListener('click', closeAdd);
 
 $('file').addEventListener('change', async (ev) => {
-  const file = ev.target.files[0];
-  if (!file) return;
-  $('source').value = await file.text();
-  pendingFilled = false; // 内容换成用户自己选的了，拒绝时不该连它一起清
+  const files = Array.from(ev.target.files ?? []);
+  ev.target.value = ''; // 允许连续选同一个文件
+  if (files.length === 0) return;
+  pendingFilled = false; // 本地文件导入不是直达安装的暂存内容
+  $('source').value = ''; // 明确选了文件，清掉粘贴框里的旧内容，避免失败后误解析旧稿
+
+  if (files.length === 1) {
+    // 明确选了本地文件：不再绕粘贴用的编辑界面，直接解析并进单脚本批准卡片。
+    // 解析失败留在「添加脚本」弹窗里显示错误，便于马上换一个文件或改用粘贴。
+    let source;
+    try {
+      source = await files[0].text();
+    } catch (e) {
+      showParseError($('parseMsg'), e);
+      return;
+    }
+    try {
+      prepared = store.prepare(source);
+    } catch (e) {
+      showParseError($('parseMsg'), e);
+      return;
+    }
+    $('parseMsg').hidden = true;
+    closeAdd();
+    openApproval();
+    return;
+  }
+
+  // 多文件：逐文件解析后进入批量批准列表（与配置包导入共用同一套交互）。
+  const entries = await parseScriptFiles(files);
+  closeAdd();
+  openBatchApproval('files', entries);
 });
 $('source').addEventListener('input', () => { pendingFilled = false; });
 
@@ -519,9 +550,10 @@ function scopeCell(matches) {
   return frag;
 }
 
-function renderApproval() {
-  const p = prepared;
-  const rows = [
+// 单脚本批准卡片与批量批准列表行内的审计详情共用同一份内容：
+// 元数据表（@match 带范围判读）、@visible 警告、覆盖差异、完整源码。
+function approvalRows(p) {
+  return [
     ['approval_meta_name', p.name],
     ['approval_meta_desc', p.description || t('approval_none')],
     ['approval_meta_version', p.version || t('approval_none')],
@@ -531,9 +563,13 @@ function renderApproval() {
     ['approval_meta_params', JSON.stringify(p.contract.params)],
     ['approval_meta_returns', p.contract.returns ? JSON.stringify(p.contract.returns) : t('approval_undeclared')],
   ];
-  const table = $('approvalTable');
-  table.textContent = '';
-  for (const [key, value] of rows) {
+}
+
+function buildAuditDetails(p) {
+  const frag = document.createDocumentFragment();
+  const table = document.createElement('table');
+  table.className = 'meta';
+  for (const [key, value] of approvalRows(p)) {
     const tr = document.createElement('tr');
     const th = document.createElement('th');
     th.textContent = t(key);
@@ -544,12 +580,33 @@ function renderApproval() {
     tr.append(th, td);
     table.appendChild(tr);
   }
-  $('visibleWarn').hidden = !p.visible;
-  $('approvalCode').textContent = p.source;
-  const area = $('diffArea');
-  area.textContent = '';
+  frag.appendChild(table);
+
+  if (p.visible) {
+    const warn = document.createElement('p');
+    warn.className = 'hint warn';
+    warn.textContent = t('approval_visible_warn');
+    frag.appendChild(warn);
+  }
+
   const existing = scripts.find((s) => s.id === p.id);
-  if (existing) area.appendChild(buildDiffArea(existing, p));
+  if (existing) frag.appendChild(buildDiffArea(existing, p));
+
+  const code = document.createElement('details');
+  const summary = document.createElement('summary');
+  summary.textContent = t('approval_view_code');
+  const pre = document.createElement('pre');
+  pre.className = 'code';
+  pre.textContent = p.source;
+  code.append(summary, pre);
+  frag.appendChild(code);
+  return frag;
+}
+
+function renderApproval() {
+  const host = $('approvalAudit');
+  host.textContent = '';
+  host.appendChild(buildAuditDetails(prepared));
 }
 
 function closeApproval() {
@@ -681,15 +738,23 @@ $('packFile').addEventListener('change', async (ev) => {
       : t('pack_invalid');
     return;
   }
-  importSettings = parsed.settings ?? {};
-  // 默认全不勾选：批量批准必须是显式动作，不能是导入的默认结果
-  importEntries = parsed.entries.map((e) => ({ ...e, selected: false }));
   $('packMsg').textContent = '';
-  renderImportList();
-  openOverlay($('importOverlay'), { focus: '#selectAll', onEscape: cancelImport });
+  openBatchApproval('pack', parsed.entries, parsed.settings ?? {});
 });
 
+// 批量批准列表：配置包导入与本地多文件导入共用。默认全不勾选；勾选即批准。
+function openBatchApproval(kind, entries, settings = {}) {
+  importKind = kind;
+  importSettings = settings;
+  // 默认全不勾选：批量批准必须是显式动作，不能是导入的默认结果
+  importEntries = markDuplicates(entries.map((e) => ({ ...e, selected: false })));
+  renderImportList();
+  openOverlay($('importOverlay'), { focus: '#selectAll', onEscape: cancelImport });
+}
+
 function renderImportList() {
+  const filesMode = importKind === 'files';
+  $('importTitle').textContent = t(filesMode ? 'import_files_title' : 'import_title');
   const host = $('importList');
   host.textContent = '';
   const bad = importEntries.filter((e) => e.error).length;
@@ -704,29 +769,54 @@ function renderImportList() {
     p.textContent = text;
     summary.appendChild(p);
   };
-  line(t('import_summary', { count: importEntries.length, fresh, update: importEntries.length - bad - fresh }));
+  line(t(filesMode ? 'import_files_summary' : 'import_summary', {
+    count: importEntries.length, fresh, update: importEntries.length - bad - fresh,
+  }));
   if (bad) line(t('import_summary_bad', { count: bad }), 'hint warn');
   line(t('import_summary_note'));
   for (const entry of importEntries) host.appendChild(importRow(entry));
   updateApproveButton();
 }
 
+function syncImportChecks() {
+  for (const e of importEntries) {
+    if (e.checkbox) e.checkbox.checked = e.selected;
+    if (e.wrap) e.wrap.classList.toggle('selected', e.selected);
+  }
+}
+
 function importRow(entry) {
   const wrap = document.createElement('div');
-  wrap.className = 'importEntry' + (entry.error ? ' bad' : '');
+  wrap.className = 'importEntry' + (entry.error ? ' bad' : '') + (entry.selected ? ' selected' : '');
+  entry.wrap = wrap;
 
-  const head = document.createElement('div');
-  head.className = 'head';
+  const label = entry.error
+    ? (entry.fileName || t('import_entry_broken', { index: entry.index + 1 }))
+    : entry.id;
+  // 复选框独占一列并与内容区对齐：批量勾选时要能一眼扫出哪些选中了
+  const select = document.createElement('label');
+  select.className = 'select';
   const cb = document.createElement('input');
   cb.type = 'checkbox';
   cb.disabled = Boolean(entry.error);
   cb.checked = entry.selected;
-  cb.onchange = () => { entry.selected = cb.checked; updateApproveButton(); };
+  cb.setAttribute('aria-label', label);
+  cb.onchange = () => {
+    setEntrySelected(importEntries, entry, cb.checked);
+    syncImportChecks();
+    updateApproveButton();
+  };
   entry.checkbox = cb;
+  select.appendChild(cb);
+
+  const body = document.createElement('div');
+  body.className = 'content';
+  const head = document.createElement('div');
+  head.className = 'head';
   const name = document.createElement('span');
   name.className = 'name';
-  name.textContent = entry.error ? t('import_entry_broken', { index: entry.index + 1 }) : entry.id;
-  head.append(cb, name);
+  name.textContent = label;
+  head.appendChild(name);
   if (!entry.error) {
     const existing = scripts.find((s) => s.id === entry.id);
     const tag = document.createElement('span');
@@ -739,8 +829,14 @@ function importRow(entry) {
       off.textContent = t('import_badge_disabled');
       head.appendChild(off);
     }
+    if (entry.duplicate) {
+      const dup = document.createElement('span');
+      dup.className = 'badge warn';
+      dup.textContent = t('import_badge_duplicate');
+      head.appendChild(dup);
+    }
   }
-  wrap.appendChild(head);
+  body.appendChild(head);
 
   const detail = document.createElement('div');
   detail.className = 'detail';
@@ -759,15 +855,29 @@ function importRow(entry) {
     }
   } else {
     const existing = scripts.find((s) => s.id === entry.id);
-    if (existing) detail.appendChild(buildDiffArea(existing, entry));
-    else {
-      const p = document.createElement('p');
-      p.className = 'faint';
-      p.textContent = [entry.description || t('import_no_description'), entry.matches.join(', ')].join(' · ');
-      detail.appendChild(p);
+    const summaryLine = document.createElement('p');
+    summaryLine.className = 'faint';
+    summaryLine.textContent = [entry.description || t('import_no_description'), entry.matches.join(', ')].join(' · ');
+    detail.appendChild(summaryLine);
+    if (entry.duplicate) {
+      const warn = document.createElement('p');
+      warn.className = 'hint warn';
+      warn.textContent = t('import_duplicate_note');
+      detail.appendChild(warn);
     }
+    // 审计详情与单脚本批准卡片同源：元数据 / 契约 / 差异 / 完整源码。
+    // 覆盖已安装脚本的行默认展开（差异需要一眼可见），新增行默认折叠。
+    const audit = document.createElement('details');
+    audit.className = 'audit';
+    audit.open = Boolean(existing);
+    const toggle = document.createElement('summary');
+    toggle.textContent = t('import_audit_toggle');
+    audit.appendChild(toggle);
+    audit.appendChild(buildAuditDetails(entry));
+    detail.appendChild(audit);
   }
-  wrap.appendChild(detail);
+  body.appendChild(detail);
+  wrap.append(select, body);
   return wrap;
 }
 
@@ -782,16 +892,19 @@ function updateApproveButton() {
 function cancelImport() {
   importEntries = [];
   importSettings = {};
+  importKind = 'pack';
   $('importList').textContent = '';
   closeOverlay($('importOverlay'));
 }
 
 $('selectAll').addEventListener('click', () => {
-  for (const e of importEntries) if (!e.error) { e.selected = true; e.checkbox.checked = true; }
+  selectAllEntries(importEntries);
+  syncImportChecks();
   updateApproveButton();
 });
 $('selectNone').addEventListener('click', () => {
-  for (const e of importEntries) { e.selected = false; e.checkbox.checked = false; }
+  selectNoneEntries(importEntries);
+  syncImportChecks();
   updateApproveButton();
 });
 $('cancelImport').addEventListener('click', cancelImport);
@@ -800,14 +913,17 @@ $('approveSelected').addEventListener('click', async () => {
   const chosen = importEntries.filter((e) => e.selected && !e.error);
   if (chosen.length === 0) return;
   for (const e of chosen) {
+    // 配置包导入覆盖本机状态（导出带状态、导入覆盖）；文件导入没有启用状态字段，
+    // 沿用 store.install 的默认语义：保留本机当前的启用/停用选择。
+    const opts = importKind === 'pack' ? { enabled: e.enabled } : undefined;
     await store.install({
       id: e.id, namespace: e.namespace, name: e.name, description: e.description,
       version: e.version, matches: e.matches, entry: e.entry,
       timeoutSeconds: e.timeoutSeconds, visible: e.visible, contract: e.contract, source: e.source,
-    }, { enabled: e.enabled }); // 导入覆盖本机状态（导出带状态、导入覆盖）
+    }, opts);
   }
   let appliedConcurrency = null;
-  if (Number.isInteger(importSettings?.concurrency)) {
+  if (importKind === 'pack' && Number.isInteger(importSettings?.concurrency)) {
     appliedConcurrency = importSettings.concurrency;
     await storage.set({ concurrency: appliedConcurrency });
     $('concurrency').value = appliedConcurrency;

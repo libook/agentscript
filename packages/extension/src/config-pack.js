@@ -1,6 +1,6 @@
 // 配置包（票 13）：导出 / 解析。不含宿主端任何信息（配对凭据、端口、状态目录），
 // 也不含批准信息——批准不随包传递（ADR-0006），导入方必须在本机重新批准。
-import { parseScript } from '@agentscript/core';
+import { parseScriptEntry } from './script-entry.js';
 
 export const FORMAT_VERSION = 1;
 
@@ -39,21 +39,7 @@ export function parsePack(raw) {
   const entries = data.scripts.map((item, index) => {
     const source = typeof item?.source === 'string' ? item.source : '';
     const enabled = item?.enabled !== false;
-    try {
-      const cap = parseScript(source);
-      return {
-        index, source, enabled,
-        id: cap.id, name: cap.name, namespace: cap.namespace,
-        version: cap.version, description: cap.description,
-        matches: cap.matches, entry: cap.entry,
-        timeoutSeconds: cap.timeoutSeconds, visible: cap.visible, contract: cap.contract,
-        error: null,
-      };
-    } catch (e) {
-      // code 供界面按码取本地化文案（ADR-0012）；message 保留原文作详情，
-      // 只在文案缺映射时兜底——否则英文界面里会冒出一句中文解析器报错。
-      return { index, source, enabled, id: null, error: e.message, errorCode: e.code ?? null };
-    }
+    return parseScriptEntry(source, { index, enabled });
   });
   return { ok: true, entries, settings: data.settings ?? {} };
 }

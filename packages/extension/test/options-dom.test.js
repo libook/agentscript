@@ -167,3 +167,47 @@ test('批准卡片要判读 @match 范围，任意站点用危险色', () => {
   assert.match(js, /t\('approval_scope_multi'/, '跨多站点也要说出来');
   assert.match(html, /\.hint\.danger \{[^}]*--danger/, '缺 .hint.danger 样式：危险提示会退化成普通提示');
 });
+
+// 多文件导入：文件选择框支持多选；明确选了本地文件就不再走粘贴编辑框。
+test('添加脚本的文件选择支持多选，且选完文件直接解析（不填 textarea）', () => {
+  assert.match(html, /<input type="file" id="file"[^>]*\bmultiple\b/, '#file 必须支持多选');
+  assert.match(js, /files\.length === 1/, '单个文件应保留单脚本路径');
+  assert.match(js, /store\.prepare\(source\)/, '单文件应直接解析并进批准卡片');
+  assert.match(js, /parseScriptFiles\(files\)/, '多文件应逐文件解析成批量批准条目');
+  assert.match(js, /openBatchApproval\('files', entries\)/, '多文件应进入批量批准列表');
+  assert.doesNotMatch(js, /\$\('source'\)\.value = await files?\[0\]\.text\(\)/, '选文件后不应再往粘贴框里塞内容');
+  assert.doesNotMatch(js, /\$\('source'\)\.value = await file\.text\(\)/, '选文件后不应再往粘贴框里塞内容');
+});
+
+// 单脚本批准卡片与批量批准列表行的审计内容同源：同一份元数据/契约/差异/源码。
+test('批准卡片与批量列表共用同一套审计详情渲染', () => {
+  assert.match(js, /function buildAuditDetails\(/, '必须抽出共享的审计详情渲染器');
+  assert.match(js, /function renderApproval\(\)[\s\S]*?buildAuditDetails\(prepared\)/, '批准卡片必须复用 buildAuditDetails');
+  assert.match(js, /audit\.appendChild\(buildAuditDetails\(entry\)\)/, '批量列表行必须复用 buildAuditDetails');
+  assert.match(js, /import \{ markDuplicates, setEntrySelected, selectAllEntries, selectNoneEntries \} from '\.\/batch-approval\.js'/, '批量勾选规则必须走纯函数模块（可单测）');
+  assert.match(js, /openBatchApproval\('pack', parsed\.entries, parsed\.settings \?\? \{\}\)/, '配置包导入必须走同一个批量批准入口');
+  assert.match(js, /audit\.open = Boolean\(existing\)/, '覆盖行默认展开审计详情，新增行默认折叠');
+  assert.match(js, /t\('import_badge_duplicate'\)/, '同批重复必须显示徽标');
+  assert.match(html, /\.importEntry \.audit > summary/, '批量行的审计详情需要有可识别的展开样式');
+});
+
+// 覆盖已安装脚本时，配置包导入沿用包内启用状态；文件导入保留本机启停。
+test('批量批准：配置包覆盖启用状态，文件导入保留本机启停', () => {
+  assert.match(js, /importKind === 'pack' \? \{ enabled: e\.enabled \} : undefined/, '两种来源的启用状态语义必须区分');
+  assert.match(js, /importKind === 'pack' && Number\.isInteger\(importSettings\?\.concurrency\)/, '并发设置只能由配置包导入应用');
+});
+
+// 批量审批是一长串脚本的勾选页：复选框混在名称/徽标里时，一眼扫不出哪些选中了。
+// 要求选择列独立成列、选中整行高亮；批量对话框也要给审计内容留出视野。
+test('批量批准列表的复选框独占一列，选中状态整行可见', () => {
+  assert.match(html, /<div class="dialog wide batch"[^>]*aria-labelledby="importTitle"/, '批量批准对话框要有独立的宽版尺寸');
+  assert.match(html, /\.dialog\.batch \{[\s\S]*?display: flex; flex-direction: column/, '批量对话框要让列表区单独滚动');
+  assert.match(html, /\.importEntry \{[\s\S]*?grid-template-columns: 2\.75rem minmax\(0, 1fr\)/, '每行是「选择列 + 内容区」两列');
+  assert.match(html, /\.import-list \{[\s\S]*?grid-auto-rows: max-content/, '列表行按内容高度排布，展开的审计详情不能被压扁裁掉');
+  assert.doesNotMatch(html, /\.importEntry \{[^}]*overflow: hidden/, '审批卡片不能裁切内容或定死高度');
+  assert.match(html, /\.importEntry \.select \{[\s\S]*?border-right/, '选择列要有分隔线，视觉上独占一列');
+  assert.match(html, /\.importEntry\.selected \{[^}]*--accent-weak/, '选中行要有整行高亮');
+  assert.match(js, /select\.className = 'select'/, '复选框要包在独立的选择列里');
+  assert.match(js, /wrap\.append\(select, body\)/, '选择列与内容区必须分别挂进行容器');
+  assert.match(js, /e\.wrap\.classList\.toggle\('selected', e\.selected\)/, '全选/取消全选也要同步选中高亮');
+});

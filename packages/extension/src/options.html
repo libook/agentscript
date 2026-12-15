@@ -191,6 +191,7 @@ label.btn:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; 
 .badge { font-size: var(--fs-xs); border: 1px solid var(--border-strong); border-radius: 999px; padding: 0 var(--pad-md); color: var(--text-muted); }
 .badge.on { border-color: var(--ok); color: var(--ok); }
 .badge.off { border-color: var(--border-strong); color: var(--text-faint); }
+.badge.warn { border-color: var(--warn); color: var(--warn); }
 .toggle { display: inline-flex; align-items: center; gap: var(--space-1); font-size: var(--fs-sm); color: var(--text-muted); white-space: nowrap; }
 .confirm { display: inline-flex; align-items: center; gap: var(--space-1); font-size: var(--fs-sm); color: var(--text-muted); white-space: nowrap; }
 
@@ -242,11 +243,12 @@ tr.log-row:hover td { background: var(--surface-2); }
   box-shadow: var(--shadow);
   padding: var(--space-4);
 }
-.dialog.wide { width: min(60rem, 100%); }
+/* 批准与批量审批要能放下元数据、diff 与完整代码：宽屏给足宽度，小屏自然回落到 100% */
+.dialog.wide { width: min(72rem, 100%); padding: var(--space-5); }
 .dialog-actions { display: flex; align-items: center; gap: var(--space-2); margin-top: var(--space-4); flex-wrap: wrap; }
 table.meta th { width: 8rem; color: var(--text-muted); font-weight: 600; }
 table.meta td { font-family: var(--mono); font-size: var(--fs-sm); word-break: break-all; }
-.diff { font-family: var(--mono); font-size: var(--fs-xs); border: 1px solid var(--border); border-radius: var(--radius-sm); margin-top: var(--space-2); max-height: 22rem; overflow: auto; }
+.diff { font-family: var(--mono); font-size: var(--fs-xs); border: 1px solid var(--border); border-radius: var(--radius-sm); margin-top: var(--space-2); max-height: 30rem; overflow: auto; }
 .diff-line { display: flex; white-space: pre-wrap; word-break: break-all; border-left: 3px solid transparent; }
 .diff-line .ln { color: var(--text-faint); width: 2.6em; text-align: right; padding-right: .5em; user-select: none; flex: none; }
 .diff-line.add { background: var(--ok-weak); border-left-color: var(--ok); }
@@ -255,14 +257,56 @@ table.meta td { font-family: var(--mono); font-size: var(--fs-sm); word-break: b
 table.metaDiff { margin-top: var(--space-2); }
 table.metaDiff td { font-family: var(--mono); font-size: var(--fs-xs); white-space: pre-wrap; }
 table.metaDiff tr.important td { background: var(--warn-weak); }
-pre.code { background: var(--surface-2); padding: var(--space-3); overflow: auto; max-height: 20rem; font-size: var(--fs-sm); border-radius: var(--radius-sm); }
-.import-list { display: grid; gap: var(--space-2); max-height: 24rem; overflow: auto; }
+pre.code { background: var(--surface-2); padding: var(--space-3); overflow: auto; max-height: 30rem; font-size: var(--fs-sm); border-radius: var(--radius-sm); }
+/* 批量批准列表：对话框占满可视高度，只有列表区滚动；标题、说明与底部操作始终可见 */
+.dialog.batch {
+  width: min(86rem, 100%);
+  padding: var(--space-4) var(--space-5);
+  display: flex; flex-direction: column;
+  overflow: hidden;
+}
+.dialog.batch h2, .dialog.batch .summary, .dialog.batch .dialog-actions { flex: none; }
+.import-list {
+  display: grid; gap: var(--space-2);
+  /* 行高由内容决定：展开审计详情时卡片跟着变高，由列表滚动，而不是把卡片压扁裁掉 */
+  grid-auto-rows: max-content; align-content: start;
+  flex: 1 1 auto; min-height: 0; overflow: auto;
+  padding-right: var(--space-1);
+}
 .summary { color: var(--text-muted); margin-bottom: var(--space-2); }
 .summary p { margin: 0 0 var(--space-1); }
-.importEntry { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: var(--space-2) var(--space-3); }
-.importEntry .head { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+/* 复选框独占左侧一列（带底色与分隔线），与右侧内容区分开——
+  批量勾选时要能一眼扫出哪些脚本选中了。 */
+.importEntry {
+  display: grid; grid-template-columns: 2.75rem minmax(0, 1fr);
+  align-items: stretch;
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: var(--surface);
+  transition: border-color var(--dur), background var(--dur);
+}
+.importEntry .select {
+  display: flex; justify-content: center; align-items: flex-start;
+  padding: var(--space-3) var(--space-2);
+  background: var(--surface-2);
+  border-right: 1px solid var(--border);
+  border-radius: calc(var(--radius-sm) - 1px) 0 0 calc(var(--radius-sm) - 1px);
+  cursor: pointer;
+}
+.importEntry .select input[type=checkbox] {
+  width: 1.15rem; height: 1.15rem; margin: 0;
+  accent-color: var(--accent); cursor: pointer;
+}
+.importEntry .select input[type=checkbox]:disabled { cursor: not-allowed; }
+.importEntry .content { min-width: 0; padding: var(--space-3); }
+.importEntry.selected { border-color: var(--accent); background: var(--accent-weak); }
+.importEntry.selected .select { background: var(--accent-weak); border-right-color: var(--accent); }
 .importEntry.bad .name { color: var(--danger); }
+.importEntry .head { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
 .importEntry .detail { margin-top: var(--space-2); }
+.importEntry .audit { margin-top: var(--space-2); }
+.importEntry .audit > summary { cursor: pointer; color: var(--accent); font-size: var(--fs-sm); }
+.importEntry .audit[open] > summary { margin-bottom: var(--space-2); }
+.importEntry .audit table.meta { width: 100%; }
 
 .editor-view {
   position: fixed; inset: 0; z-index: 30;
@@ -448,7 +492,7 @@ pre.code { background: var(--surface-2); padding: var(--space-3); overflow: auto
     <h2 id="addTitle" data-i18n="add_title"></h2>
     <p class="muted" data-i18n="add_desc"></p>
     <div class="toolbar">
-      <label class="btn"><input type="file" id="file" accept=".js,.agent.js"><span data-i18n="add_choose_file"></span></label>
+      <label class="btn"><input type="file" id="file" accept=".js,.agent.js" multiple><span data-i18n="add_choose_file"></span></label>
     </div>
     <textarea id="source" spellcheck="false" data-i18n-placeholder="add_paste_placeholder"></textarea>
     <p id="parseMsg" class="hint warn" hidden></p>
@@ -463,13 +507,7 @@ pre.code { background: var(--surface-2); padding: var(--space-3); overflow: auto
 <div id="approvalOverlay" class="overlay" hidden>
   <div class="dialog wide" role="dialog" aria-modal="true" aria-labelledby="approvalTitle">
     <h2 id="approvalTitle" data-i18n="approval_title"></h2>
-    <table id="approvalTable" class="meta"></table>
-    <p id="visibleWarn" class="hint warn" hidden data-i18n="approval_visible_warn"></p>
-    <div id="diffArea"></div>
-    <details>
-      <summary data-i18n="approval_view_code"></summary>
-      <pre id="approvalCode" class="code"></pre>
-    </details>
+    <div id="approvalAudit"></div>
     <p class="muted" data-i18n="approval_consequence"></p>
     <div class="dialog-actions">
       <button id="reject" data-i18n="action_cancel"></button>
@@ -480,8 +518,8 @@ pre.code { background: var(--surface-2); padding: var(--space-3); overflow: auto
 
 <!-- 配置包导入预览：批量勾选是审批，不是删除 -->
 <div id="importOverlay" class="overlay" hidden>
-  <div class="dialog wide" role="dialog" aria-modal="true" aria-labelledby="importTitle">
-    <h2 id="importTitle" data-i18n="import_title"></h2>
+  <div class="dialog wide batch" role="dialog" aria-modal="true" aria-labelledby="importTitle">
+    <h2 id="importTitle"></h2>
     <div id="importSummary" class="summary"></div>
     <div id="importList" class="import-list"></div>
     <div class="dialog-actions">
