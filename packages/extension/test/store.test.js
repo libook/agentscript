@@ -51,6 +51,18 @@ test('停用的脚本不进能力摘要，但仍可查看与删除', async () =>
   assert.equal((await store.list()).length, 0);
 });
 
+test('prepare 保留 @exclude 与 @methods；能力摘要不向调用方暴露这两个审批字段', async () => {
+  const source = src('todos', 'alice').replace('// @entry', '// @exclude https://example.com/private/*\n// @methods POST, GET\n// @entry');
+  const { store } = setup();
+  const prepared = store.prepare(source);
+  assert.deepEqual(prepared.excludes, ['https://example.com/private/*']);
+  assert.deepEqual(prepared.methods, ['POST', 'GET']);
+  await store.install(prepared);
+  const [cap] = await store.capabilitySummaries();
+  assert.equal(cap.excludes, undefined);
+  assert.equal(cap.methods, undefined);
+});
+
 test('旧数据（以 name 为键、没有 id）整块清空，并留下一次性提示', async () => {
   // 1.0.0 之前不做迁移：宁可让用户重装，也不背一段只服务于开发期的迁移代码
   const { storage, store } = setup();

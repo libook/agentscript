@@ -77,23 +77,33 @@
 | `@description` | 强烈建议 | **`agentscript list` 里唯一能看到的判断依据**：写清「做什么 + 什么时候用 + 适用哪个站点或页面」。不写就等于对 Agent 不可见 |
 | `@version` | 否 | 仅展示，如 `1.0.0` |
 | `@match` | 是 | 注入与入口校验的边界，可多条。见下 |
+| `@exclude` | 否 | 排除范围，可多条，语法同 `@match`；命中的 URL 不注入，`@entry` 渲染结果也不允许落在排除范围内（`PARSE_ENTRY_EXCLUDED`） |
+| `@methods` | 否 | 脚本可用的 HTTP 方法白名单，逗号分隔。省略时默认 `GET, HEAD`；**声明即完整白名单**（不会自动并入默认值）；只接受 `GET HEAD OPTIONS POST PUT PATCH DELETE`，不支持 `*`（`PARSE_BAD_METHODS`） |
 | `@entry` | 是 | 入口 URL 模板，`{{参数名}}` 用参数填充 |
 | `@timeout` | 否 | 正数秒，默认 30；开页与执行共用 |
 | `@visible` | 否 | `true` 时前台开页（默认后台、不抢焦点）。页面慢或定时器敏感时用 |
 
 **`@match` 规则**（按 Chrome match pattern）：
 
-- 格式只能是 `scheme://host/path`，路径必须以 `/` 开头，可用 `*` 通配，例如 `https://example.com/orders/*`、`https://*.example.com/*`。
+- 格式只能是 `scheme://host[:port]/path`，路径必须以 `/` 开头，可用 `*` 通配，例如 `https://example.com/orders/*`、`https://*.example.com/*`、`http://127.0.0.1:8787/*`。
 - scheme 只允许 `http`、`https`、`*`（`*` 同时代表两者）；不接受 `file:`、`ftp:`。
-- host 只允许 `域名`、`*.域名`、`*`。**不能写端口，也不能写 IPv6 字面量**：`http://127.0.0.1:8787/*` 会报 `PARSE_MATCH_PORT`。匹配范围按主机算，`http://127.0.0.1/*` 覆盖该主机的所有端口；端口只能出现在 `@entry`，要限定端口就让 `@entry` 指向它，或在脚本里检查 `location.port`。
+- host 只允许 `域名`、`*.域名`、`*`；**不支持 IPv6 字面量**。端口可选，必须是 1–65535 的整数（否则 `PARSE_BAD_MATCH_PORT`）：**不写端口覆盖该主机所有端口**（`http://127.0.0.1/*` 匹配 `http://127.0.0.1:8787/items`），**写了端口只匹配该端口**（`http://127.0.0.1:8787/*` 只匹配 8787；默认端口按 scheme 归一：`https://example.com:443/*` 匹配省略端口的 URL，`https://example.com/*` 也匹配 `https://example.com:8443/x`）。
 - 不接受 `<all_urls>`，要表示任意站点写 `*://*/*`。
-- **只声明真的需要的站点与路径**。`*://*/*` 会让批准卡片标红「可以在任何网站上运行」，用户很可能拒绝。
+- **只声明真的需要的站点与路径与端口**。`*://*/*` 会让批准卡片标红「可以在任何网站上运行」，用户很可能拒绝。
+
+**`@exclude` 规则**：语法与 `@match` 完全相同（含可选端口），可多条。URL 同时命中 `@match` 与任意 `@exclude` 时不会执行（安装探针、注入前复核、注入期导航守卫都会拦截）。
 
 **`@entry` 规则**：
 
 - 每个 `{{占位符}}` 都必须在 `params.properties` 里声明（顶层），否则 `PARSE_ENTRY_PLACEHOLDER_UNDECLARED`；参数值会做 URL 编码后填入。
-- 安装期会用占位值 `x` 渲染 `@entry`，结果必须落在某条 `@match` 内（`PARSE_ENTRY_OUTSIDE_MATCH`）。所以别让 `@match` 的约束依赖参数取值。
+- 安装期会用占位值 `x` 渲染 `@entry`，结果必须落在某条 `@match` 内（`PARSE_ENTRY_OUTSIDE_MATCH`）且不落在任意 `@exclude` 内（`PARSE_ENTRY_EXCLUDED`）。所以别让 `@match` 的约束依赖参数取值。
 - 入口应指向脚本真正要操作的那个页面；每次调用都从这个地址新开标签页。
+
+**网络请求边界（ADR-0021）**：
+
+- 脚本自身发起的请求只能指向**当前页同源**（scheme + hostname + 有效端口一致）：跨域请求（含同主机不同端口、https 页面请求 http）一律被拒，调用以 `PERMISSION_DENIED` 失败。这是平台强制边界，**脚本无法声明放宽**（没有 `@connect`、没有 `@grant`、没有后台代发）；需要访问其他站点时，对该站点单独写一个能力。
+- 请求方法受 `@methods` 白名单约束：默认只有 `GET`、`HEAD`。脚本若要用 `POST`/`PUT`/`PATCH`/`DELETE`，必须在元数据里显式声明（如 `// @methods GET, POST`），否则请求被拒并得到 `PERMISSION_DENIED`。
+- 覆盖范围：`fetch`、`XMLHttpRequest`、`navigator.sendBeacon`（固定按 `POST` 计）、`WebSocket`/`EventSource`（`https` 页面只允许 `wss://` 同主机同端口，`http` 页面只允许 `ws://` 同主机同端口；连接方法 `GET` 也须在白名单内）、表单提交（`HTMLFormElement.prototype.submit`/`requestSubmit` 与 `submit` 事件；`method="dialog"` 不联网，放行）。被拒时请求不会发出。
 
 ### `@schema` 块
 
@@ -118,7 +128,7 @@
   - 断言和主体共用同一份批准源码、同一个 `@match` 边界、同一次注入与同一个 `@timeout`；需要额外 URL 时一并写进 `@match`。不做运行时沙箱，两者同权。
 - 返回值必须能 JSON 序列化，整体不超过 1 MiB。返回纯对象或数组，不要返回 DOM 节点、`undefined` 之外的奇怪类型或循环引用。
 - 用 `throw new Error('…')` 报错，message 会原样作为 `SCRIPT_ERROR` 的 message 回到调用方：写清「哪里不对 + 可能原因 + 下一步怎么办」，这是你能给调用方留的最好线索。
-- 运行环境：隔离 world，完整 DOM 读写 + 同源 `fetch`（受页面 CSP/CORS 约束）；**没有 GM_* API**，不能跨域请求，不能读页面 JS 变量，只能读 DOM。
+- 运行环境：隔离 world，完整 DOM 读写 + 同源 `fetch`（受页面 CSP/CORS 约束，且受上面的同源边界与 `@methods` 白名单约束）；**没有 GM_* API**，不能跨域请求，不能读页面 JS 变量，只能读 DOM。
 - 每次调用都是独立的：渲染入口开新标签页 → 执行 → 关闭标签页。页面之间不共享状态；多页流程拆成多个能力，由调用方串联。
 - 登录态用浏览器现有 Cookie。Cookie 失效被跳到登录页时，调用直接以 `URL_MISMATCH` 结束，脚本不会执行。
 - **单页面能力**：执行期间页面发生整页导航（点了跳转链接、表单默认提交跳走）会中断脚本并得到 `SCRIPT_ERROR`。遇到会跳页的动作：能阻止默认跳转并改为同页确认的就阻止（如 `event.preventDefault()` / 页面自己接管提交），否则把动作与读结果拆成两个能力，或让脚本提前返回 `{"submitted": true}` 这类可确认结果。
@@ -128,6 +138,7 @@
 
 会改站点数据的能力（名称或 `@description` 里应明确标出「写操作」）：
 
+- 如果脚本自己发 `POST`/`PUT`/`PATCH`/`DELETE` 请求（`fetch`/`XHR`/`sendBeacon`/写表单），**必须在元数据里声明 `@methods`**（例如 `// @methods GET, POST`，只写实际用到的），否则会被同源/方法守卫拒绝并报 `PERMISSION_DENIED`。只点页面按钮由页面自己发请求时，脚本不直接调用网络 API，不需要声明写方法；但如果页面提交表单是在脚本里触发的（`form.submit()` / `requestSubmit()`），仍按该表单方法检查。
 - 动作之后**在页面上确认结果**再返回，不要点完就说成功。轮询等结果写回 DOM，返回 `{ submitted: true, status }` 或 `{ submitted: false, status }`。
 - 等待与超时用同一个 `deadline`，避免"点了但没等到结果"时把已发生的副作用报成失败。
 - 提交按钮只点一次；不要写自动重试逻辑（重试由调用方在明确结果后决定，避免重复提交）。
@@ -176,7 +187,7 @@
 agentscript validate path/to/script.agent.js
 ```
 
-通过时退出码 0，输出标识、`matches`、`entry`、`contract` 等（不回显脚本体）；失败时退出码 1，`error.code` 是安装阶段同一个解析器的错误码，`error.line` 是出问题的行号。
+通过时退出码 0，输出标识、`matches`、`excludes`、`methods`、`entry`、`contract` 等（不回显脚本体）；失败时退出码 1，`error.code` 是安装阶段同一个解析器的错误码，`error.line` 是出问题的行号。
 
 | 错误码 | 原因与改法 |
 |---|---|
@@ -184,12 +195,14 @@ agentscript validate path/to/script.agent.js
 | `PARSE_MISSING_NAME` / `PARSE_MISSING_MATCH` / `PARSE_MISSING_ENTRY` | 必填标签没写 |
 | `PARSE_DUPLICATE_TAG` | 同一非 `@match` 标签写了两次 |
 | `PARSE_BAD_TIMEOUT` | `@timeout` 不是正数 |
-| `PARSE_MATCH_PORT` | `@match` 里写了端口；改成主机级模式，端口放进 `@entry` |
-| `PARSE_MATCH_SCHEME` | `@match` 用了 `http`/`https`/`*` 之外的 scheme |
+| `PARSE_BAD_MATCH_PORT` | `@match`/`@exclude` 里的端口不是 1–65535 的整数；改成合法端口或删掉端口 |
+| `PARSE_MATCH_SCHEME` | `@match`/`@exclude` 用了 `http`/`https`/`*` 之外的 scheme |
 | `PARSE_MATCH_ALL_URLS` | 用了 `<all_urls>`，改成 `*://*/*` |
-| `PARSE_BAD_MATCH_PATTERN` / `PARSE_BAD_MATCH_HOST` | 模式写残或缺路径；补齐成 `scheme://host/path` |
+| `PARSE_BAD_MATCH_PATTERN` / `PARSE_BAD_MATCH_HOST` | 模式写残、缺路径或 host 非法（如 IPv6 字面量）；补齐成 `scheme://host[:port]/path` |
 | `PARSE_ENTRY_PLACEHOLDER_UNDECLARED` | `@entry` 的 `{{占位符}}` 没在 `params.properties` 里声明 |
 | `PARSE_ENTRY_OUTSIDE_MATCH` | 占位值 `x` 渲染出的入口不在 `@match` 内；放宽 `@match` 或改 `@entry` |
+| `PARSE_ENTRY_EXCLUDED` | 占位值 `x` 渲染出的入口落在某条 `@exclude` 内；调整 `@exclude` 或 `@entry` |
+| `PARSE_BAD_METHODS` | `@methods` 为空、含未知方法或 `*`；只写 `GET HEAD OPTIONS POST PUT PATCH DELETE` 的逗号列表 |
 | `PARSE_SCHEMA_BAD_JSON` | `@schema` 里不是严格 JSON（注释、尾逗号、单引号） |
 | `PARSE_SCHEMA_MISSING_PARAMS` | `@schema` 里缺 `params` |
 | `PARSE_CODE_BEFORE_SCHEMA` / `PARSE_SCHEMA_BEFORE_META` / `PARSE_MULTIPLE_SCHEMA` | 块的位置或数量不对：元数据块 → `@schema` → 脚本体，中间只留空白 |

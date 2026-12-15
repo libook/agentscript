@@ -34,5 +34,6 @@ metadata:
 6. **页面不兼容不要重试。** `PAGE_INCOMPATIBLE` 表示脚本的兼容性断言判断当前页面已不适配（常见于站点改版）。重试不会解决；把 message 里的原因转告用户，说明脚本需要作者更新或停用。
 7. **版本不兼容不要重试。** `EXECUTOR_INCOMPATIBLE` 表示扩展与宿主版本不兼容（要求主版本和次版本一致）。凭据仍有效、无需重新配对；请用户更新扩展或 CLI 使两者版本一致，并可用 `agentscript status` 查看 `extensionVersion` / `compatible` / `incompatibleReason`。
 8. **取消要分清语义。** `INVOCATION_CANCELLED` 的 message 区分两种：排队中取消＝确定未执行，可直接重跑；执行中取消＝已强制关闭临时页面，**副作用可能已发生**，写操作先请用户人工确认再决定是否重试。需要撤销调用或清空积压排队时用 `agentscript tasks` 查看、`agentscript cancel <id...>` 或 `agentscript cancel --queued`（这两条命令不拉起宿主，宿主没跑会报 `HOST_NOT_RUNNING`）。
+9. **越权请求不要重试。** `PERMISSION_DENIED` 表示脚本自身的网络请求超出当前页同源范围（跨域/跨端口/跨 scheme），或使用了 `@methods` 未声明的方法——这是平台强制边界，请求没有发出。按 message 修改脚本（改为同源请求，或在元数据补充 `@methods`）并请用户重新批准，不要原样重跑。
 
 本技能不需要本地配置，也不依赖任何外部服务。

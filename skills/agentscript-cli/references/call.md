@@ -88,11 +88,12 @@ agentscript cancel --queued --browser chrome
 | `INVALID_PARAMS` | 参数不合 `contract.params` | 按 message 改参数重试 |
 | `CAPABILITY_NOT_FOUND` | 没有在线执行器提供这个能力；或脚本已停用 | 先 `list` 确认；message 说「已停用」→ 请用户在选项页启用；说「有执行器离线」→ 请用户打开浏览器；都没有 → 走编写脚本流程 |
 | `AMBIGUOUS_CAPABILITY` | 短名对应多个脚本，或同一能力在多个浏览器上 | 按 message 列的候选改用完整标识，或加 `--browser <name>` |
-| `URL_MISMATCH` | 入口渲染后不在脚本声明的范围内，或页面被重定向（常见：登录失效跳到登录页） | 看 message 里的实际 URL；登录问题请用户在浏览器里登录后重试 |
-| `PAGE_NAVIGATED` | 检查通过后、脚本开跑前页面又跳走了 | 可重试一次；连续出现说明该页面不稳定，告诉用户 |
+| `URL_MISMATCH` | 入口渲染后不在脚本声明的 `@match` 范围内、落在 `@exclude` 内或端口不匹配，或页面被重定向（常见：登录失效跳到登录页） | 看 message 里的实际 URL；登录问题请用户在浏览器里登录后重试；范围被拒属脚本预期边界，需改脚本并重新批准，不要反复重试 |
+| `PAGE_NAVIGATED` | 检查通过后、脚本开跑前页面又跳走了（含跳出 `@match` 或落入 `@exclude`） | 可重试一次；连续出现说明该页面不稳定，告诉用户 |
 | `PAGE_INCOMPATIBLE` | 脚本自带的兼容性断言未通过：页面可能已改版，脚本不再适配（message 是断言给出的原因或实际返回值/抛出值） | 不要重试；脚本需要作者更新或停用，把 message 里的原因转告用户 |
 | `TIMEOUT` | 超过脚本的 `@timeout` | 可重试一次；仍超时说明页面慢或入口不对 |
 | `SCRIPT_ERROR` | 脚本抛错、页面中途导航、返回值不可序列化 | 读 message；这是脚本侧问题，不要原样反复重试 |
+| `PERMISSION_DENIED` | 脚本自身发起的网络请求超出当前页同源范围（跨域/跨端口/跨 scheme），或用了 `@methods` 未声明的方法（message 会写明实际 URL/方法与原因，请求未发出） | 不要原样重试；这是脚本或元数据问题，按 message 修改脚本（改为同源请求，或补充 `@methods` 声明）后请用户重新批准安装 |
 | `RESULT_TOO_LARGE` | 返回值超过 1 MiB | 页面数据太大，需改脚本只返回必要字段 |
 | `EXECUTOR_OFFLINE` | 执行器离线。**看 message 区分两种语义** | 见下 |
 | `EXECUTOR_INCOMPATIBLE` | 扩展与宿主版本不兼容（要求主版本和次版本一致）；或 `list` 时没有任何兼容在线执行器但存在不兼容执行器 | 不要重试；请用户更新扩展或 CLI 使两者版本一致（凭据仍有效，无需重新配对），`agentscript status` 可看 `incompatibleReason` |

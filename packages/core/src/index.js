@@ -21,6 +21,8 @@ function parseMetadata(blockText, blockStartLine) {
   // 行号：`@match` 可以有多条，只报"哪一条不合法"而不说是哪一行，作者得逐条删着找
   // （实测过：删掉报错那条还看到同样的提示，很容易以为校验没更新）。
   const matchLines = [];
+  const excludeLines = [];
+  const excludes = [];
   const lineOf = {};
   const lines = blockText.split('\n');
   for (let i = 0; i < lines.length; i++) {
@@ -31,6 +33,9 @@ function parseMetadata(blockText, blockStartLine) {
     if (key === 'match') {
       (meta.matches ??= []).push(value);
       matchLines.push(blockStartLine + i);
+    } else if (key === 'exclude') {
+      excludes.push(value);
+      excludeLines.push(blockStartLine + i);
     } else if (key in meta) {
       throw new ScriptParseError('PARSE_DUPLICATE_TAG', `元数据标签 @${key} 重复`, blockStartLine + i);
     } else {
@@ -38,7 +43,7 @@ function parseMetadata(blockText, blockStartLine) {
       lineOf[key] = blockStartLine + i;
     }
   }
-  return { meta, matchLines, lineOf };
+  return { meta, matchLines, excludeLines, excludes, lineOf };
 }
 
 export function parseScript(source) {
@@ -47,13 +52,14 @@ export function parseScript(source) {
     throw new ScriptParseError('PARSE_MISSING_META_BLOCK', '缺少 ==AgentScript== 元数据块（从 Userscript 迁移时，把 ==UserScript== 定界符改成 ==AgentScript== 即可）');
   const metaEnd = metaMatch.index + metaMatch[0].length;
   const blockStartLine = source.slice(0, metaMatch.index).split('\n').length;
-  const { meta, matchLines, lineOf } = parseMetadata(metaMatch[1], blockStartLine);
+  const { meta, matchLines, excludeLines, excludes, lineOf } = parseMetadata(metaMatch[1], blockStartLine);
 
   if (!meta.name) throw new ScriptParseError('PARSE_MISSING_NAME', '缺少 @name');
   if (!meta.matches?.length) throw new ScriptParseError('PARSE_MISSING_MATCH', '缺少 @match');
   if (!meta.entry) throw new ScriptParseError('PARSE_MISSING_ENTRY', '缺少 @entry');
   // 逐条校验时带上各自的行号：多条 @match 里只有一条写错时，得指出是哪一行
-  meta.matches.forEach((pattern, i) => validateMatchPattern(pattern, matchLines[i]));
+  meta.matches.forEach((pattern, i) => validateMatchPattern(pattern, matchLines[i], 'match'));
+  excludes.forEach((pattern, i) => validateMatchPattern(pattern, excludeLines[i], 'exclude'));
 
   let timeoutSeconds = 30;
   if (meta.timeout !== undefined) {
@@ -62,6 +68,22 @@ export function parseScript(source) {
       throw new ScriptParseError('PARSE_BAD_TIMEOUT', '@timeout 必须为正数（秒）');
   }
   const visible = meta.visible === 'true';
+
+  // @methods 白名单（ADR-0021）：未声明时默认只放行 GET/HEAD；不认 *，必须逐项列出，
+  // 这样批准卡片上"允许哪些可能导致写入的方法"是一句能读懂的话，而不是一个通配符。
+  let methods = [...DEFAULT_METHODS];
+  if (meta.methods !== undefined) {
+    const raw = meta.methods.trim();
+    const parts = raw ? raw.split(',').map((s) => s.trim().toUpperCase()) : [];
+    if (parts.length === 0 || parts.some((p) => !SUPPORTED_METHODS.includes(p))) {
+      throw new ScriptParseError(
+        'PARSE_BAD_METHODS',
+        `@methods 只接受方法名列表（${SUPPORTED_METHODS.join(', ')}），不支持 * 或未知方法：${raw || '（空）'}`,
+        lineOf.methods,
+      );
+    }
+    methods = [...new Set(parts)];
+  }
 
   // Schema 块：全文仅一个，必须位于元数据块之后。
   const schemaMatches = [...source.matchAll(SCHEMA_BLOCK_RE)];
@@ -110,6 +132,12 @@ export function parseScript(source) {
       `@entry 渲染结果 ${probeUrl} 落在 @match 之外（占位值按 x 计）`,
       lineOf.entry,
     );
+  if (excludes.some((pattern) => urlMatchesPattern(probeUrl, pattern)))
+    throw new ScriptParseError(
+      'PARSE_ENTRY_EXCLUDED',
+      `@entry 渲染结果 ${probeUrl} 落在 @exclude 排除范围内（占位值按 x 计）`,
+      lineOf.entry,
+    );
 
   const body = source.slice(schemaMatch.index + schemaMatch[0].length).trim();
   if (!body) throw new ScriptParseError('PARSE_MISSING_BODY', '缺少脚本体');
@@ -123,7 +151,9 @@ export function parseScript(source) {
     description: meta.description ?? '',
     version: meta.version ?? '',
     matches: meta.matches,
+    excludes,
     entry: meta.entry,
+    methods,
     timeoutSeconds,
     visible,
     contract: { params: schema.params, returns: schema.returns ?? null },
@@ -146,15 +176,39 @@ export function capabilityMatchesQuery(cap, query) {
   return !q.includes('/') && cap.name === q;
 }
 
-// 站点匹配按 Chrome match pattern 校验（Userscript 的 @match 以此为准，ADR-0015）：
-// <scheme>://<host><path>，scheme 只允许 http/https/*（* 仅代表前两者），
-// host 只允许 *、*.域名、域名，**不允许端口**，scheme 与 host 大小写不敏感。
+// 站点匹配沿用 Chrome match pattern 语法（Userscript 的 @match 以此为准，ADR-0015），
+// 并按 ADR-0021 允许可选端口：<scheme>://<host>[:port]<path>。scheme 只允许 http/https/*，
+// host 只允许 *、*.域名、域名；不写端口仍覆盖该主机所有端口（保留旧语义），
+// 写了端口就只匹配该端口（默认端口按 scheme 归一：http 80 / https 443）。
 const MATCH_RE = /^(https?|\*):\/\/([^/]+)(\/.*)$/i;
+export const DEFAULT_METHODS = Object.freeze(['GET', 'HEAD']);
+const SUPPORTED_METHODS = ['GET', 'HEAD', 'OPTIONS', 'POST', 'PUT', 'PATCH', 'DELETE'];
 
-export function validateMatchPattern(pattern, line = null) {
+// 拆分 authority 为 host + 可选端口；非法端口/IPv6 字面量返回 error 类别。
+function splitAuthority(authority) {
+  if (authority.includes('[')) return { error: 'host' };
+  const idx = authority.indexOf(':');
+  if (idx === -1) return { host: authority, port: null };
+  if (authority.indexOf(':', idx + 1) !== -1) return { error: 'host' };
+  const host = authority.slice(0, idx);
+  const portStr = authority.slice(idx + 1);
+  if (!/^\d+$/.test(portStr)) return { error: 'port' };
+  const port = Number(portStr);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return { error: 'port' };
+  return { host, port };
+}
+
+function effectivePort(u) {
+  if (u.port) return u.port;
+  if (u.protocol === 'http:') return '80';
+  if (u.protocol === 'https:') return '443';
+  return '';
+}
+
+export function validateMatchPattern(pattern, line = null, tag = 'match') {
   const raw = String(pattern);
   if (raw.trim().toLowerCase() === '<all_urls>')
-    throw new ScriptParseError('PARSE_MATCH_ALL_URLS', '@match 不支持 <all_urls>，请改用 *://*/*', line);
+    throw new ScriptParseError('PARSE_MATCH_ALL_URLS', `@${tag} 不支持 <all_urls>，请改用 *://*/*`, line);
   const m = MATCH_RE.exec(raw);
   if (!m) {
     // 认得出 scheme、而且是被有意排除的那几种，才说"协议不支持"；
@@ -164,25 +218,31 @@ export function validateMatchPattern(pattern, line = null) {
     if (scheme && !/^(https?|\*)$/i.test(scheme[1]))
       throw new ScriptParseError(
         'PARSE_MATCH_SCHEME',
-        `@match 只支持 http、https 与 * 三种 scheme，不支持 ${scheme[1].toLowerCase()}://：${raw}`,
+        `@${tag} 只支持 http、https 与 * 三种 scheme，不支持 ${scheme[1].toLowerCase()}://：${raw}`,
         line,
       );
     throw new ScriptParseError(
       'PARSE_BAD_MATCH_PATTERN',
-      `非法 @match 模式（要写成 scheme://host/path，例如 https://example.com/*）：${raw}`,
+      `非法 @${tag} 模式（要写成 scheme://host[:port]/path，例如 https://example.com/*）：${raw}`,
       line,
     );
   }
-  const host = m[2];
-  // 规范里端口不属于匹配模式：带端口的写法必须当场拒绝，不能等到调用时才炸（见 ADR-0015）。
-  if (host.includes(':'))
+  const authority = m[2];
+  const parsed = splitAuthority(authority);
+  if (parsed.error === 'host')
     throw new ScriptParseError(
-      'PARSE_MATCH_PORT',
-      `@match 的 host 只能是主机名、* 或 *.域名：不支持端口，也不支持 IPv6 字面量（${host}）`,
+      'PARSE_BAD_MATCH_HOST',
+      `非法 @${tag} 主机（只允许主机名、* 或 *.域名；不支持 IPv6 字面量）：${raw}`,
       line,
     );
-  if (host !== '*' && !/^(\*\.)?[^*]+$/i.test(host))
-    throw new ScriptParseError('PARSE_BAD_MATCH_HOST', `非法 @match 主机：${raw}`, line);
+  if (parsed.error === 'port')
+    throw new ScriptParseError(
+      'PARSE_BAD_MATCH_PORT',
+      `非法 @${tag} 端口：端口必须是 1–65535 的整数：${raw}`,
+      line,
+    );
+  if (parsed.host !== '*' && !/^(\*\.)?[^*]+$/i.test(parsed.host))
+    throw new ScriptParseError('PARSE_BAD_MATCH_HOST', `非法 @${tag} 主机：${raw}`, line);
 }
 
 export function urlMatchesPattern(url, pattern) {
@@ -190,8 +250,10 @@ export function urlMatchesPattern(url, pattern) {
   try { u = new URL(url); } catch { return false; }
   const m = MATCH_RE.exec(String(pattern));
   if (!m) return false;
+  const parsed = splitAuthority(m[2].toLowerCase());
+  if (parsed.error) return false;
   const scheme = m[1].toLowerCase();
-  const host = m[2].toLowerCase();
+  const host = parsed.host.toLowerCase();
   const path = m[3];
   const hostname = u.hostname.toLowerCase();
   // *:// 仅匹配 http/https（WebExtension match pattern 语义）
@@ -203,6 +265,7 @@ export function urlMatchesPattern(url, pattern) {
       if (hostname !== base && !hostname.endsWith(`.${base}`)) return false;
     } else if (hostname !== host) return false;
   }
+  if (parsed.port != null && effectivePort(u) !== String(parsed.port)) return false;
   const pathRe = new RegExp('^' + path.split('*').map(escapeRe).join('.*') + '$');
   return pathRe.test(u.pathname + u.search);
 }
@@ -215,9 +278,10 @@ export function matchScope(matches) {
   for (const raw of matches ?? []) {
     const m = MATCH_RE.exec(String(raw).trim());
     if (!m) continue;
-    const host = m[2].toLowerCase();
-    if (host === '*') return { level: 'any', hosts: [] };
-    hosts.add(host);
+    const parsed = splitAuthority(m[2].toLowerCase());
+    if (parsed.error) continue;
+    if (parsed.host === '*') return { level: 'any', hosts: [] };
+    hosts.add(parsed.port != null ? `${parsed.host}:${parsed.port}` : parsed.host);
   }
   if (hosts.size === 0) return { level: 'none', hosts: [] };
   return { level: hosts.size > 1 ? 'multi' : 'single', hosts: [...hosts] };
@@ -227,22 +291,27 @@ const escapeRe = (s) => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
 
 // 注入期断言要能在页面里跑，而页面里没有 core。这里把一组模式编成一条正则**源码**，
 // 由执行器拼进包裹脚本（页面里只剩一句 regex.test）。匹配语义仍然只在 core 定义一次：
-// 归一化后的比较串是 `scheme//host` + pathname + search（见 engine 的包裹头），
-// 与 urlMatchesPattern 用的是同一套分段规则；测试里用 模式×URL 对照表验证两者结论一致。
+// 归一化后的比较串是 `scheme//host[:port]` + pathname + search（见 engine 的包裹头），
+// 端口总是归一化成有效端口（http 默认 80 / https 默认 443）；测试里用 模式×URL 对照表
+// 验证两者结论一致。
 export function matchRegexSource(matches) {
   const parts = [];
   for (const raw of matches ?? []) {
     const m = MATCH_RE.exec(String(raw).trim());
     if (!m) continue;
+    const parsed = splitAuthority(m[2].toLowerCase());
+    if (parsed.error) continue;
     const scheme = m[1].toLowerCase();
-    const host = m[2].toLowerCase();
+    const host = parsed.host.toLowerCase();
     const hostPart = host === '*'
       ? '[^/]+'
       : host.startsWith('*.')
         ? `(?:[^/]+\\.)?${escapeRe(host.slice(2))}`
         : escapeRe(host);
+    // 不写端口时匹配任意端口；归一化比较串总带 :port（含默认端口），故 (?::\d+)? 可匹配。
+    const portPart = parsed.port != null ? `:${parsed.port}` : '(?::\\d+)?';
     const pathPart = m[3].split('*').map(escapeRe).join('.*');
-    parts.push(`${scheme === '*' ? 'https?' : scheme}://${hostPart}${pathPart}`);
+    parts.push(`${scheme === '*' ? 'https?' : scheme}://${hostPart}${portPart}${pathPart}`);
   }
   // 一条可用模式都没有时给一个永不匹配的源码：宁可不执行，也不放开。
   return parts.length ? `^(?:${parts.join('|')})$` : '^$';
@@ -344,7 +413,7 @@ export function validateParams(schema, params) {
   };
 }
 
-// 调用前检查：参数校验 → 入口渲染 → 渲染 URL 匹配 @match。
+// 调用前检查：参数校验 → 入口渲染 → 渲染 URL 匹配 @match 且不落在 @exclude 内。
 export function checkInvocation(cap, params) {
   const p = validateParams(cap.contract.params, params);
   if (!p.valid)
@@ -352,5 +421,7 @@ export function checkInvocation(cap, params) {
   const url = renderEntry(cap.entry, params);
   if (!cap.matches.some((pattern) => urlMatchesPattern(url, pattern)))
     return { ok: false, error: { code: 'URL_MISMATCH', message: `入口渲染结果 ${url} 不在 @match 范围内` } };
+  if ((cap.excludes ?? []).some((pattern) => urlMatchesPattern(url, pattern)))
+    return { ok: false, error: { code: 'URL_MISMATCH', message: `入口渲染结果 ${url} 落在 @exclude 排除范围内` } };
   return { ok: true, url };
 }

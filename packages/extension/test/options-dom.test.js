@@ -179,13 +179,25 @@ test('版本不兼容状态：危险色、提示双方版本、保留手动重�
 // 批准卡片的这一格如果只把模式原样列出来，用户就得自己逐字判断"这脚本能碰我多少东西"。
 // ADR-0015 要求分三档呈现，其中「任意站点」必须显眼——它不是提醒，是警告。
 test('批准卡片要判读 @match 范围，任意站点用危险色', () => {
-  assert.match(js, /import \{ matchScope \} from '@agentscript\/core'/, '范围判读必须复用 core 的 matchScope，别在界面里另写一套');
+  assert.match(js, /import \{[^}]*\bmatchScope\b[^}]*\} from '@agentscript\/core'/, '范围判读必须复用 core 的 matchScope，别在界面里另写一套');
   assert.match(js, /\['approval_meta_matches', scopeCell\(p\.matches\)\]/, '@match 那一格必须走 scopeCell，不能退回 p.matches.join');
   assert.match(js, /scope\.level === 'any'/, '任意站点要单独成一档');
   assert.match(js, /note\.className = 'hint danger'/, '任意站点不能用普通提示色');
   assert.match(js, /t\('approval_scope_any'\)/, '任意站点必须有一句话说明后果，不能只靠颜色');
   assert.match(js, /t\('approval_scope_multi'/, '跨多站点也要说出来');
   assert.match(html, /\.hint\.danger \{[^}]*--danger/, '缺 .hint.danger 样式：危险提示会退化成普通提示');
+});
+
+test('批准卡片展示 @exclude 与 @methods（非只读方法必须警告）', () => {
+  assert.match(js, /\['approval_meta_excludes', excludesCell\(p\.excludes\)\]/);
+  assert.match(js, /\['approval_meta_methods', methodsCell\(p\.methods\)\]/);
+  assert.match(js, /WRITE_METHODS = new Set\(\['POST', 'PUT', 'PATCH', 'DELETE'\]\)/);
+  assert.match(js, /t\('approval_methods_write_warn', \{ methods: writable\.join\(', '\) \}\)/);
+  assert.match(js, /t\('approval_methods_readonly_note', \{ methods: list\.join\(', '\) \}\)/);
+  assert.match(js, /t\('import_methods_write_summary'/);
+  assert.match(js, /t\('import_excludes_summary'/);
+  // 配置包导入真正落库时必须带上两个字段，否则审批看到的与执行时生效的不是一回事
+  assert.match(js, /matches: e\.matches, excludes: e\.excludes, methods: e\.methods/);
 });
 
 // 多文件导入：文件选择框支持多选；明确选了本地文件就不再走粘贴编辑框。

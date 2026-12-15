@@ -1,6 +1,7 @@
 // 差异计算（票 11）：元数据逐项对比 + 行级 unified diff。
 // 纯函数，不碰 DOM，便于单测；渲染在 options.js。
 // 不引入第三方 diff 库：脚本是几百行的量级，LCS 足够，且不必担心 CSP 与体积。
+import { DEFAULT_METHODS } from '@agentscript/core';
 
 export const CONTEXT_LINES = 3;
 const MAX_LCS_LINES = 1200; // 超过就退化为"整块替换"，避免 O(n·m) 表把扩展卡住
@@ -69,23 +70,29 @@ export function toHunks(lines, context = CONTEXT_LINES) {
   return hunks;
 }
 
+// 权限面变化要单独标出来：站点范围扩大、排除缩小、放开可能写入的方法。
+const IMPORTANT_FIELDS = new Set(['@match', '@exclude', '@methods']);
+
 const META_FIELDS = [
   ['@namespace', (s) => s.namespace ?? ''],
   ['@name', (s) => s.name ?? ''],
   ['@version', (s) => s.version || ''],
   ['@match', (s) => (s.matches ?? []).join('\n')],
+  ['@exclude', (s) => (s.excludes ?? []).join('\n')],
+  ['@methods', (s) => (s.methods ?? DEFAULT_METHODS).join(', ')],
   ['@entry', (s) => s.entry ?? ''],
   ['@timeout', (s) => String(s.timeoutSeconds ?? 30)],
   ['@visible', (s) => String(s.visible === true)],
   ['参数契约', (s) => JSON.stringify(s.contract?.params ?? {})],
 ];
 
-// 只列变化的项。@match 的变化要单独标出来：匹配范围扩大意味着脚本能碰更多站点。
+// 只列变化的项。权限面（@match / @exclude / @methods）的每一项变化都单独标出：
+// 匹配范围或可写方法扩大意味着脚本能碰更多东西。
 export function metaDiff(oldScript, newScript) {
   return META_FIELDS
     .map(([label, read]) => ({ label, from: read(oldScript), to: read(newScript) }))
     .filter((d) => d.from !== d.to)
-    .map((d) => ({ ...d, important: d.label === '@match' }));
+    .map((d) => ({ ...d, important: IMPORTANT_FIELDS.has(d.label) }));
 }
 
 // 版本号没变而源码变了：不替作者递增版本（那是他的语义），只在卡片上提示一句。

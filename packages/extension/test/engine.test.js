@@ -79,6 +79,11 @@ function scriptWithBody(body) {
   return SOURCE.replace(/async \(params\) => \(\{ id: params\.id, title: document\.title \}\);\n$/, body + '\n');
 }
 
+// 在元数据块补标签（如 @methods / @exclude），再替换脚本体
+function scriptWithMeta(tags, body) {
+  return scriptWithBody(body).replace('// @timeout 2', [...tags, '// @timeout 2'].join('\n'));
+}
+
 // 在 Node 里执行真实包裹脚本：提供最小 document/location mock，
 // 用来验证 wrapScript 的入口形态、断言判定与哨兵映射。
 function runInPage({ document = {} } = {}) {
@@ -155,6 +160,16 @@ test('登录跳转：注入前 URL 复核失败 → URL_MISMATCH，不注入，�
   assert.deepEqual(api.calls.removed, [1]);
 });
 
+test('注入前 URL 复核：实际地址落进 @exclude → URL_MISMATCH，不注入', async (t) => {
+  const source = SOURCE.replace('// @timeout 2', '// @exclude https://example.com/items/secret/*\n// @timeout 2');
+  const { api, channel, engine } = await setup(t, { finalUrl: 'https://example.com/items/secret/1' }, source);
+  await engine.handleInvoke({ id: 'invExcludeCheck', name: 'get-item', params: { id: 'a1' } });
+  assert.equal(api.calls.executed.length, 0);
+  assert.equal(channel.sent[0].code, 'URL_MISMATCH');
+  assert.match(channel.sent[0].message, /@exclude/);
+  assert.deepEqual(api.calls.removed, [1]);
+});
+
 test('脚本抛错 → SCRIPT_ERROR，仍关页', async (t) => {
   const { api, channel, engine } = await setup(t, { executeImpl: async () => [{ error: 'boom' }] });
   await engine.handleInvoke({ id: 'inv4', name: 'get-item', params: { id: 'a1' } });
@@ -169,12 +184,41 @@ test('注入期断言：落点仍在 @match 内才放行，越界即抛', async 
   const guard = engine.navigationGuard(['https://example.com/items/*']);
   const at = (href) => {
     const u = new URL(href);
-    return { href, protocol: u.protocol, hostname: u.hostname, pathname: u.pathname, search: u.search };
+    return { href, protocol: u.protocol, hostname: u.hostname, port: u.port, pathname: u.pathname, search: u.search };
   };
   const run = (loc) => new Function('location', guard)(loc);
   assert.doesNotThrow(() => run(at('https://example.com/items/a1?x=1')));
   assert.throws(() => run(at('https://example.com/login')), /__AGENTSCRIPT_PAGE_NAVIGATED__/);
   assert.throws(() => run(at('https://evil.com/items/a1')), /__AGENTSCRIPT_PAGE_NAVIGATED__/);
+});
+
+// ADR-0021：注入期断言同样要挡住 @exclude 与端口不匹配的落点。
+test('注入期断言：@exclude 与端口都按同一匹配语义拒绝', () => {
+  const engine = new ExecutionEngine({ api: {}, store: {}, channel: {} });
+  const at = (href) => {
+    const u = new URL(href);
+    return { href, protocol: u.protocol, hostname: u.hostname, port: u.port, pathname: u.pathname, search: u.search };
+  };
+  const runWith = (matches, excludes, href) =>
+    new Function('location', engine.navigationGuard(matches, excludes))(at(href));
+  assert.doesNotThrow(() => runWith(
+    ['https://example.com/items/*'], ['https://example.com/items/secret/*'], 'https://example.com/items/a1',
+  ));
+  assert.throws(() => runWith(
+    ['https://example.com/items/*'], ['https://example.com/items/secret/*'], 'https://example.com/items/secret/1',
+  ), /__AGENTSCRIPT_PAGE_NAVIGATED__/);
+  // 写了端口只匹配该端口：默认端口的页面不能通过 :8443 模式，反之亦然
+  assert.doesNotThrow(() => runWith(['https://example.com:8443/*'], [], 'https://example.com:8443/items/a1'));
+  assert.throws(() => runWith(['https://example.com:8443/*'], [], 'https://example.com/items/a1'),
+    /__AGENTSCRIPT_PAGE_NAVIGATED__/);
+  // 报错消息用真实地址（不带人工补的默认端口）
+  try {
+    runWith(['https://example.com/items/*'], [], 'https://example.com/login');
+    assert.fail('应当抛错');
+  } catch (e) {
+    assert.match(e.message, /https:\/\/example\.com\/login/);
+    assert.doesNotMatch(e.message, /:443/);
+  }
 });
 
 test('注入时页面已跳走 → PAGE_NAVIGATED，且 message 带实际地址', async (t) => {
@@ -534,6 +578,141 @@ test('包裹脚本的失败也是 resolved 包络：不依赖浏览器的 async 
   assert.equal(env.__agsEnvelope, 'error');
   assert.match(env.error, /^__AGENTSCRIPT_PAGE_INCOMPATIBLE__兼容性断言未通过（返回 false）$/);
 });
+// ===== 网络权限（ADR-0021）：同源边界 + @methods 白名单 =====
+
+test('网络权限：同源 GET 放行，请求原样交给页面 fetch', async (t) => {
+  const origFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), method: init?.method ?? 'GET' });
+    return { ok: true };
+  };
+  t.after(() => { globalThis.fetch = origFetch; });
+
+  const source = scriptWithBody(`async () => { const r = await fetch('/api/data'); return { ok: r.ok }; }`);
+  const { channel, engine } = await setup(t, { executeImpl: runInPage() }, source);
+  await engine.handleInvoke({ id: 'invNetOk', name: 'get-item', params: { id: 'a1' } });
+  assert.equal(channel.sent[0].type, 'result', `实际：${JSON.stringify(channel.sent[0])}`);
+  assert.deepEqual(channel.sent[0].result, { ok: true });
+  assert.deepEqual(calls, [{ url: '/api/data', method: 'GET' }]);
+});
+
+test('网络权限：跨域请求拒绝，@methods 默认不放行 POST、声明后按白名单放行', async (t) => {
+  const origFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), method: init?.method ?? 'GET' });
+    return { ok: true };
+  };
+  t.after(() => { globalThis.fetch = origFetch; });
+
+  // 跨域（含同主机不同端口）：PERMISSION_DENIED，且不会到达页面 fetch
+  for (const url of ['https://other.example/x', 'https://example.com:8443/x']) {
+    const source = scriptWithBody(`async () => { await fetch('${url}'); return { ok: true }; }`);
+    const { channel, engine } = await setup(t, { executeImpl: runInPage() }, source);
+    await engine.handleInvoke({ id: 'invCross', name: 'get-item', params: { id: 'a1' } });
+    assert.equal(channel.sent[0].type, 'error', `实际：${JSON.stringify(channel.sent[0])}`);
+    assert.equal(channel.sent[0].code, 'PERMISSION_DENIED');
+    assert.match(channel.sent[0].message, /跨域/);
+  }
+
+  // 默认 @methods 只有 GET/HEAD：POST 拒绝
+  {
+    const source = scriptWithBody(`async () => { await fetch('/api', { method: 'POST', body: 'x' }); return { ok: true }; }`);
+    const { channel, engine } = await setup(t, { executeImpl: runInPage() }, source);
+    await engine.handleInvoke({ id: 'invPostDenied', name: 'get-item', params: { id: 'a1' } });
+    assert.equal(channel.sent[0].code, 'PERMISSION_DENIED');
+    assert.match(channel.sent[0].message, /POST/);
+    assert.match(channel.sent[0].message, /@methods/);
+  }
+  assert.equal(calls.length, 0, '被拒绝的请求不得到达页面 fetch');
+
+  // 声明 @methods POST, GET 后 POST 放行
+  {
+    const source = scriptWithMeta(['// @methods POST, GET'],
+      `async () => { const r = await fetch('/api', { method: 'post', body: 'x' }); return { ok: r.ok }; }`);
+    const { channel, engine } = await setup(t, { executeImpl: runInPage() }, source);
+    await engine.handleInvoke({ id: 'invPostOk', name: 'get-item', params: { id: 'a1' } });
+    assert.equal(channel.sent[0].type, 'result', `实际：${JSON.stringify(channel.sent[0])}`);
+    assert.deepEqual(channel.sent[0].result, { ok: true });
+  }
+  assert.deepEqual(calls, [{ url: '/api', method: 'post' }]);
+
+  // 声明即白名单：只声明 POST 时，GET 也不放行（默认的 GET/HEAD 被替换掉）
+  {
+    const source = scriptWithMeta(['// @methods POST'],
+      `async () => { await fetch('/api'); return { ok: true }; }`);
+    const { channel, engine } = await setup(t, { executeImpl: runInPage() }, source);
+    await engine.handleInvoke({ id: 'invGetDenied', name: 'get-item', params: { id: 'a1' } });
+    assert.equal(channel.sent[0].code, 'PERMISSION_DENIED');
+    assert.match(channel.sent[0].message, /GET/);
+  }
+});
+
+test('网络权限守卫覆盖 XHR / sendBeacon / WebSocket / EventSource / 表单提交', async (t) => {
+  const saved = {};
+  for (const name of ['XMLHttpRequest', 'WebSocket', 'EventSource', 'HTMLFormElement']) {
+    saved[name] = Object.getOwnPropertyDescriptor(globalThis, name);
+  }
+  saved.navigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  t.after(() => {
+    for (const [name, desc] of Object.entries(saved)) {
+      if (desc) Object.defineProperty(globalThis, name, desc);
+      else delete globalThis[name];
+    }
+  });
+
+  const opened = [];
+  globalThis.XMLHttpRequest = class FakeXHR { open(method, url) { opened.push(['XHR', method, url]); } };
+  globalThis.WebSocket = class FakeWS { constructor(url) { this.url = url; opened.push(['WS', url]); } };
+  globalThis.EventSource = class FakeES { constructor(url) { this.url = url; opened.push(['ES', url]); } };
+  globalThis.HTMLFormElement = class FakeForm {
+    constructor() { this.action = ''; this.method = 'get'; this.submitted = false; }
+    submit() { this.submitted = true; opened.push(['FORM', this.action, this.method]); }
+    requestSubmit() { this.submitted = true; opened.push(['FORM', this.action, this.method]); }
+  };
+  const beaconHost = {
+    sendBeacon(url) { opened.push(['BEACON', url]); return true; },
+  };
+  Object.defineProperty(globalThis, 'navigator', { value: Object.create(beaconHost), configurable: true, writable: true });
+
+  const source = scriptWithBody(`async (params) => {
+  if (params.id === 'xhr-ok') { const x = new XMLHttpRequest(); x.open('GET', '/api'); return { visited: true }; }
+  if (params.id === 'ws-ok') { const w = new WebSocket('wss://example.com/ws'); return { url: w.url }; }
+  if (params.id === 'xhr') new XMLHttpRequest().open('GET', 'https://other.example/x');
+  if (params.id === 'beacon') navigator.sendBeacon('https://other.example/x', 'x');
+  if (params.id === 'ws') new WebSocket('wss://other.example/x');
+  if (params.id === 'es') new EventSource('https://other.example/x');
+  if (params.id === 'form') { const f = new HTMLFormElement(); f.action = 'https://other.example/x'; f.method = 'get'; f.submit(); }
+  if (params.id === 'form-post') { const f = new HTMLFormElement(); f.action = 'https://example.com/api'; f.method = 'post'; f.submit(); }
+  return { visited: true };
+}`);
+  const { channel, engine } = await setup(t, { executeImpl: runInPage() }, source);
+
+  // 同源放行路径：包装后的入口仍把调用交给原实现
+  await engine.handleInvoke({ id: 'invXhrOk', name: 'get-item', params: { id: 'xhr-ok' } });
+  assert.deepEqual(channel.sent[0].result, { visited: true });
+  assert.deepEqual(opened[0], ['XHR', 'GET', '/api']);
+  await engine.handleInvoke({ id: 'invWsOk', name: 'get-item', params: { id: 'ws-ok' } });
+  assert.deepEqual(channel.sent[1].result, { url: 'wss://example.com/ws' });
+  assert.deepEqual(opened[1], ['WS', 'wss://example.com/ws']);
+  const openedBeforeDenied = opened.length;
+
+  for (const id of ['xhr', 'beacon', 'ws', 'es', 'form', 'form-post']) {
+    await engine.handleInvoke({ id: `inv-${id}`, name: 'get-item', params: { id } });
+  }
+  const denied = channel.sent.slice(2);
+  assert.equal(denied.length, 6);
+  for (const msg of denied) {
+    assert.equal(msg.type, 'error', `实际：${JSON.stringify(msg)}`);
+    assert.equal(msg.code, 'PERMISSION_DENIED');
+  }
+  for (const msg of denied.slice(0, 5)) assert.match(msg.message, /跨域/);
+  assert.match(denied[5].message, /POST/);
+  assert.match(denied[5].message, /@methods/);
+  assert.equal(opened.length, openedBeforeDenied, '被拒绝的请求不得到达原实现');
+});
+
 // ===== 取消与硬终止（ADR-0020）=====
 
 test('取消执行中调用：关页、清导航监听，等页面关闭后以 INVOCATION_CANCELLED 结算', async (t) => {

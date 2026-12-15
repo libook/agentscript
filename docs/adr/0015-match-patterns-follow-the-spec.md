@@ -1,5 +1,7 @@
 # 站点匹配按 Chrome match pattern 校验，并且要真的拦得住
 
+> 修订注（ADR-0021）：文中「解析期拒绝端口（`PARSE_MATCH_PORT`）」的条款已被 ADR-0021 取代。`@match`/`@exclude` 现支持**可选端口**（须为 1–65535 的整数，否则 `PARSE_BAD_MATCH_PORT`；不写端口仍覆盖所有端口，写了只匹配该端口）。其余规则（scheme/host/`<all_urls>`/大小写不敏感/探针校验）继续有效。
+
 `@match` 在这个系统里干两件事：决定脚本能在哪些页面上注入，以及校验 `@entry` 渲染出来的地址是否越界。它是唯一能声明"这个能力只能在 example.com 上跑"的地方——`@entry` 只说"从哪儿进"，说了不算数。
 
 它现在的实现和规范（Chrome match pattern，Userscript 的 `@match` 即以此为准）有几处偏离，其中一处会**静默失败**：

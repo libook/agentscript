@@ -140,7 +140,8 @@ const HELP = `agentscript — Agent 受控页面执行工具
      describe 与 cancel 逐项返回：某项失败不影响其他项，整体仍是"命令成功"（退出码 0）。
 注意: EXECUTOR_OFFLINE（执行中掉线）语义为"结果未知"，写操作请勿盲目重试。
      EXECUTOR_INCOMPATIBLE 表示扩展与宿主主/次版本不一致：请更新扩展或 CLI，勿重试。
-     INVOCATION_CANCELLED：排队中取消＝未执行可重试；执行中取消＝页面已强制关闭、副作用可能已发生。`;
+     INVOCATION_CANCELLED：排队中取消＝未执行可重试；执行中取消＝页面已强制关闭、副作用可能已发生。
+     PERMISSION_DENIED：脚本请求超出同源边界或 @methods 方法白名单（请求未发出），需改脚本后重新批准。`;
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));

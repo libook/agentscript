@@ -12,6 +12,8 @@ const LOAD_POLL_MS = 50;
 const NAVIGATED_SENTINEL = '__AGENTSCRIPT_PAGE_NAVIGATED__';
 // 兼容性断言未通过的哨兵：和脚本普通报错分开，映射为 PAGE_INCOMPATIBLE。
 const INCOMPATIBLE_SENTINEL = '__AGENTSCRIPT_PAGE_INCOMPATIBLE__';
+// 网络权限越界的哨兵（ADR-0021）：跨域请求或未在 @methods 声明的方法，映射为 PERMISSION_DENIED。
+const PERMISSION_DENIED_SENTINEL = '__AGENTSCRIPT_PERMISSION_DENIED__';
 
 export class ExecutionEngine {
   constructor({ api, store, channel, logger = () => {} }) {
@@ -69,11 +71,14 @@ export class ExecutionEngine {
       await this.waitForLoad(tabId, deadline, check.url, record);
       if (record.cancelled) return;
 
-      // 注入前一刻复核实际 URL
+      // 注入前一刻复核实际 URL：必须在 @match 内，且不得落在 @exclude 内
       const current = await this.api.tabs.get(tabId);
-      if (!script.matches.some((p) => urlMatchesPattern(current.url ?? '', p))) {
-        return this.fail(id, 'URL_MISMATCH', `页面实际 URL ${current.url} 不在 @match 范围内（可能被重定向到登录页）`);
+      const currentUrl = current.url ?? '';
+      if (!script.matches.some((p) => urlMatchesPattern(currentUrl, p))) {
+        return this.fail(id, 'URL_MISMATCH', `页面实际 URL ${currentUrl} 不在 @match 范围内（可能被重定向到登录页）`);
       }
+      if ((script.excludes ?? []).some((p) => urlMatchesPattern(currentUrl, p)))
+        return this.fail(id, 'URL_MISMATCH', `页面实际 URL ${currentUrl} 落在 @exclude 排除范围内`);
 
       // 5. 注入执行，等 Promise。
       // 导航监听必须先挂、再注入：提交可能发生在 execute 返回之后、等待逻辑建立之前。
@@ -133,15 +138,19 @@ export class ExecutionEngine {
 
   wrapScript(script, params) {
     // 脚本体约定：async (params) => result，或 { assertCompatible?, run } 对象。
-    // 入库的是完整 source；执行时重新解析取脚本体，并去掉尾随分号避免 (expr;) 语法错误。
-    const body = parseScript(script.source).body.replace(/;\s*$/, '');
+    // 入库的是完整 source；执行时重新解析取脚本体与权限声明（@exclude/@methods），
+    // 并去掉尾随分号避免 (expr;) 语法错误。
+    const parsed = parseScript(script.source);
+    const body = parsed.body.replace(/;\s*$/, '');
     const sentinel = JSON.stringify(INCOMPATIBLE_SENTINEL);
     // 说明实际值用，不直接 JSON.stringify 整个值：循环引用会抛，超长对象会淹没报错。
     // 所有结果/异常都包进 resolved 的包络对象：Chrome 对 async 脚本的 rejection 只给空
     // result 不填 error，直接 reject 会让失败在 Chrome 上变成 ok:true / result:null。
     return `(async () => {
+  let __agsRestoreNet = () => {};
   try {
-    ${this.navigationGuard(script.matches)}
+    ${this.navigationGuard(parsed.matches, parsed.excludes)}
+    __agsRestoreNet = ${this.networkGuard(parsed.methods)};
     const __agsDescribe = (v) => {
       if (v === undefined) return 'undefined';
       if (v === null) return 'null';
@@ -194,11 +203,14 @@ export class ExecutionEngine {
     return { __agsEnvelope: 'ok', value: __agsValue };
   } catch (e) {
     return { __agsEnvelope: 'error', error: e && typeof e.message === 'string' ? e.message : String(e) };
+  } finally {
+    // 还原页面内被替换的请求入口：每页独立执行，恢复是为了不污染脚本前后同世界的环境
+    try { __agsRestoreNet(); } catch (__agsRestoreNetErr) {}
   }
 })()`;
   }
 
-  // 把页面返回的错误串映射成协议错误码：兼容性断言未通过、注入期导航、其余脚本报错。
+  // 把页面返回的错误串映射成协议错误码：兼容性断言未通过、网络权限越界、注入期导航、其余脚本报错。
   failDetail(id, detail) {
     const text = String(detail ?? '');
     if (text.includes(INCOMPATIBLE_SENTINEL)) {
@@ -206,23 +218,196 @@ export class ExecutionEngine {
       const reason = text.slice(idx + INCOMPATIBLE_SENTINEL.length).trim();
       return this.fail(id, 'PAGE_INCOMPATIBLE', reason || '兼容性断言未通过');
     }
-    // 注入那一刻页面已经不在 @match 里了：这不是脚本的错，重试才有意义
+    if (text.includes(PERMISSION_DENIED_SENTINEL)) {
+      const idx = text.indexOf(PERMISSION_DENIED_SENTINEL);
+      const reason = text.slice(idx + PERMISSION_DENIED_SENTINEL.length).trim();
+      return this.fail(id, 'PERMISSION_DENIED', reason || '脚本的网络请求超出同源或 @methods 允许范围');
+    }
+    // 注入那一刻页面已经不在允许范围内了：这不是脚本的错，重试才有意义
     if (text.includes(NAVIGATED_SENTINEL)) {
       const actual = text.split(NAVIGATED_SENTINEL)[1].trim();
-      return this.fail(id, 'PAGE_NAVIGATED', `注入时页面已跳走，实际地址 ${actual} 不在 @match 范围内`);
+      return this.fail(id, 'PAGE_NAVIGATED', `注入时页面已跳走，实际地址 ${actual} 不在 @match 范围内或落在 @exclude 排除范围内`);
     }
     return this.fail(id, 'SCRIPT_ERROR', text);
   }
 
-  // 注入期再断言一次实际落点（ADR-0015）。宿主侧那道检查到注入之间有个窗口，
-  // 页面可能已经跳走（重定向到登录页是最常见的）；那时脚本会在错误的页面上跑。
+  // 注入期再断言一次实际落点（ADR-0015 / ADR-0021）：@match 内且不在 @exclude 内。
+  // 宿主侧那道检查到注入之间有个窗口，页面可能已经跳走（重定向到登录页是最常见的）；
   // 判断放在页面里做——core 的匹配语义已经编译成正则源码，这里只 test 一下，
-  // 不把第二份匹配实现带进页面。
-  navigationGuard(matches) {
+  // 不把第二份匹配实现带进页面。比较串带归一化端口（http 80 / https 443），
+  // 与 urlMatchesPattern 的口径一致。
+  navigationGuard(matches, excludes = []) {
     const re = JSON.stringify(matchRegexSource(matches));
-    // 比较串与 urlMatchesPattern 的口径一致：hostname 不含端口，scheme/host 已归一化大小写
-    const url = 'location.protocol.toLowerCase()+"//"+location.hostname.toLowerCase()+location.pathname+location.search';
-    return `{var __agsUrl=${url};if(!new RegExp(${re}).test(__agsUrl))throw new Error(${JSON.stringify(NAVIGATED_SENTINEL)}+" "+__agsUrl);}`;
+    const excludeRe = JSON.stringify(matchRegexSource(excludes));
+    const url = '((function(){var p=String(location.protocol).toLowerCase();var h=String(location.hostname).toLowerCase();var t=location.port||(p==="http:"?"80":p==="https:"?"443":"");return p+"//"+h+(t?":"+t:"")+location.pathname+location.search;})())';
+    // 报错用真实地址（location.href）给用户看，比较串保留归一化端口只供匹配
+    return `{var __agsUrl=${url};if(!new RegExp(${re}).test(__agsUrl)||new RegExp(${excludeRe}).test(__agsUrl))throw new Error(${JSON.stringify(NAVIGATED_SENTINEL)}+" "+String(location.href));}`;
+  }
+
+  // 脚本网络权限守卫（ADR-0021）：同源边界 + @methods 白名单，在页面内包裹请求入口。
+  // 这不是防蓄意恶意脚本的沙箱（脚本仍可经 img.src 等旁路发请求，无法在页面内全堵），
+  // 而是对已批准脚本的运行时护栏；越界请求抛带哨兵的错，由 failDetail 映射为 PERMISSION_DENIED。
+  // 为什么不用 userScripts.configureWorld 的 connect-src 'self'：USER_SCRIPT 世界的 CSP
+  // self-origin 是扩展自身（chrome-extension://<id>），不是宿主页面；写 'self' 会把同源页面
+  // 请求一起拦掉（见 ADR-0021）。
+  networkGuard(methods) {
+    const allowed = JSON.stringify(methods ?? ['GET', 'HEAD']);
+    const sentinel = JSON.stringify(PERMISSION_DENIED_SENTINEL);
+    return `(function () {
+    var __agsDeny = function (reason) { throw new Error(${sentinel} + reason); };
+    var __agsLoc = typeof location !== 'undefined' ? location : null;
+    var __agsProto = __agsLoc && __agsLoc.protocol ? String(__agsLoc.protocol).toLowerCase() : '';
+    var __agsHost = __agsLoc && __agsLoc.hostname ? String(__agsLoc.hostname).toLowerCase() : '';
+    var __agsDefaultPort = __agsProto === 'http:' ? '80' : __agsProto === 'https:' ? '443' : '';
+    var __agsPort = __agsLoc && __agsLoc.port ? String(__agsLoc.port) : __agsDefaultPort;
+    var __agsOrigin = __agsProto + '//' + __agsHost + (__agsPort ? ':' + __agsPort : '');
+    var __agsBase = __agsLoc && __agsLoc.href ? String(__agsLoc.href) : (__agsOrigin + '/');
+    var __agsMethods = ${allowed};
+    var __agsRestore = [];
+    var __agsUrl = function (raw) {
+      if (raw && typeof raw === 'object' && typeof raw.url === 'string') raw = raw.url;
+      try { return new URL(String(raw), __agsBase); } catch (e) { return null; }
+    };
+    var __agsSameOrigin = function (u) {
+      var p = String(u.protocol).toLowerCase();
+      if (p !== 'http:' && p !== 'https:') return false;
+      if (p !== __agsProto) return false;
+      if (String(u.hostname).toLowerCase() !== __agsHost) return false;
+      var port = u.port ? String(u.port) : (p === 'http:' ? '80' : '443');
+      return port === __agsPort;
+    };
+    var __agsCheckMethod = function (method, api, raw) {
+      var m = String(method == null || method === '' ? 'GET' : method).trim().toUpperCase();
+      if (__agsMethods.indexOf(m) === -1)
+        __agsDeny('请求方法 ' + m + ' 未在 @methods 声明（' + api + ' ' + String(raw) + '）');
+    };
+    var __agsCheckHttp = function (raw, api) {
+      var u = __agsUrl(raw);
+      if (u && !__agsSameOrigin(u))
+        __agsDeny('跨域请求被拒绝：' + api + ' ' + u.href + ' 与当前页面 ' + __agsOrigin + ' 不同源');
+      return u;
+    };
+    var __agsOrigFetch = typeof globalThis !== 'undefined' ? globalThis.fetch : null;
+    if (typeof __agsOrigFetch === 'function') {
+      globalThis.fetch = function fetch(input, init) {
+        var raw = input && typeof input === 'object' && typeof input.url === 'string' ? input.url : input;
+        __agsCheckHttp(raw, 'fetch');
+        var method = init && init.method != null ? init.method
+          : (input && typeof input === 'object' && input.method ? input.method : 'GET');
+        __agsCheckMethod(method, 'fetch', raw);
+        return __agsOrigFetch.apply(this, arguments);
+      };
+      __agsRestore.push(function () { globalThis.fetch = __agsOrigFetch; });
+    }
+    var __agsXHR = typeof globalThis !== 'undefined' ? globalThis.XMLHttpRequest : null;
+    if (__agsXHR && __agsXHR.prototype && typeof __agsXHR.prototype.open === 'function') {
+      var __agsOrigOpen = __agsXHR.prototype.open;
+      __agsXHR.prototype.open = function open(method, url) {
+        __agsCheckHttp(url, 'XMLHttpRequest');
+        __agsCheckMethod(method, 'XMLHttpRequest', url);
+        return __agsOrigOpen.apply(this, arguments);
+      };
+      __agsRestore.push(function () { __agsXHR.prototype.open = __agsOrigOpen; });
+    }
+    var __agsNav = typeof globalThis !== 'undefined' ? globalThis.navigator : null;
+    if (__agsNav && typeof __agsNav.sendBeacon === 'function') {
+      var __agsBeaconHost = Object.getPrototypeOf(__agsNav) || __agsNav;
+      var __agsOrigBeacon = __agsNav.sendBeacon;
+      __agsBeaconHost.sendBeacon = function sendBeacon(url) {
+        __agsCheckHttp(url, 'sendBeacon');
+        __agsCheckMethod('POST', 'sendBeacon', url);
+        return __agsOrigBeacon.apply(this, arguments);
+      };
+      __agsRestore.push(function () { __agsBeaconHost.sendBeacon = __agsOrigBeacon; });
+    }
+    var __agsOrigWS = typeof globalThis !== 'undefined' ? globalThis.WebSocket : null;
+    if (typeof __agsOrigWS === 'function') {
+      var __agsCheckWs = function (raw) {
+        var u = __agsUrl(raw);
+        if (!u) return;
+        var expected = __agsProto === 'https:' ? 'wss:' : __agsProto === 'http:' ? 'ws:' : '';
+        var p = String(u.protocol).toLowerCase();
+        var port = u.port ? String(u.port) : (p === 'ws:' ? '80' : p === 'wss:' ? '443' : '');
+        if (p !== expected || String(u.hostname).toLowerCase() !== __agsHost || port !== __agsPort)
+          __agsDeny('跨域 WebSocket 被拒绝：' + u.href + ' 与当前页面 ' + __agsOrigin + ' 不同源');
+      };
+      var __agsGuardedWS = new Proxy(__agsOrigWS, {
+        construct: function (target, args) {
+          __agsCheckWs(args[0]);
+          __agsCheckMethod('GET', 'WebSocket', args[0]);
+          return Reflect.construct(target, args, target);
+        },
+      });
+      globalThis.WebSocket = __agsGuardedWS;
+      __agsRestore.push(function () { globalThis.WebSocket = __agsOrigWS; });
+    }
+    var __agsOrigES = typeof globalThis !== 'undefined' ? globalThis.EventSource : null;
+    if (typeof __agsOrigES === 'function') {
+      var __agsGuardedES = new Proxy(__agsOrigES, {
+        construct: function (target, args) {
+          __agsCheckHttp(args[0], 'EventSource');
+          __agsCheckMethod('GET', 'EventSource', args[0]);
+          return Reflect.construct(target, args, target);
+        },
+      });
+      globalThis.EventSource = __agsGuardedES;
+      __agsRestore.push(function () { globalThis.EventSource = __agsOrigES; });
+    }
+    var __agsFormProto = typeof globalThis !== 'undefined' && typeof globalThis.HTMLFormElement === 'function'
+      ? globalThis.HTMLFormElement.prototype : null;
+    if (__agsFormProto) {
+      var __agsCheckForm = function (form, submitter) {
+        var action = (form && form.action) || __agsBase;
+        var method = (form && form.method) || 'get';
+        if (submitter && typeof submitter.getAttribute === 'function') {
+          var fa = submitter.getAttribute('formaction');
+          var fm = submitter.getAttribute('formmethod');
+          if (fa) action = fa;
+          if (fm) method = fm;
+        }
+        if (String(method).toLowerCase() === 'dialog') return;
+        __agsCheckHttp(action, '表单提交');
+        __agsCheckMethod(method, '表单提交', action);
+      };
+      var __agsOrigSubmit = __agsFormProto.submit;
+      if (typeof __agsOrigSubmit === 'function') {
+        __agsFormProto.submit = function submit() {
+          __agsCheckForm(this, null);
+          return __agsOrigSubmit.apply(this, arguments);
+        };
+        __agsRestore.push(function () { __agsFormProto.submit = __agsOrigSubmit; });
+      }
+      var __agsOrigRequestSubmit = __agsFormProto.requestSubmit;
+      if (typeof __agsOrigRequestSubmit === 'function') {
+        __agsFormProto.requestSubmit = function requestSubmit(submitter) {
+          __agsCheckForm(this, arguments.length ? arguments[0] : null);
+          return __agsOrigRequestSubmit.apply(this, arguments);
+        };
+        __agsRestore.push(function () { __agsFormProto.requestSubmit = __agsOrigRequestSubmit; });
+      }
+      var __agsDoc = typeof document !== 'undefined' ? document : null;
+      if (__agsDoc && typeof __agsDoc.addEventListener === 'function') {
+        var __agsOnSubmit = function (ev) {
+          var form = ev && ev.target;
+          if (!form || typeof form.action !== 'string') return;
+          try { __agsCheckForm(form, ev.submitter || null); } catch (e) {
+            if (typeof ev.preventDefault === 'function') ev.preventDefault();
+            if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
+            throw e;
+          }
+        };
+        __agsDoc.addEventListener('submit', __agsOnSubmit, true);
+        __agsRestore.push(function () {
+          if (typeof __agsDoc.removeEventListener === 'function') __agsDoc.removeEventListener('submit', __agsOnSubmit, true);
+        });
+      }
+    }
+    return function () {
+      for (var i = __agsRestore.length - 1; i >= 0; i--) {
+        try { __agsRestore[i](); } catch (e) {}
+      }
+    };
+  })()`;
   }
 
   // 4. 等加载完成。

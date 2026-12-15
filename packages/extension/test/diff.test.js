@@ -4,7 +4,8 @@ import { diffLines, toHunks, metaDiff, versionUnchanged, splitLines } from '../s
 
 const base = (patch = {}) => ({
   id: '/todos', namespace: null, name: 'todos', version: '1.0.0',
-  matches: ['https://example.com/*'], entry: 'https://example.com/x',
+  matches: ['https://example.com/*'], excludes: [], methods: ['GET', 'HEAD'],
+  entry: 'https://example.com/x',
   timeoutSeconds: 30, visible: false, contract: { params: { type: 'object' } },
   source: 'a\nb\nc\n', ...patch,
 });
@@ -32,7 +33,7 @@ test('未变区块按上下文折叠：变化点前后各留 3 行', () => {
   assert.equal(hunks[0].lines.length, 20 - 3);
 });
 
-test('元数据对比只列变化项，@match 变化单独标出', () => {
+test('元数据对比只列变化项，权限面（@match/@exclude/@methods）变化单独标出', () => {
   const changed = metaDiff(base(), base({ matches: ['https://example.com/*', 'https://other.com/*'] }));
   assert.equal(changed.length, 1);
   assert.equal(changed[0].label, '@match');
@@ -40,6 +41,21 @@ test('元数据对比只列变化项，@match 变化单独标出', () => {
   assert.deepEqual(metaDiff(base(), base()), []);
   const ns = metaDiff(base(), base({ namespace: 'alice', id: 'alice/todos' }));
   assert.deepEqual(ns.map((d) => d.label), ['@namespace']);
+  assert.equal(ns[0].important, false);
+
+  for (const [label, patch] of [
+    ['@exclude', { excludes: ['https://example.com/secret/*'] }],
+    ['@methods', { methods: ['GET', 'HEAD', 'POST'] }],
+  ]) {
+    const diffs = metaDiff(base(), base(patch));
+    assert.deepEqual(diffs.map((d) => d.label), [label]);
+    assert.equal(diffs[0].important, true, `${label} 的变化必须标为 important`);
+  }
+  // 旧记录没有 excludes/methods 字段时按默认值读：与显式默认值比较不算变化
+  const legacy = base();
+  delete legacy.excludes;
+  delete legacy.methods;
+  assert.deepEqual(metaDiff(legacy, base()), []);
 });
 
 test('版本号未变而源码变了 → 提示，但不替作者改版本', () => {

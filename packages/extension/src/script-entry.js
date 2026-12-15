@@ -13,6 +13,8 @@ export function parseScriptEntry(source, meta = {}) {
       version: cap.version,
       description: cap.description,
       matches: cap.matches,
+      excludes: cap.excludes,
+      methods: cap.methods,
       entry: cap.entry,
       timeoutSeconds: cap.timeoutSeconds,
       visible: cap.visible,

@@ -30,6 +30,15 @@ test('往返：导出再导入，源码与启用状态逐条一致', () => {
   assert.equal(parsed.settings.concurrency, 6);
 });
 
+test('导入条目带上 @exclude 与 @methods（批量审计要按它们显示权限范围）', () => {
+  const source = src('a').replace('// @entry', '// @exclude https://example.com/private/*\n// @methods PUT, GET\n// @entry');
+  const parsed = parsePack(JSON.stringify({ formatVersion: FORMAT_VERSION, scripts: [{ source }] }));
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.entries[0].error, null);
+  assert.deepEqual(parsed.entries[0].excludes, ['https://example.com/private/*']);
+  assert.deepEqual(parsed.entries[0].methods, ['PUT', 'GET']);
+});
+
 test('包里不含宿主端信息，也不含批准标记', () => {
   const pack = buildPack([{ source: src('a'), enabled: true }], {});
   assert.deepEqual(Object.keys(pack).sort(), ['exportedAt', 'formatVersion', 'scripts', 'settings']);

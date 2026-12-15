@@ -44,15 +44,17 @@ test('validate：本地校验脚本，失败给出与安装同源的解析错误
   assert.equal(ok.json.ok, true);
   assert.equal(ok.json.result.id, 'agentscript-examples/get-item');
   assert.deepEqual(ok.json.result.matches, ['http://127.0.0.1/*']);
+  assert.deepEqual(ok.json.result.excludes, []);
+  assert.deepEqual(ok.json.result.methods, ['GET', 'HEAD'], '未声明 @methods 时默认只读');
   assert.equal(ok.json.result.contract.params.required[0], 'id');
   assert.equal('body' in ok.json.result, false);
 
-  // 不合法的 @match：退出 1，错误码与行号来自 core 的解析器
+  // 不合法的端口：退出 1，错误码与行号来自 core 的解析器
   const badFile = path.join(dir, 'bad.agent.js');
   fs.writeFileSync(badFile, [
     '// ==AgentScript==',
     '// @name bad',
-    '// @match http://127.0.0.1:8787/*',
+    '// @match http://127.0.0.1:99999/*',
     '// @entry http://127.0.0.1:8787/x',
     '// ==/AgentScript==',
     '/* @schema {"params":{"type":"object"}} */',
@@ -61,7 +63,7 @@ test('validate：本地校验脚本，失败给出与安装同源的解析错误
   const bad = await cli(['validate', badFile], env);
   assert.equal(bad.code, 1);
   assert.equal(bad.json.ok, false);
-  assert.equal(bad.json.error.code, 'PARSE_MATCH_PORT');
+  assert.equal(bad.json.error.code, 'PARSE_BAD_MATCH_PORT');
   assert.equal(bad.json.error.line, 3);
 
   // 文件读不到：系统错误（退出 2）；缺参数也是

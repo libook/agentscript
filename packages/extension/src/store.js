@@ -37,6 +37,8 @@ export class ScriptStore {
       description: cap.description,
       version: cap.version,
       matches: cap.matches,
+      excludes: cap.excludes,
+      methods: cap.methods,
       entry: cap.entry,
       timeoutSeconds: cap.timeoutSeconds,
       visible: cap.visible,

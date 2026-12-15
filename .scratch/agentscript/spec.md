@@ -13,7 +13,7 @@
 
 AgentScript 单文件（`.agent.js`），两部分声明 + 脚本体：
 
-1. **元数据块**（`// ==AgentScript==` 至 `// ==/AgentScript==` 之间的单行 `@标签`；标签语义参考 Userscript 规范，定界符与扩展名是本格式自己的）：`@name`、`@namespace`、`@description`、`@version`（仅展示）、`@match`（URL 模式，注入范围 + 入口校验边界；语法按 Chrome match pattern 校验，见 ADR-0015）、`@entry`（带 `{{param}}` 占位符的 URL 模板）、`@timeout`（秒，默认 30）、`@visible`（可选，true 时前台开页，默认后台）。**身份 = `@namespace` + `@name`**（ADR-0007）：组合唯一即标识，同名不同命名空间是两个互不相干的能力；`@namespace` 缺省时标识写作 `/name`（前缀留空）。
+1. **元数据块**（`// ==AgentScript==` 至 `// ==/AgentScript==` 之间的单行 `@标签`；标签语义参考 Userscript 规范，定界符与扩展名是本格式自己的）：`@name`、`@namespace`、`@description`、`@version`（仅展示）、`@match`（URL 模式，注入范围 + 入口校验边界；语法按 Chrome match pattern 校验、支持可选端口，见 ADR-0015/ADR-0021）、`@exclude`（可选，可多条，语法同 `@match`；匹配的 URL 不执行，ADR-0021）、`@methods`（可选，逗号分隔的 HTTP 方法白名单，默认 `GET, HEAD`；声明即完整白名单，ADR-0021）、`@entry`（带 `{{param}}` 占位符的 URL 模板）、`@timeout`（秒，默认 30）、`@visible`（可选，true 时前台开页，默认后台）。**身份 = `@namespace` + `@name`**（ADR-0007）：组合唯一即标识，同名不同命名空间是两个互不相干的能力；`@namespace` 缺省时标识写作 `/name`（前缀留空）。
 2. **Schema 块**：一个 `/* @schema ... */` 块注释，内含 JSON（draft 2020-12）：`params`（必填）与 `returns`（选填）两个 JSON Schema。规则：位于元数据块之后、代码之前；全文仅一个；内容不得含 `*/`；解析失败 = 安装失败（报错带行号）。
 3. **脚本体**：两种形态之一，均可用同步或异步函数，接收同一份已校验的 `params`，`this` 绑定为入口对象：
    - 函数表达式 `async (params) => result`，等价于只有 `run`（向后兼容）；
@@ -22,33 +22,33 @@ AgentScript 单文件（`.agent.js`），两部分声明 + 脚本体：
 
 **无 `@effect`**：不做运行时无法强制的声明（ADR-0004）。
 
-安装校验：Schema 合法性；`@entry` 占位符必须全部在 `params` 中声明；**探针校验**——用占位值（全填 `x`）渲染 `@entry`，结果必须落在某条 `@match` 内，否则拒绝安装（`PARSE_ENTRY_OUTSIDE_MATCH`）；`@match` 语法按 Chrome match pattern：不接受端口（`PARSE_MATCH_PORT`）、scheme 只允许 `http`/`https`/`*`（`PARSE_MATCH_SCHEME`）、不接受 `<all_urls>`（`PARSE_MATCH_ALL_URLS`）、scheme 与 host 大小写不敏感；标识冲突检测（同 `命名空间/名称` 视为覆盖，见「安装与批准」）。
+安装校验：Schema 合法性；`@entry` 占位符必须全部在 `params` 中声明；**探针校验**——用占位值（全填 `x`）渲染 `@entry`，结果必须落在某条 `@match` 内（`PARSE_ENTRY_OUTSIDE_MATCH`）且不落在任意 `@exclude` 内（`PARSE_ENTRY_EXCLUDED`）；`@match` 与 `@exclude` 语法按 Chrome match pattern 并**支持可选端口**（端口须为 1–65535 整数，否则 `PARSE_BAD_MATCH_PORT`；不写端口覆盖该主机所有端口，写了只匹配该端口，默认端口按 scheme 归一）、scheme 只允许 `http`/`https`/`*`（`PARSE_MATCH_SCHEME`）、不接受 `<all_urls>`（`PARSE_MATCH_ALL_URLS`）、scheme 与 host 大小写不敏感；`@methods` 只接受 `GET HEAD OPTIONS POST PUT PATCH DELETE`，逗号分隔、大小写归一、去重，空/未知/`*` 报 `PARSE_BAD_METHODS`；标识冲突检测（同 `命名空间/名称` 视为覆盖，见「安装与批准」）。
 
 ## 执行模型（ADR-0003）
 
 无状态临时页面，每次调用：
 
 1. 按 `params` Schema 校验参数，失败 → `INVALID_PARAMS`（不开页）。
-2. 渲染 `@entry` → 校验渲染 URL 匹配 `@match`，失败 → `URL_MISMATCH`。
+2. 渲染 `@entry` → 校验渲染 URL 匹配 `@match` 且不在 `@exclude` 内，失败 → `URL_MISMATCH`。
 3. 开 tab（默认后台 `active:false`；`@visible true` 前台）。
-4. 页面加载后、**注入前一刻**复核 tab 实际 URL 仍匹配 `@match`（登录跳转等 → 不注入、关页、`URL_MISMATCH`，message 带实际 URL）。
-5. `userScripts.execute()` 注入包裹后的脚本体（隔离 USER_SCRIPT world），传参、等 Promise。包裹脚本先断言 `location.href` 仍在 `@match` 内（挡住「检查完到开跑之间页面跳走」，失败 → `PAGE_NAVIGATED`），再校验入口形态并执行兼容性断言：断言未通过 → `PAGE_INCOMPATIBLE`（message 为原因），通过后才运行主体（`run` 或函数表达式）。断言与主体共享这一次注入、同一个 `@timeout` 预算与导航监听；断言异步等待计入超时，整体超时仍报 `TIMEOUT`；断言期间页面导航沿用执行期导航语义。
+4. 页面加载后、**注入前一刻**复核 tab 实际 URL 仍匹配 `@match` 且不在 `@exclude` 内（登录跳转等 → 不注入、关页、`URL_MISMATCH`，message 带实际 URL）。
+5. `userScripts.execute()` 注入包裹后的脚本体（隔离 USER_SCRIPT world），传参、等 Promise。包裹脚本先断言 `location.href` 仍在 `@match` 内且不在 `@exclude` 内（挡住「检查完到开跑之间页面跳走」，失败 → `PAGE_NAVIGATED`），并安装网络守卫（同源边界 + `@methods` 白名单，见「网络权限（ADR-0021）」），再校验入口形态并执行兼容性断言：断言未通过 → `PAGE_INCOMPATIBLE`（message 为原因），通过后才运行主体（`run` 或函数表达式）。断言与主体共享这一次注入、同一个 `@timeout` 预算与导航监听；断言异步等待计入超时，整体超时仍报 `TIMEOUT`；断言期间页面导航沿用执行期导航语义。
 6. 执行期间盯住 `webNavigation.onCommitted`（`frameId === 0`、活动文档、提交时刻 `timeStamp >= 注入时刻`）：顶层文档真的提交即中断，报 `SCRIPT_ERROR`，message 带新地址；同文档 URL 变化（`pushState`/`hash`）不产生提交事件，不算导航。结果 JSON 序列化（上限 1 MiB，超限 → `RESULT_TOO_LARGE`，不截断）；`@timeout` 硬超时 → `TIMEOUT`；脚本抛错/入口形态错误/导航中断 → `SCRIPT_ERROR`；兼容性断言未通过 → `PAGE_INCOMPATIBLE`（主体不执行）。
 7. 无论成败关闭 tab。
 
-运行环境：隔离 world + 完整 DOM 读写 + 同源 fetch。无 GM API、无 MAIN world（v2 再议）。页面加载等待由脚本自身轮询，计入超时。登录态靠 profile Cookie，v1 不做登录流程。单页面能力；跨页多步流程由 Agent 串联能力完成（列表能力产出下游参数）。
+运行环境：隔离 world + 完整 DOM 读写 + 同源 fetch。网络请求只能发往**当前页同源**（scheme + host + 有效端口一致），方法须在 `@methods` 白名单内，越界抛错并由执行器映射为 `PERMISSION_DENIED`（ADR-0021）；脚本不能声明放宽此边界（无 `@connect`、无 `@grant`、无后台代发），需要访问其他域时由对应域上的独立能力完成。无 GM API、无 MAIN world（v2 再议）。页面加载等待由脚本自身轮询，计入超时。登录态靠 profile Cookie，v1 不做登录流程。单页面能力；跨页多步流程由 Agent 串联能力完成（列表能力产出下游参数）。
 
 ## CLI 与结果契约
 
 - `agentscript list [关键词...] [--full]`：实时向所有已连接执行器查询，只列**启用**的脚本。默认是**能力清单**：每条只有 `id`（`命名空间/名称`）与 `description`，用于判断「该不该调」（ADR-0014）。位置参数即搜索：多词 AND、大小写折叠的子串匹配、范围是 `id` 与 `description`、保持原排序。`--full` 把同一次查询切成立契约形状（与 `describe` 的成功项逐字段相同，成功项另带 `ok: true` 作为逐项状态）。同一 `id` 在多个执行器上存在时只出现一次。
 - `agentscript describe <id|name>...`：取**能力契约**。不限条数、一次往返；**逐项返回**——成功项给 `{ id, ok: true, description, contract, entry, timeoutSeconds, visible, version }`，失败项给 `{ id, ok: false, error }`（找不到、已停用、短名歧义都只影响这一项）；顶层 `ok: true`、退出码 0。`matches` 不出现：它是执行器与审批者的字段。
 - `agentscript run <id|name> --params '<json>' [--browser <name>]`：优先按 `命名空间/名称` 精确匹配；只给短名时在全库唯一则可用，重名报 `AMBIGUOUS_CAPABILITY` 并列出全部候选 `id`；跨浏览器同名同样报歧义并提示 `--browser`。
-- `agentscript validate <file>`：本地校验脚本，不拉起宿主、不碰状态目录，走与安装同一个 `parseScript`。通过时输出 `{ file, id, name, namespace, description, version, matches, entry, timeoutSeconds, visible, contract }`（不回显脚本体），退出码 0；解析失败时退出码 1、`error.code` 为 `PARSE_*` 错误码、`error.line` 给行号；读不到文件等系统问题退出码 2。只证明脚本能通过安装校验，不证明页面选择器有效；脚本体只在运行时求值，入口形态（函数或 `{ assertCompatible, run }`）与断言结果只能在调用时验证。
+- `agentscript validate <file>`：本地校验脚本，不拉起宿主、不碰状态目录，走与安装同一个 `parseScript`。通过时输出 `{ file, id, name, namespace, description, version, matches, excludes, methods, entry, timeoutSeconds, visible, contract }`（不回显脚本体），退出码 0；解析失败时退出码 1、`error.code` 为 `PARSE_*` 错误码、`error.line` 给行号；读不到文件等系统问题退出码 2。只证明脚本能通过安装校验，不证明页面选择器有效；脚本体只在运行时求值，入口形态（函数或 `{ assertCompatible, run }`）与断言结果只能在调用时验证。
 - `agentscript pair` / `status` / `unpair <name>` / `stop`。
 - `agentscript tasks [--browser <name>]`（ADR-0020）：列出宿主视角排队中与执行中的调用，`{ ok: true, result: [{ id, capability, executor, state: 'queued' | 'running', queuedAt, startedAt? }] }`，按入队时间升序，**不含参数**；宿主未运行时返回 `HOST_NOT_RUNNING`（不自动拉起）。
 - `agentscript cancel <id...>`（ADR-0020）：逐项返回，顶层仍 `ok: true`：`[{ id, cancelled: true }, { id, cancelled: false, reason: 'not_found' | 'unconfirmed' }]`。排队中立即以 `INVOCATION_CANCELLED` 结算（未执行、可安全重试）；执行中向执行器发 `cancel { reason: 'cancelled' }` 并等其确认结算（原 `run` 同时拿到 `INVOCATION_CANCELLED`），5 秒未确认或执行器离线报 `unconfirmed`；已结束/不存在报 `not_found`。`cancel --queued [--browser <name>]` 清空所有未派发排队项，返回 `{ cancelled, ids }`，不碰执行中；不提供 `--all`。宿主未运行时 `HOST_NOT_RUNNING`（不自动拉起）；无参数且无 `--queued` 退出码 2。
 - stdout 单 JSON：`{"ok":true,"result":...}` 或 `{"ok":false,"error":{"code","message"}}`；退出码区分成功/能力错误/系统错误。
-- 错误码 v1 定死：`EXECUTOR_OFFLINE` `CAPABILITY_NOT_FOUND` `INVALID_PARAMS` `TIMEOUT` `SCRIPT_ERROR` `RESULT_TOO_LARGE` `URL_MISMATCH` `PAGE_NAVIGATED`；v1.1 增补 `PAGE_INCOMPATIBLE`（ADR-0018：兼容性断言未通过）、`EXECUTOR_INCOMPATIBLE`（ADR-0019：宿主与扩展主/次版本不一致）、`INVOCATION_CANCELLED`（ADR-0020：调用被取消，message 区分排队中未执行 / 执行中硬终止副作用可能已发生）与 `AMBIGUOUS_CAPABILITY`、`EXECUTOR_NOT_FOUND`、`HOST_NOT_RUNNING`、`HOST_STOPPING` 及系统类错误（见议题）。
+- 错误码 v1 定死：`EXECUTOR_OFFLINE` `CAPABILITY_NOT_FOUND` `INVALID_PARAMS` `TIMEOUT` `SCRIPT_ERROR` `RESULT_TOO_LARGE` `URL_MISMATCH` `PAGE_NAVIGATED`；v1.1 增补 `PAGE_INCOMPATIBLE`（ADR-0018：兼容性断言未通过）、`EXECUTOR_INCOMPATIBLE`（ADR-0019：宿主与扩展主/次版本不一致）、`INVOCATION_CANCELLED`（ADR-0020：调用被取消，message 区分排队中未执行 / 执行中硬终止副作用可能已发生）、`PERMISSION_DENIED`（ADR-0021：脚本的网络请求超出同源边界或 `@methods` 声明范围）与 `AMBIGUOUS_CAPABILITY`、`EXECUTOR_NOT_FOUND`、`HOST_NOT_RUNNING`、`HOST_STOPPING` 及系统类错误（见议题）。
 
 ## 通道、配对与重连（ADR-0002）
 
@@ -73,7 +73,7 @@ AgentScript 单文件（`.agent.js`），两部分声明 + 脚本体：
 
 本地文件：明确选了文件就不经过粘贴编辑框——选 1 个文件直接打开单脚本批准卡片（解析失败留在添加弹窗报错）；选 2 个及以上进入批量批准列表。粘贴源码与直达安装仍走单脚本批准卡片。
 
-批准卡片展示事实：`命名空间/名称`、描述、版本、`@match`（按范围分三档呈现：单站点 / 多站点列出主机 / **任意站点**用危险色并写明「可在任何网站上运行」）、`@entry`、参数契约摘要、`@visible` 标注、完整代码可查看。覆盖已存在标识时，审批界面额外给出**元数据逐项对比 + 脚本体行级 unified diff（未变区块折叠）**——匹配范围是否扩大，是批准时最该看的一行。
+批准卡片展示事实：`命名空间/名称`、描述、版本、`@match`（按范围分三档呈现：单站点 / 多站点列出主机 / **任意站点**用危险色并写明「可在任何网站上运行」）、`@exclude`（无则写「无」）、`@methods`（默认只读提示；含写方法时危险色提示）、`@entry`、参数契约摘要、`@visible` 标注、完整代码可查看。覆盖已存在标识时，审批界面额外给出**元数据逐项对比 + 脚本体行级 unified diff（未变区块折叠）**——匹配范围是否扩大（`@match`/`@exclude`/`@methods` 变化为重点高亮项），是批准时最该看的一行。
 
 **批量批准列表**（本地多文件与配置包导入共用）：每行一个候选脚本（坏文件/坏条目显示文件名或序号、本地化错误、不可勾选）；**默认全不勾选**，底部始终写「批准选中（N）」，N=0 不可点；每行可展开「查看详情」，渲染与批准卡片相同的审计内容（元数据、契约、差异、完整代码），覆盖已有脚本的行默认展开详情，新增行默认折叠。同批出现相同能力标识的条目互斥，只能勾选一个（勾选一个自动取消同标识其它项；「全选」跳过冲突组）。两个来源的安装语义：配置包导入覆盖并采用包内启用状态与并发设置；文件导入沿用 `store.install` 默认语义，保留本机当前启用/停用状态。
 
@@ -116,3 +116,10 @@ AgentScript 单文件（`.agent.js`），两部分声明 + 脚本体：
 - **`cancel <id...>`**：逐项返回 `{ id, cancelled, reason? }`；排队中 → 立即 `INVOCATION_CANCELLED`（未执行、可安全重试）；执行中 → 宿主向执行器发 `cancel { reason: 'cancelled' }`，等执行器关页并以 `INVOCATION_CANCELLED` 结算后才返回 `cancelled: true`；5 秒内未确认或执行器离线 → `unconfirmed`；不存在/已结束 → `not_found`。整体命令成功（退出码 0）。取消不区分发起者，与 `run`/`stop` 同信任边界。
 - **`cancel --queued [--browser <name>]`**：清空所有未派发排队项，返回 `{ cancelled, ids }`，不触碰执行中。
 - **执行器侧硬终止**：取消打断等待、关闭临时页、清定时器与导航监听、销毁执行上下文；清理完成后按取消耗结算 `INVOCATION_CANCELLED`（执行中 message 明示副作用可能已发生，排队中 message 明示未执行可重试）。宿主因超时/停止发来的 `cancel` 不额外结算（由 `TIMEOUT` / `EXECUTOR_OFFLINE` 收场），仅在用户取消（`reason: 'cancelled'`）且执行器尚未自行上报时由执行器结算。
+
+### 网络权限（ADR-0021）
+
+- **同源边界**：脚本自身发起的请求只能指向当前页同源（scheme + hostname + 有效端口）；跨域一律失败并报 `PERMISSION_DENIED`。边界是平台强制，脚本无法声明放宽。
+- **`@methods` 方法白名单**：默认 `GET, HEAD`（只读）；声明即完整白名单（不会自动并入默认值）；取 2 个及以上时逗号分隔。网络守卫在注入时包裹 `fetch`、`XMLHttpRequest.prototype.open`、`navigator.sendBeacon`（固定按 `POST` 检查）、`WebSocket`、`EventSource`、表单提交（`HTMLFormElement.prototype.submit`/`requestSubmit` 及 `submit` 事件捕获；`method="dialog"` 放行）。`WebSocket`/`EventSource` 仅允许同主机同端口的 `ws`/`wss`（随页面 scheme）。
+- **`@exclude` 与可选端口**：`@match`/`@exclude` 支持可选端口（不写覆盖所有端口，写了只匹配该端口，默认端口归一）；匹配语义贯穿安装探针、注入前复核与注入期导航守卫。
+- 执行器不向能力契约/`describe`/`list` 暴露 `@exclude`、`@methods`；`validate` 输出包含二者；批准卡片与 diff 展示并高亮二者变化；旧脚本记录缺这两个字段时按 `@exclude` 为空、`@methods` 默认值处理。

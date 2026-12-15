@@ -12,7 +12,7 @@ import { InvocationLog, logFileName } from './invocation-log.js';
 import { I18n } from './i18n.js';
 import { bcp47, fmtTime, fmtDateTime, fmtDate, fmtRelative, fmtDuration, fmtBytes, localDayKey } from './format.js';
 import { describeError, statusTextKey, nextStepKey } from './error-text.js';
-import { matchScope } from '@agentscript/core';
+import { matchScope, DEFAULT_METHODS } from '@agentscript/core';
 import { EditorView, basicSetup } from 'codemirror';
 import { javascript } from '@codemirror/lang-javascript';
 
@@ -562,14 +562,47 @@ function scopeCell(matches) {
   return frag;
 }
 
+// 非读取方法（可能写入站点数据）要在批准前单独提示，而不是只列一串方法名。
+const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+function methodsCell(methods) {
+  const list = methods ?? DEFAULT_METHODS;
+  const frag = document.createDocumentFragment();
+  const code = document.createElement('span');
+  code.className = 'mono';
+  code.textContent = list.join(', ');
+  frag.appendChild(code);
+  const writable = list.filter((m) => WRITE_METHODS.has(m));
+  const note = document.createElement('p');
+  if (writable.length) {
+    note.className = 'hint warn';
+    note.textContent = t('approval_methods_write_warn', { methods: writable.join(', ') });
+  } else {
+    note.className = 'hint';
+    note.textContent = t('approval_methods_readonly_note', { methods: list.join(', ') });
+  }
+  frag.appendChild(note);
+  return frag;
+}
+
+function excludesCell(excludes) {
+  if (!excludes?.length) return t('approval_none');
+  const span = document.createElement('span');
+  span.className = 'mono';
+  span.textContent = excludes.join(', ');
+  return span;
+}
+
 // 单脚本批准卡片与批量批准列表行内的审计详情共用同一份内容：
-// 元数据表（@match 带范围判读）、@visible 警告、覆盖差异、完整源码。
+// 元数据表（@match 带范围判读、@exclude/@methods 权限范围）、@visible 警告、覆盖差异、完整源码。
 function approvalRows(p) {
   return [
     ['approval_meta_name', p.name],
     ['approval_meta_desc', p.description || t('approval_none')],
     ['approval_meta_version', p.version || t('approval_none')],
     ['approval_meta_matches', scopeCell(p.matches)],
+    ['approval_meta_excludes', excludesCell(p.excludes)],
+    ['approval_meta_methods', methodsCell(p.methods)],
     ['approval_meta_entry', p.entry],
     ['approval_meta_timeout', t('approval_timeout_value', { seconds: p.timeoutSeconds })],
     ['approval_meta_params', JSON.stringify(p.contract.params)],
@@ -869,7 +902,11 @@ function importRow(entry) {
     const existing = scripts.find((s) => s.id === entry.id);
     const summaryLine = document.createElement('p');
     summaryLine.className = 'faint';
-    summaryLine.textContent = [entry.description || t('import_no_description'), entry.matches.join(', ')].join(' · ');
+    const summaryParts = [entry.description || t('import_no_description'), entry.matches.join(', ')];
+    const writable = (entry.methods ?? DEFAULT_METHODS).filter((m) => WRITE_METHODS.has(m));
+    if (writable.length) summaryParts.push(t('import_methods_write_summary', { methods: writable.join(', ') }));
+    if (entry.excludes?.length) summaryParts.push(t('import_excludes_summary', { excludes: entry.excludes.join(', ') }));
+    summaryLine.textContent = summaryParts.join(' · ');
     detail.appendChild(summaryLine);
     if (entry.duplicate) {
       const warn = document.createElement('p');
@@ -930,8 +967,9 @@ $('approveSelected').addEventListener('click', async () => {
     const opts = importKind === 'pack' ? { enabled: e.enabled } : undefined;
     await store.install({
       id: e.id, namespace: e.namespace, name: e.name, description: e.description,
-      version: e.version, matches: e.matches, entry: e.entry,
-      timeoutSeconds: e.timeoutSeconds, visible: e.visible, contract: e.contract, source: e.source,
+      version: e.version, matches: e.matches, excludes: e.excludes, methods: e.methods,
+      entry: e.entry, timeoutSeconds: e.timeoutSeconds, visible: e.visible,
+      contract: e.contract, source: e.source,
     }, opts);
   }
   let appliedConcurrency = null;
