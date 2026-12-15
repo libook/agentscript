@@ -1,5 +1,59 @@
 # Changelog
 
+## 0.6.0 — 2026-12-15
+
+### 新增
+
+- **`agentscript validate <file>`**：本地校验 `.agent.js`，不拉起宿主、不碰状态目录，与安装走同一个
+  `parseScript`。通过时输出标识、`matches`、`excludes`、`methods`、`entry`、`timeoutSeconds`、
+  `visible`、`contract`（不回显脚本体），失败时给出 `PARSE_*`/`SCHEMA_*` 错误码与行号（退出码 1）。
+- **`agentscript-cli` skill**：指导 Agent 按「发现 → 取契约 → 调用」使用能力，以及按规范编写并
+  校验新的 `.agent.js` 脚本（`skills/agentscript-cli/`，含 `references/call.md`、`script.md`）。
+- **兼容性断言 `assertCompatible`**（ADR-0018）：脚本体可写成 `{ assertCompatible, run }`；每次
+  `run` 前先执行 `assertCompatible(params)`，只有严格 `await … === true` 才继续，其余（返回非
+  `true`、抛错）一律 `PAGE_INCOMPATIBLE`，主体不执行、立即关页、不自动重试。断言与主体共享同一份
+  批准源码、同一次注入、同一个 `@timeout` 预算与导航语义。
+- **调用控制与「任务」标签页**（ADR-0020）：新增 `agentscript tasks`、`agentscript cancel <id...>`、
+  `agentscript cancel --queued`（不自动拉起宿主），以及选项页「任务」标签页展示排队中与执行中的
+  调用。取消排队中直接以 `INVOCATION_CANCELLED` 结算（未执行、可安全重试）；取消执行中为硬终止
+  （关临时页、清定时器与导航监听，副作用可能已发生）；清空排队只清未派发项，需勾选确认。
+- **多文件导入与统一批量审批**（ADR-0017）：本地添加可多选文件（1 个直进单脚本批准卡片，2 个
+  及以上进批量批准列表），与配置包导入共用同一套批量列表、审计详情与差异展示；同批相同标识互斥，
+  覆盖行默认展开详情。
+- **脚本网络权限**（ADR-0021）：
+  - `@methods` 请求方法白名单：默认 `GET, HEAD`；声明即完整白名单（不并入默认值），只接受
+    `GET HEAD OPTIONS POST PUT PATCH DELETE`，不支持 `*`（`PARSE_BAD_METHODS`）。
+  - **同源网络边界**：脚本自身发起的请求（`fetch`、XHR、`sendBeacon`、`WebSocket`/`EventSource`、
+    表单提交）只能指向当前页同源；跨域、跨端口、跨 scheme 或未声明的方法在发出前被拒绝，调用以
+    新增错误码 `PERMISSION_DENIED` 结束（message 写明实际 URL/方法）。平台强制，脚本不能声明放宽。
+  - `@exclude` 站点排除：可多条、语法同 `@match`；命中排除范围的 URL 不执行（安装探针
+    `PARSE_ENTRY_EXCLUDED`、调用前、注入前复核、注入期导航守卫均拦截）。
+  - `@match`/`@exclude` 支持**可选端口**：端口须为 1–65535 整数（否则 `PARSE_BAD_MATCH_PORT`）；
+    不写端口仍覆盖该主机所有端口，写了只匹配该端口，默认端口按 scheme 归一。
+  - 批准卡片新增「排除站点」「允许的请求方法」（含写方法时危险色警告）；覆盖差异把 `@match`/
+    `@exclude`/`@methods` 变化整行高亮；批量批准摘要标出写方法与排除规则。
+- **宿主与扩展版本兼容**（ADR-0019）：两侧统一三段式版本号，主版本与次版本一致即兼容（修订号可
+  不同）；不兼容时新错误码 `EXECUTOR_INCOMPATIBLE`，扩展进入 `incompatible` 状态（保留凭据、
+  自动重试，任意一端升级后恢复，无需重新配对），`status` 展示双方版本与原因。
+
+### 变更（破坏性）
+
+- **脚本请求只能同源**：0.5.0 之前脚本在页面里可以请求任意站点；0.6.0 起跨域请求一律被拒
+  （`PERMISSION_DENIED`）。需要其他站点的数据时，应为该站点单独编写并批准一个能力，由调用方串联。
+- **`@methods` 默认只读**：未声明 `@methods` 的脚本只能发 `GET`/`HEAD`；`POST`/`PUT`/`PATCH`/
+  `DELETE`（含 `sendBeacon` 按 `POST` 计）需在元数据显式声明。
+- **`@match` 端口规则变化**：不再一律拒绝端口（原 `PARSE_MATCH_PORT`），改为可选端口，非法端口
+  报 `PARSE_BAD_MATCH_PORT`；写了端口只匹配该端口，不写端口语义不变。旧脚本 `http://host/*`
+  行为不受影响。
+- **`agentscript validate` 的通过输出**新增 `excludes`、`methods` 字段。
+
+### 修复
+
+- **执行期导航判定改用 `webNavigation.onCommitted`**（ADR-0016）：Firefox 首次新建标签页会重复/
+  延迟投递 `tabs.onUpdated`，原判定把正常加载误报为执行中导航（`SCRIPT_ERROR`）；改为只认顶层
+  活动文档的提交事件，并用提交时刻与注入时刻比较区分历史提交。两份 manifest 新增 `webNavigation`
+  权限。
+
 ## 0.5.0 — 2026-12-15
 
 ### 新增

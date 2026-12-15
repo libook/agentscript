@@ -1,6 +1,6 @@
 {
   "name": "@agentscript/extension",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "type": "module",
   "private": true,
   "scripts": {
@@ -9,7 +9,7 @@
     "icons": "node scripts/make-icons.mjs"
   },
   "dependencies": {
-    "@agentscript/core": "^0.5.0",
+    "@agentscript/core": "^0.6.0",
     "@codemirror/lang-javascript": "^6.2.5",
     "codemirror": "^6.0.2",
     "ws": "^8.18.0"
