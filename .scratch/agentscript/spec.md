@@ -40,6 +40,7 @@ AgentScript 单文件（`.agent.js`），两部分声明 + 脚本体：
 - `agentscript list [关键词...] [--full]`：实时向所有已连接执行器查询，只列**启用**的脚本。默认是**能力清单**：每条只有 `id`（`命名空间/名称`）与 `description`，用于判断「该不该调」（ADR-0014）。位置参数即搜索：多词 AND、大小写折叠的子串匹配、范围是 `id` 与 `description`、保持原排序。`--full` 把同一次查询切成立契约形状（与 `describe` 的成功项逐字段相同，成功项另带 `ok: true` 作为逐项状态）。同一 `id` 在多个执行器上存在时只出现一次。
 - `agentscript describe <id|name>...`：取**能力契约**。不限条数、一次往返；**逐项返回**——成功项给 `{ id, ok: true, description, contract, entry, timeoutSeconds, visible, version }`，失败项给 `{ id, ok: false, error }`（找不到、已停用、短名歧义都只影响这一项）；顶层 `ok: true`、退出码 0。`matches` 不出现：它是执行器与审批者的字段。
 - `agentscript run <id|name> --params '<json>' [--browser <name>]`：优先按 `命名空间/名称` 精确匹配；只给短名时在全库唯一则可用，重名报 `AMBIGUOUS_CAPABILITY` 并列出全部候选 `id`；跨浏览器同名同样报歧义并提示 `--browser`。
+- `agentscript validate <file>`：本地校验脚本，不拉起宿主、不碰状态目录，走与安装同一个 `parseScript`。通过时输出 `{ file, id, name, namespace, description, version, matches, entry, timeoutSeconds, visible, contract }`（不回显脚本体），退出码 0；解析失败时退出码 1、`error.code` 为 `PARSE_*` 错误码、`error.line` 给行号；读不到文件等系统问题退出码 2。只证明脚本能通过安装校验，不证明页面选择器有效。
 - `agentscript pair` / `status` / `unpair <name>` / `stop`。
 - stdout 单 JSON：`{"ok":true,"result":...}` 或 `{"ok":false,"error":{"code","message"}}`；退出码区分成功/能力错误/系统错误。
 - 错误码 v1 定死：`EXECUTOR_OFFLINE` `CAPABILITY_NOT_FOUND` `INVALID_PARAMS` `TIMEOUT` `SCRIPT_ERROR` `RESULT_TOO_LARGE` `URL_MISMATCH` `PAGE_NAVIGATED`（v1.1 增补 `AMBIGUOUS_CAPABILITY`、`EXECUTOR_NOT_FOUND`、`HOST_NOT_RUNNING`、`HOST_STOPPING` 及系统类错误，见议题）。

@@ -27,6 +27,54 @@ async function cli(args, env) {
   }
 }
 
+test('validate：本地校验脚本，失败给出与安装同源的解析错误，不拉起宿主', async (t) => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentscript-validate-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentscript-scripts-'));
+  const env = { AGENTSCRIPT_STATE_DIR: stateDir, AGENTSCRIPT_PORT: String(20000 + Math.floor(Math.random() * 20000)) };
+  t.after(() => {
+    fs.rmSync(stateDir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  // 合法脚本：退出 0，输出标识与契约（不回显脚本体）
+  const good = fileURLToPath(new URL('../../../examples/get-item.agent.js', import.meta.url));
+  const ok = await cli(['validate', good], env);
+  assert.equal(ok.code, 0);
+  assert.equal(ok.json.ok, true);
+  assert.equal(ok.json.result.id, 'agentscript-examples/get-item');
+  assert.deepEqual(ok.json.result.matches, ['http://127.0.0.1/*']);
+  assert.equal(ok.json.result.contract.params.required[0], 'id');
+  assert.equal('body' in ok.json.result, false);
+
+  // 不合法的 @match：退出 1，错误码与行号来自 core 的解析器
+  const badFile = path.join(dir, 'bad.agent.js');
+  fs.writeFileSync(badFile, [
+    '// ==AgentScript==',
+    '// @name bad',
+    '// @match http://127.0.0.1:8787/*',
+    '// @entry http://127.0.0.1:8787/x',
+    '// ==/AgentScript==',
+    '/* @schema {"params":{"type":"object"}} */',
+    'async () => ({})',
+  ].join('\n'));
+  const bad = await cli(['validate', badFile], env);
+  assert.equal(bad.code, 1);
+  assert.equal(bad.json.ok, false);
+  assert.equal(bad.json.error.code, 'PARSE_MATCH_PORT');
+  assert.equal(bad.json.error.line, 3);
+
+  // 文件读不到：系统错误（退出 2）；缺参数也是
+  const missing = await cli(['validate', path.join(dir, 'nope.agent.js')], env);
+  assert.equal(missing.code, 2);
+  assert.equal(missing.json.error.code, 'SYSTEM');
+  const noArg = await cli(['validate'], env);
+  assert.equal(noArg.code, 2);
+
+  // 校验只是读文件：不该留下宿主进程或状态目录
+  assert.equal(fs.existsSync(path.join(stateDir, 'daemon.pid')), false);
+  assert.equal(ok.stderr, '');
+});
+
 test('CLI 全链路：自动拉起宿主 → pair → 执行器接入 → list → run', async (t) => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentscript-test-'));
   const port = 20000 + Math.floor(Math.random() * 20000);

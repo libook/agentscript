@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { DEFAULT_PORT } from '../src/protocol.js';
 import { defaultStateDir } from '../src/daemon.js';
 import { ensureIpcToken } from '../src/ipc.js';
+import { parseScript, ScriptParseError } from '@agentscript/core';
 
 const STATE_DIR = process.env.AGENTSCRIPT_STATE_DIR || defaultStateDir();
 const PORT = Number(process.env.AGENTSCRIPT_PORT || DEFAULT_PORT);
@@ -123,6 +124,7 @@ const HELP = `agentscript — Agent 受控页面执行工具
   agentscript list [关键词...] [--full]      能力清单：默认只给 id 与 description，够判断该不该调
   agentscript describe <name...>             一次取一个或多个能力的完整契约（怎么调）
   agentscript run <name> --params '<json>' [--browser <name>]
+  agentscript validate <file>               本地校验 .agent.js（不连宿主、不安装），通过时输出标识与契约
   agentscript pair                          生成配对链接（在浏览器打开并确认）
   agentscript status                        查看执行器连接与队列状态（不自动启动宿主）
   agentscript stop                          结束宿主守护进程（下次实际调用会自动启动）
@@ -157,6 +159,27 @@ async function main() {
     if (!(await daemonAlive())) return emit({ ok: true, result: { stopped: false, note: '宿主未运行' } }, 0);
     const r = await ipc('POST', '/ipc/stop');
     return emit(r, r.ok ? 0 : 1);
+  }
+
+  // 本地校验：不拉起宿主、不碰状态目录。写脚本的一方要在交给用户安装前拿到
+  // 与安装同源的解析结论（同一个 parseScript），否则只能装一次才知道哪行写错。
+  if (cmd === 'validate') {
+    const file = args._[1];
+    if (!file) return fail('用法: agentscript validate <file>');
+    let source;
+    try { source = fs.readFileSync(file, 'utf8'); }
+    catch (e) { return fail(`读取文件失败：${e.message}`); }
+    try {
+      const { body, ...cap } = parseScript(source);
+      return emit({ ok: true, result: { file, ...cap } }, 0);
+    } catch (e) {
+      if (e instanceof ScriptParseError) {
+        const error = { code: e.code, message: e.message };
+        if (e.line != null) error.line = e.line;
+        return emit({ ok: false, error }, 1);
+      }
+      return fail(String(e?.message ?? e));
+    }
   }
 
   const { alive, spawned } = await ensureDaemon();

@@ -212,6 +212,7 @@ agentscript list --full                             # 一次拿到全部字段�
 agentscript run get-item --params '{"id":"apple"}'                             # 短名（全库唯一时可用）
 agentscript run agentscript-examples/get-item --params '{"id":"apple"}'       # 完整标识
 agentscript run get-item --params '{"id":"apple"}' --browser firefox          # 多浏览器同名时消歧
+agentscript validate my.agent.js                    # 本地校验脚本（不连宿主、不安装），失败时给出错误码与行号
 agentscript status                                  # 连接与队列状态（不自动启动宿主）
 agentscript stop                                    # 结束宿主（下次实际调用会自动启动）
 ```
@@ -224,6 +225,8 @@ agentscript stop                                    # 结束宿主（下次实�
 ```
 
 退出码：`0` 成功 / `1` 能力错误 / `2` 系统错误。
+
+`validate` 是本地命令：只读取并解析 `.agent.js`，不拉起宿主、不碰状态目录。通过时输出标识与契约（不回显脚本体）；失败时 `error.code` 就是安装阶段的 `PARSE_*` 错误码，`error.line` 给出行号——与选项页安装走的是同一个解析器，所以校验通过就等于能装上。它不检查页面选择器是否真的能选中东西，那只能靠调用时验证。
 
 `describe` 是**逐项**的：一次点多个标识，某个打错或已停用只影响那一项，其余照常返回；顶层仍是 `{"ok":true,"result":[...]}`、退出码 `0`。所以批量取契约时不必先验证每个名字都存在。
 
