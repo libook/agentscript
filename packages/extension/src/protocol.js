@@ -5,3 +5,21 @@ export const DEFAULT_CONCURRENCY = 4;
 // 宿主被用户主动停止后：这段时间内加快重连，好让"停掉后马上又用"的那条命令接得上（ADR-0008）
 export const HOST_STOPPED_RETRY_MS = 5_000;
 export const HOST_STOPPED_FAST_MS = 3 * 60_000;
+
+// 版本兼容（ADR-0019）：与宿主侧 protocol.js 的 parseVersion / isVersionCompatible 保持同义。
+// 两侧统一三段式版本号 X.Y.Z，主版本与次版本一致即兼容，修订号可不同；缺失或格式非法一律不兼容。
+const VERSION_RE = /^(\d+)\.(\d+)\.(\d+)$/;
+
+export function parseVersion(v) {
+  if (typeof v !== 'string') return null;
+  const m = VERSION_RE.exec(v);
+  if (!m) return null;
+  return { major: Number(m[1]), minor: Number(m[2]), patch: Number(m[3]) };
+}
+
+export function isVersionCompatible(hostVersion, extensionVersion) {
+  const host = parseVersion(hostVersion);
+  const ext = parseVersion(extensionVersion);
+  if (!host || !ext) return false;
+  return host.major === ext.major && host.minor === ext.minor;
+}

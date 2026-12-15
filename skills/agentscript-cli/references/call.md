@@ -43,10 +43,10 @@ agentscript run my-shop/order-detail --params '{"orderId":"12345"}'  # 3. 调用
 - 同一个能力装在多个浏览器上时，不带 `--browser` 会报歧义。`agentscript status` 的 `name` 字段就是 `--browser` 可用的值：
 
 ```json
-{"ok":true,"result":[{"name":"chrome","browser":"chrome","online":true,"running":0,"queued":0,"concurrency":4}]}
+{"ok":true,"result":[{"name":"chrome","browser":"chrome","online":true,"running":0,"queued":0,"concurrency":4,"extensionVersion":"0.5.0","compatible":true,"incompatibleReason":null}]}
 ```
 
-  `status` 不会启动宿主：宿主没在跑时它返回 `HOST_NOT_RUNNING`（退出码 1），这不是故障，下一次 `list`/`describe`/`run` 会自动把宿主拉起来。`status` 里 `online:false` 表示配对过但浏览器没连上。
+  `status` 不会启动宿主：宿主没在跑时它返回 `HOST_NOT_RUNNING`（退出码 1），这不是故障，下一次 `list`/`describe`/`run` 会自动把宿主拉起。`status` 里 `online:false` 表示配对过但浏览器没连上；若 `compatible:false`，说明扩展与宿主主/次版本不一致（`incompatibleReason` 写明双方版本与规则），此时扩展仍保留凭据，更新任意一端即可恢复，不要重新配对。`compatible:null` 表示本次宿主启动后该执行器还没连接过。
 
 ## 参数与返回
 
@@ -76,6 +76,7 @@ agentscript run my-shop/order-detail --params '{"orderId":"12345"}'  # 3. 调用
 | `SCRIPT_ERROR` | 脚本抛错、页面中途导航、返回值不可序列化 | 读 message；这是脚本侧问题，不要原样反复重试 |
 | `RESULT_TOO_LARGE` | 返回值超过 1 MiB | 页面数据太大，需改脚本只返回必要字段 |
 | `EXECUTOR_OFFLINE` | 执行器离线。**看 message 区分两种语义** | 见下 |
+| `EXECUTOR_INCOMPATIBLE` | 扩展与宿主版本不兼容（要求主版本和次版本一致）；或 `list` 时没有任何兼容在线执行器但存在不兼容执行器 | 不要重试；请用户更新扩展或 CLI 使两者版本一致（凭据仍有效，无需重新配对），`agentscript status` 可看 `incompatibleReason` |
 | `EXECUTOR_NOT_FOUND` | `--browser` 指定的名字从未配对过 | 重试无用；用 `agentscript status` 看可用名字，或去掉 `--browser` |
 | `HOST_NOT_RUNNING` | 仅 `status` 会返回：宿主没在跑 | 不是故障，下一条实际命令会自动拉起 |
 | `HOST_STOPPING` | 宿主正在停止，调用未派发 | **未执行**，可安全重试；下一条命令会重新拉起宿主 |

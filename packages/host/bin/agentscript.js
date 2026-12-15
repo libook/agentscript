@@ -93,6 +93,9 @@ async function waitForExecutor(browser, timeoutMs = 10_000) {
       if (list.length === 0) return; // 一个都没配对过，等也不会有人来
       // 名字压根不存在（配对过但没有/从未配对）时不必等：那是 EXECUTOR_NOT_FOUND 的活
       if (browser && !list.some((e) => e.name === browser || e.browser === browser)) return;
+      // 目标执行器明确版本不兼容：等也不会好，直接交给 run 报 EXECUTOR_INCOMPATIBLE
+      if (browser && list.some((e) => (e.name === browser || e.browser === browser) && e.compatible === false)) return;
+      if (!browser && list.every((e) => e.compatible === false)) return;
       const online = browser
         ? list.some((e) => e.online && (e.name === browser || e.browser === browser))
         : list.some((e) => e.online);
@@ -132,7 +135,8 @@ const HELP = `agentscript — Agent 受控页面执行工具
 输出: stdout 单 JSON。退出码: 0 成功 / 1 能力错误 / 2 系统错误。
      describe 与 run 的寻址规则相同：完整标识唯一，短名只在全库唯一时可用。
      describe 逐项返回：某项失败不影响其他项，整体仍是"命令成功"（退出码 0）。
-注意: EXECUTOR_OFFLINE（执行中掉线）语义为"结果未知"，写操作请勿盲目重试。`;
+注意: EXECUTOR_OFFLINE（执行中掉线）语义为"结果未知"，写操作请勿盲目重试。
+     EXECUTOR_INCOMPATIBLE 表示扩展与宿主主/次版本不一致：请更新扩展或 CLI，勿重试。`;
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));

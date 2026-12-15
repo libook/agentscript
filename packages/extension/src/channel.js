@@ -1,6 +1,8 @@
 // 执行器通道客户端：连接、配对认领、hello、指数退避重连（ADR-0002）。
 // 与宿主协议见 packages/host/src/protocol.js（常量在此复制，扩展不依赖 npm 包）。
-import { HOST_STOPPED_RETRY_MS, HOST_STOPPED_FAST_MS } from './protocol.js';
+import {
+  HOST_STOPPED_RETRY_MS, HOST_STOPPED_FAST_MS, isVersionCompatible,
+} from './protocol.js';
 
 export const RECONNECT_BASE_MS = 1000;
 // 封顶 5s，不是 30s：对端是回环上的本地守护进程，连不上是"它没起"，不是"网络不好"。
@@ -37,11 +39,13 @@ export function memoryStorage(initial = {}) {
 }
 
 export class ChannelClient {
-  constructor({ port = 19420, storage, WebSocketImpl = WebSocket, browser = detectBrowser(), onInvoke, onStatus, onPaired, logger = () => {}, invocationLog = null }) {
+  constructor({ port = 19420, storage, WebSocketImpl = WebSocket, browser = detectBrowser(), version = '', onInvoke, onStatus, onPaired, logger = () => {}, invocationLog = null }) {
     this.port = port;
     this.storage = storage;
     this.WebSocketImpl = WebSocketImpl;
     this.browser = browser;
+    this.version = version; // 扩展 manifest 版本，hello 时上报；与宿主版本按主/次版本判定兼容（ADR-0019）
+    this.hostVersion = '';  // 宿主最近一次在 paired / hello_ok / incompatible 里上报的版本
     this.onInvoke = onInvoke ?? (() => {});
     this.onStatus = onStatus ?? (() => {});
     this.onPaired = onPaired ?? (() => {});
@@ -49,7 +53,7 @@ export class ChannelClient {
     this.invocationLog = invocationLog; // 调用记录（ADR-0010）
     this.executorName = browser;
     this.ws = null;
-    this.state = 'idle'; // idle | connecting | online | needs_pairing | rejected | host_stopped
+    this.state = 'idle'; // idle | connecting | online | needs_pairing | rejected | incompatible | host_stopped
     this.retryDelay = RECONNECT_BASE_MS;
     this.retryTimer = null;
     this.stopWatchdog = null;
@@ -126,7 +130,7 @@ export class ChannelClient {
   // 走不回线上（实测 Firefox：宿主重启后 firefox 永久离线，只能靠点图标救命）。
   needsConnection() {
     if (this.stopped) return false;
-    return this.state === 'idle' || this.state === 'offline_wait' || this.state === 'host_stopped';
+    return this.state === 'idle' || this.state === 'offline_wait' || this.state === 'host_stopped' || this.state === 'incompatible';
   }
 
   // manual：由用户点「重新连接」触发。加速重连窗口内默认不显示「正在连接」——那是宿主
@@ -138,7 +142,9 @@ export class ChannelClient {
     // 的重试定时器。不清掉的话它到点又建一条连接，前一条就成了没人管的野 socket。
     clearTimeout(this.retryTimer);
     this.retryTimer = null;
-    this.setState(this.inHostStoppedWindow() && !manual ? 'host_stopped' : 'connecting');
+    // 不兼容状态的自动重试保持原状态，不闪回「正在连接」；手动点击才如实显示尝试过程
+    if (!(this.state === 'incompatible' && !manual))
+      this.setState(this.inHostStoppedWindow() && !manual ? 'host_stopped' : 'connecting');
     let ws;
     try {
       ws = new this.WebSocketImpl(`ws://127.0.0.1:${this.port}/executor`);
@@ -158,7 +164,8 @@ export class ChannelClient {
     clearTimeout(this.connectTimer);
     this.connectTimer = setTimeout(lost, HANDSHAKE_TIMEOUT_MS);
 
-    ws.onopen = () => { clearTimeout(this.connectTimer); this.retryDelay = RECONNECT_BASE_MS; this.sendHello(); };
+    // 退避在握手成功（hello_ok 兼容）时才归零：对端可达但不兼容时也要维持 1s→5s 退避
+    ws.onopen = () => { clearTimeout(this.connectTimer); this.sendHello(); };
     ws.onmessage = async (ev) => {
       let msg;
       try { msg = JSON.parse(ev.data); } catch { return; }
@@ -181,6 +188,16 @@ export class ChannelClient {
 
   scheduleRetry() {
     if (this.stopped || this.state === 'rejected' || this.state === 'needs_pairing') return;
+    // 版本不兼容：保持 incompatible 状态（不闪回 offline_wait/connecting），按常规退避继续重试，
+    // 对端升级后下一次握手成功即自动恢复 online。
+    if (this.state === 'incompatible') {
+      const delay = this.retryDelay;
+      this.retryDelay = Math.min(this.retryDelay * 2, RECONNECT_CAP_MS);
+      this.log(`host incompatible, retry in ${delay}ms`);
+      clearTimeout(this.retryTimer);
+      this.retryTimer = setTimeout(() => this.connect(), delay);
+      return;
+    }
     const hostStopped = this.inHostStoppedWindow();
     this.setState(hostStopped ? 'host_stopped' : 'offline_wait');
     if (hostStopped) {
@@ -197,7 +214,25 @@ export class ChannelClient {
   async sendHello() {
     const { credential } = await this.storage.get(['credential']);
     if (!credential) { this.setState('needs_pairing'); this.ws?.close(); return; }
-    this.send({ type: 'hello', credential, capabilities: this.capabilities, concurrency: this.concurrency });
+    this.send({ type: 'hello', credential, version: this.version, capabilities: this.capabilities, concurrency: this.concurrency });
+  }
+
+  hostVersionCompatible(hostVersion) {
+    return isVersionCompatible(hostVersion, this.version);
+  }
+
+  // 进入版本不兼容：保留凭据（仍有效，不触发重新配对），断开当前连接并排一次自动重试。
+  enterIncompatible(hostVersion) {
+    this.hostVersion = typeof hostVersion === 'string' ? hostVersion : '';
+    this.hostStoppedUntil = 0;
+    clearTimeout(this.stopWatchdog);
+    clearTimeout(this.connectTimer);
+    this.log(`incompatible with host: host=${this.hostVersion || '?'} extension=${this.version || '?'}`);
+    this.setState('incompatible');
+    const ws = this.ws;
+    this.ws = null;
+    try { ws?.close(); } catch {}
+    this.scheduleRetry();
   }
 
   send(msg) {
@@ -207,7 +242,11 @@ export class ChannelClient {
   async handleMessage(msg) {
     switch (msg.type) {
       case 'hello_ok':
+        // 宿主版本也要校验：旧宿主不认识版本校验，仍会回不带 hostVersion 的 hello_ok
+        if (!this.hostVersionCompatible(msg.hostVersion)) { this.enterIncompatible(msg.hostVersion); break; }
         this.hostStoppedUntil = 0;
+        this.retryDelay = RECONNECT_BASE_MS;
+        this.hostVersion = msg.hostVersion;
         clearTimeout(this.stopWatchdog);
         this.executorName = msg.name ?? this.executorName;
         this.setState('online');
@@ -233,7 +272,12 @@ export class ChannelClient {
       case 'paired':
         await this.storage.set({ credential: msg.credential, executorName: msg.name });
         this.onPaired(msg.name);
+        // 新扩展面对旧宿主：paired 不带 hostVersion，同样按不兼容处理（保留刚保存的凭据）
+        if (!this.hostVersionCompatible(msg.hostVersion)) { this.enterIncompatible(msg.hostVersion); break; }
         this.sendHello();
+        break;
+      case 'incompatible':
+        this.enterIncompatible(msg.hostVersion);
         break;
       case 'pair_rejected':
         this.log('pair rejected: ' + msg.message);

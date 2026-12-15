@@ -78,6 +78,7 @@ test('端到端：pair → 安装两个脚本 → list → 串联调用（列表
   const api = siteApi();
   const client = new ChannelClient({
     port: daemon.port, storage, WebSocketImpl: OriginWebSocket, browser: 'chrome',
+    version: JSON.parse(fs.readFileSync(path.join(root, '../package.json'), 'utf8')).version,
     onInvoke: (msg) => engine.handleInvoke(msg),
   });
   const engine = new ExecutionEngine({ api, store, channel: client });

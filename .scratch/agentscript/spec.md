@@ -46,13 +46,14 @@ AgentScript 单文件（`.agent.js`），两部分声明 + 脚本体：
 - `agentscript validate <file>`：本地校验脚本，不拉起宿主、不碰状态目录，走与安装同一个 `parseScript`。通过时输出 `{ file, id, name, namespace, description, version, matches, entry, timeoutSeconds, visible, contract }`（不回显脚本体），退出码 0；解析失败时退出码 1、`error.code` 为 `PARSE_*` 错误码、`error.line` 给行号；读不到文件等系统问题退出码 2。只证明脚本能通过安装校验，不证明页面选择器有效；脚本体只在运行时求值，入口形态（函数或 `{ assertCompatible, run }`）与断言结果只能在调用时验证。
 - `agentscript pair` / `status` / `unpair <name>` / `stop`。
 - stdout 单 JSON：`{"ok":true,"result":...}` 或 `{"ok":false,"error":{"code","message"}}`；退出码区分成功/能力错误/系统错误。
-- 错误码 v1 定死：`EXECUTOR_OFFLINE` `CAPABILITY_NOT_FOUND` `INVALID_PARAMS` `TIMEOUT` `SCRIPT_ERROR` `RESULT_TOO_LARGE` `URL_MISMATCH` `PAGE_NAVIGATED`；v1.1 增补 `PAGE_INCOMPATIBLE`（ADR-0018：兼容性断言未通过）与 `AMBIGUOUS_CAPABILITY`、`EXECUTOR_NOT_FOUND`、`HOST_NOT_RUNNING`、`HOST_STOPPING` 及系统类错误（见议题）。
+- 错误码 v1 定死：`EXECUTOR_OFFLINE` `CAPABILITY_NOT_FOUND` `INVALID_PARAMS` `TIMEOUT` `SCRIPT_ERROR` `RESULT_TOO_LARGE` `URL_MISMATCH` `PAGE_NAVIGATED`；v1.1 增补 `PAGE_INCOMPATIBLE`（ADR-0018：兼容性断言未通过）、`EXECUTOR_INCOMPATIBLE`（ADR-0019：宿主与扩展主/次版本不一致）与 `AMBIGUOUS_CAPABILITY`、`EXECUTOR_NOT_FOUND`、`HOST_NOT_RUNNING`、`HOST_STOPPING` 及系统类错误（见议题）。
 
 ## 通道、配对与重连（ADR-0002）
 
 - 执行器主动连宿主 WebSocket；仅绑 127.0.0.1；Origin 白名单（扩展 origin）；长期凭据认证。
 - **配对**：`agentscript pair` 生成 `http://127.0.0.1:19420/pair#token=<一次性随机令牌>`（5 分钟时效，fragment 避免进日志/请求行）。用户在浏览器打开、点确认 → 双向人工在场。配对页 CSP `frame-ancestors 'none'` + `X-Frame-Options: DENY` + JS 校验 top===self。成功后签发长期凭据，两端落盘，重启不丢配对。浏览器名扩展自报，重名加后缀。Agent 可在对话中直接给出链接引导用户。
-- **重连**：执行器指数退避（1s 起、封顶 30s）无限重试（挂在 MV3 alarms 心跳上）；宿主只能由 CLI 拉起。凭据被 unpair/失效 → 停止重试、图标置灰、提示重新配对。
+- **版本兼容（ADR-0019）**：两侧统一三段式版本号 `X.Y.Z`，宿主端与扩展端**主版本与次版本一致即兼容**，修订号可不同；严格解析 `^(\d+)\.(\d+)\.(\d+)$`，缺失、格式非法或 major/minor 不一致一律不兼容。1.0.0 之前不兼容旧版、不做迁移。握手携带版本：扩展 `hello` 带 `version`（manifest 版本），宿主 `paired` / `hello_ok` / `incompatible` 带 `hostVersion`，`incompatible` 另带 `extensionVersion`；取消 `PROTOCOL_VERSION` 与 `protocol` 字段。宿主在 `hello` 校验不兼容 → 发 `incompatible`（不复用 `hello_rejected`，避免扩展删凭据）后关闭连接，记录执行器 `compatible:false` 与 `incompatibleReason`；扩展在 `paired` / `hello_ok` 同样校验宿主版本，不匹配进入 `incompatible` 状态并断开，保留凭据、不触发重新配对。配对流程不额外拦截。执行器状态字段：`extensionVersion`（未上报 `''`）、`compatible`（`true`/`false`，从未连接 `null`）、`incompatibleReason`（仅不兼容时）。`run`/`describe` 目标或候选执行器不兼容且无可用兼容执行器时返回 `EXECUTOR_INCOMPATIBLE`（`describe` 逐项）；`list` 无任何兼容在线执行器但存在不兼容执行器时整体报 `EXECUTOR_INCOMPATIBLE`，否则照常；`status` 仍 `ok:true` 如实列出。扩展状态 `incompatible`（危险色，保留凭据、隐藏配对按钮、保留手动重试，状态不闪烁，按 1s→5s 退避自动重试，对方升级握手成功自动恢复 `online`）。本次不检查 CLI 与运行中宿主进程版本。版本同步护栏测试钉住宿主/扩展 package 与两份 manifest 版本一致且为三段式。
+- **重连**：执行器指数退避（1s 起、封顶 5s；ADR-0002 最初写的 30s 已按实测收紧）无限重试（挂在 MV3 alarms 心跳上）；宿主只能由 CLI 拉起。凭据被 unpair/失效 → 停止重试、图标置灰、提示重新配对；版本不兼容 → `incompatible` 状态（见上），保留凭据并继续退避重试。
 - **执行中掉线**：宿主 10s 宽限等重连补交结果，期满 `EXECUTOR_OFFLINE`，语义为**结果未知**（副作用可能已发生），message 明示。执行器重连后按调用 id 清理孤儿 tab。
 - 残余风险明确接受：本地恶意进程可窃取凭据，配对仪式不防它。
 
@@ -100,4 +101,4 @@ AgentScript 单文件（`.agent.js`），两部分声明 + 脚本体：
 - `agentscript stop`：拒绝新调用（`HOST_STOPPING`），在途调用 10 秒优雅期，超时按 `EXECUTOR_OFFLINE`「结果未知」返回；关闭前广播 `shutting_down`。不落停止标记——下一次实际调用（`list`/`run`/`pair`/`unpair`）会正常拉起宿主（ADR-0008）。
 - `agentscript status` **不拉起**宿主：未运行时 `HOST_NOT_RUNNING`（退出码 1），message 说明下一次实际调用会自动启动。
 - 执行器收到 `shutting_down` → 状态 `host_stopped`（选项页文案「宿主已停止（下次 CLI 调用会自动启动）」），重试间隔压到 5 秒、3 分钟后回落到常规退避。
-- 冷启动补偿：若宿主是本次命令亲手拉起的，`run` 先等目标执行器上线，最多 10 秒，避免"宿主刚起来、执行器还在退避窗口"的假离线。
+- 冷启动补偿：若宿主是本次命令亲手拉起的，`run` 先等目标执行器上线，最多 10 秒，避免"宿主刚起来、执行器还在退避窗口"的假离线；目标明确 `compatible:false` 时不再空等，直接由调用返回 `EXECUTOR_INCOMPATIBLE`。

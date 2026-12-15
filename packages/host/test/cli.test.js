@@ -8,6 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
 import { once } from 'node:events';
+import { HOST_VERSION } from '../src/protocol.js';
 
 const exec = promisify(execFile);
 const CLI = fileURLToPath(new URL('../bin/agentscript.js', import.meta.url));
@@ -129,9 +130,18 @@ test('CLI 全链路：自动拉起宿主 → pair → 执行器接入 → list �
   ws.send(JSON.stringify({ type: 'pair', token, browser: 'chrome', name: 'chrome' }));
   const paired = await next();
   assert.equal(paired.type, 'paired');
-  ws.send(JSON.stringify({ type: 'hello', credential: paired.credential, capabilities: [CAP], concurrency: 4 }));
+  assert.equal(paired.hostVersion, HOST_VERSION);
+  ws.send(JSON.stringify({ type: 'hello', credential: paired.credential, version: HOST_VERSION, capabilities: [CAP], concurrency: 4 }));
   await next();
   page.close();
+
+  // status 列出扩展版本与兼容状态（ADR-0019）
+  const status = await cli(['status'], env);
+  assert.equal(status.code, 0);
+  assert.equal(status.json.result.length, 1);
+  assert.equal(status.json.result[0].extensionVersion, HOST_VERSION);
+  assert.equal(status.json.result[0].compatible, true);
+  assert.equal(status.json.result[0].incompatibleReason, null);
 
   // list：默认只给判断所需的最小信息（ADR-0014）
   const list = await cli(['list'], env);
@@ -184,6 +194,60 @@ test('CLI 全链路：自动拉起宿主 → pair → 执行器接入 → list �
   const unknown = await cli(['nope'], env);
   assert.equal(unknown.code, 2);
   assert.equal(unknown.json.error.code, 'SYSTEM');
+
+  // 版本不兼容（ADR-0019）：第二个执行器以不兼容版本握手 → 被记录但不进在线队列
+  const pair2 = await cli(['pair'], env);
+  const token2 = new URLSearchParams(new URL(pair2.json.result.url).hash.slice(1)).get('token');
+  const page2 = new WebSocket(`ws://127.0.0.1:${port}/executor`, { origin: `http://127.0.0.1:${port}` });
+  await once(page2, 'open');
+  page2.send(JSON.stringify({ type: 'pair', token: token2 }));
+  await once(page2, 'message');
+  const ws2 = new WebSocket(`ws://127.0.0.1:${port}/executor`, { origin: 'chrome-extension://testext' });
+  await once(ws2, 'open');
+  const msgs2 = [];
+  const waiters2 = [];
+  ws2.on('message', (raw) => {
+    const m = JSON.parse(raw);
+    if (m.type === 'query_capabilities') {
+      ws2.send(JSON.stringify({ type: 'capabilities', requestId: m.requestId, capabilities: [CAP] }));
+      return;
+    }
+    const w = waiters2.shift(); if (w) w(m); else msgs2.push(m);
+  });
+  const next2 = () => msgs2.length ? Promise.resolve(msgs2.shift()) : new Promise((r) => waiters2.push(r));
+  ws2.send(JSON.stringify({ type: 'pair', token: token2, browser: 'firefox', name: 'firefox' }));
+  const paired2 = await next2();
+  assert.equal(paired2.type, 'paired');
+  const v = HOST_VERSION.split('.').map(Number);
+  const badVersion = `${v[0]}.${v[1] + 1}.0`;
+  ws2.send(JSON.stringify({ type: 'hello', credential: paired2.credential, version: badVersion, capabilities: [CAP], concurrency: 4 }));
+  const incompatible = await next2();
+  assert.equal(incompatible.type, 'incompatible');
+  assert.equal(incompatible.hostVersion, HOST_VERSION);
+  assert.equal(incompatible.extensionVersion, badVersion);
+  page2.close();
+  ws2.close();
+
+  // status 如实列出不兼容执行器与原因
+  const st2 = await cli(['status'], env);
+  assert.equal(st2.code, 0);
+  const firefox = st2.json.result.find((e) => e.name === 'firefox');
+  assert.equal(firefox.online, false);
+  assert.equal(firefox.compatible, false);
+  assert.equal(firefox.extensionVersion, badVersion);
+  assert.match(firefox.incompatibleReason, /主版本和次版本一致/);
+
+  // 仍有兼容的 chrome：list 照常成功
+  const listStill = await cli(['list'], env);
+  assert.equal(listStill.code, 0);
+  assert.equal(listStill.json.result.length, 1);
+
+  // 明确点名不兼容执行器：退出码 1 + EXECUTOR_INCOMPATIBLE
+  const targeted = await cli(['run', 'get-item', '--params', '{"id":"x"}', '--browser', 'firefox'], env);
+  assert.equal(targeted.code, 1);
+  assert.equal(targeted.json.ok, false);
+  assert.equal(targeted.json.error.code, 'EXECUTOR_INCOMPATIBLE');
+  assert.match(targeted.json.error.message, /主版本和次版本一致/);
 
   // unpair：名字打错是能力错误（退出码 1），不是系统故障
   const unMissing = await cli(['unpair', 'nosuch'], env);

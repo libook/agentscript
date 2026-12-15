@@ -32,5 +32,6 @@ metadata:
 4. **脚本只产出文件，不安装。** 写好用 `agentscript validate <file>` 校验通过，再把文件和标识交给用户，由用户在选项页安装批准；不要声称已经装好或可以立即调用。
 5. **能力缺失不是失败。** `CAPABILITY_NOT_FOUND` 先看 message：说「已停用」就请用户去选项页启用；说「有执行器离线」就先 `agentscript status` 并请用户打开浏览器；确认没有这个能力，再走编写脚本流程。
 6. **页面不兼容不要重试。** `PAGE_INCOMPATIBLE` 表示脚本的兼容性断言判断当前页面已不适配（常见于站点改版）。重试不会解决；把 message 里的原因转告用户，说明脚本需要作者更新或停用。
+7. **版本不兼容不要重试。** `EXECUTOR_INCOMPATIBLE` 表示扩展与宿主版本不兼容（要求主版本和次版本一致）。凭据仍有效、无需重新配对；请用户更新扩展或 CLI 使两者版本一致，并可用 `agentscript status` 查看 `extensionVersion` / `compatible` / `incompatibleReason`。
 
 本技能不需要本地配置，也不依赖任何外部服务。

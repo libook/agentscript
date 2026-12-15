@@ -55,6 +55,7 @@ const channel = new ChannelClient({
   port: DEFAULT_PORT,
   storage,
   browser: detectBrowser(),
+  version: api.runtime.getManifest().version,
   invocationLog,
   onInvoke: (msg) => engine.handleInvoke(msg),
   onStatus: (s) => {
@@ -90,7 +91,10 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     switch (msg.type) {
       case 'refresh': await refreshCapabilities(); sendResponse({ ok: true }); break;
       case 'claim_pair': channel.claimPairToken(msg.token); sendResponse({ ok: true }); break;
-      case 'status': sendResponse({ state: channel.state, queue: engine.queueSnapshot(), executor: channel.executorName }); break;
+      case 'status': sendResponse({
+        state: channel.state, queue: engine.queueSnapshot(), executor: channel.executorName,
+        extensionVersion: channel.version, hostVersion: channel.hostVersion,
+      }); break;
       // manual=true：用户主动点「重新连接」，要如实显示"正在连接"并立刻重试，
       // 不能因为还处在宿主停止后的加速重连窗口里就静默跳过（那正是点了没反应的原因）
       case 'reconnect': channel.retryDelay = 1000; channel.connect(true); sendResponse({ ok: true }); break;

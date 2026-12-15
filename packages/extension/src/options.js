@@ -160,7 +160,7 @@ async function refreshStatus() {
 function renderStatus() {
   const s = lastStatus ?? { state: 'idle' };
   const area = $('statusArea');
-  const tone = s.state === 'online' ? 'ok' : s.state === 'rejected' || s.state === 'background_unavailable' ? 'danger' : 'warn';
+  const tone = s.state === 'online' ? 'ok' : s.state === 'rejected' || s.state === 'incompatible' || s.state === 'background_unavailable' ? 'danger' : 'warn';
   area.dataset.tone = tone;
   $('statusText').textContent = i18n.has(`status_${s.state}`) ? t(`status_${s.state}`) : s.state;
   // 空状态第 1 步（配对）是否已完成，取决于当前连接状态。状态一变就得跟着重绘，
@@ -168,10 +168,10 @@ function renderStatus() {
   renderEmptyState();
   // 在线时这一行是执行器与在途数；不在线时它空着，正好放"刚刚重试过"这类结果小字。
   // 两种内容互斥，不会同时挤在一行里。连接正在进行时不写结果——那会和上面
-  // 「正在连接宿主…」撞车，等于自相矛盾。
+  // 「正在连接宿主…」撞车，等于自相矛盾；版本不兼容时也不写"宿主仍未响应"，宿主明明在。
   $('statusMeta').textContent = s.state === 'online'
     ? t('status_meta_online', { executor: s.executor ?? '—', running: s.queue?.length ?? 0 })
-    : s.state === 'connecting' ? '' : recentRetryNote();
+    : s.state === 'connecting' || s.state === 'incompatible' ? '' : recentRetryNote();
 
   const primary = $('statusPrimary');
   const secondary = $('statusSecondary');
@@ -246,6 +246,17 @@ function renderStatus() {
     secondary.onclick = reconnect;
     hint.hidden = false;
     hint.textContent = t('status_hint_offline');
+  } else if (s.state === 'incompatible') {
+    // 凭据仍有效：不显示配对按钮，只保留手动重试；提示写明双方版本与规则
+    primary.hidden = false;
+    primary.textContent = reconnectLabel();
+    primary.disabled = busy;
+    primary.onclick = reconnect;
+    hint.hidden = false;
+    hint.textContent = t('status_hint_incompatible', {
+      extensionVersion: s.extensionVersion || '—',
+      hostVersion: s.hostVersion || '—',
+    });
   } else if (s.state === 'needs_pairing' || s.state === 'rejected') {
     primary.hidden = false;
     primary.textContent = t('action_open_pair');

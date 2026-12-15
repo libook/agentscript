@@ -266,6 +266,7 @@ agentscript stop                                    # 结束宿主（下次实�
 | `SCRIPT_ERROR` | 脚本抛错 / 入口形态不对 / 导航中断 / 返回值不可序列化 | 修脚本 |
 | `RESULT_TOO_LARGE` | 结果超 1 MiB | 让脚本返回更精简的数据 |
 | `EXECUTOR_OFFLINE` | 执行器离线 | **注意**：排队中掉线=未执行，可重试；**执行中掉线（10s 宽限后）=结果未知，副作用可能已发生，写操作勿盲目重试** |
+| `EXECUTOR_INCOMPATIBLE` | 执行器与宿主版本不兼容（主版本或次版本不一致，或版本未上报） | 不要重试；更新扩展或 CLI 使两者主版本和次版本一致（见「断线与重连」） |
 | `EXECUTOR_NOT_FOUND` | `--browser` 指定的名字从未配对过（区别于掉线） | 重试无用；用 `agentscript status` 看可用名字，或去掉 `--browser` |
 | `HOST_NOT_RUNNING` | `status` 时宿主没在跑（唯一不自动拉起宿主的命令） | 不是错误：下一条 `list`/`run`/`pair`/`unpair` 会自动启动宿主 |
 | `HOST_STOPPING` | 宿主正在停止，调用未派发 | 一定是"没执行"，可安全重试；下一条命令会重新拉起宿主 |
@@ -284,6 +285,7 @@ agentscript stop                                    # 结束宿主（下次实�
 - 执行器收到 `shutting_down` 后显示「宿主已停止（下次 CLI 调用会自动启动）」，并在接下来 3 分钟内每 5 秒重试一次，好让"停掉后马上又用"的那条命令接得上；之后回落到常规退避。
 - 宿主是被这条命令刚拉起来的话，`run` 会先等目标执行器上线，最多 10 秒——避免"宿主刚起来、执行器还在退避窗口"的假离线。
 - 凭据被 `unpair` 后执行器停止重试并提示重新配对——这是唯一需要人再介入的断线场景。
+- **版本兼容**：宿主端与扩展端统一三段式版本号，**主版本和次版本一致即兼容**（修订号可不同）；缺失或格式非法一律不兼容。不兼容时扩展进入「扩展与宿主版本不兼容」状态（危险色），提示双方版本与规则，保留凭据、不要求重新配对，并按 1s→5s 退避自动重试；更新任意一端后握手成功会自动恢复「已连接」。CLI 侧此时 `status` 仍正常输出并在条目里给出 `extensionVersion`、`compatible: false` 与 `incompatibleReason`；`list` 在没有任何兼容在线执行器时整体返回 `EXECUTOR_INCOMPATIBLE`，`run` / `describe` 点名不兼容执行器时返回同一错误码（`describe` 逐项返回）。
 
 ## 排障
 
@@ -302,6 +304,12 @@ npm run build -w @agentscript/extension
 
 **升级后发现装的脚本全没了。**
 1.0.0 之前不做数据迁移：脚本库的键从 `name` 改成 `namespace/name`，旧记录被整块清空。选项页会提示一次「旧版本脚本数据已清空」。重新安装即可——配置包是迁移的正路：升级前导出一份，升级后导入并批量批准。
+
+**选项页显示「扩展与宿主版本不兼容」，或 `agentscript run` 报 `EXECUTOR_INCOMPATIBLE`。**
+宿主端与扩展端的主版本或次版本不一致（或一端太旧、未上报版本）。两侧三段式版本号必须主版本和次版本一致，修订号可以不同；1.0.0 之前不兼容旧版、不做迁移。凭据仍然有效，**不要重新配对、不要反复重试**：
+1. 在终端运行 `agentscript status`，看条目里的 `extensionVersion`、`compatible` 与 `incompatibleReason`。
+2. 更新 CLI（仓库内 `npm link -w @agentscript/host`）与扩展（重新构建 `npm run build -w @agentscript/extension` 后在扩展管理页「重新载入」），使两者主/次版本一致。
+3. 扩展会自动重连恢复「已连接」；也可点选项页状态区的「重新连接」立即重试。
 
 **`agentscript run /hello` 报 `CAPABILITY_NOT_FOUND`，但 message 里的名字变成了 `C:/Program Files/.../hello`。**
 不是能力寻址错了，是 Windows 上的 Git Bash（MSYS）把以 `/` 开头的参数当路径展开了。加环境变量或改用 `//hello`：

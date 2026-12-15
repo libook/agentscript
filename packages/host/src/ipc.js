@@ -34,7 +34,7 @@ export function handleIpcRequest(req, res, url, daemon, ipcToken) {
     daemon.capabilityList({
       full: url.searchParams.get('full') === 'true',
       keywords: url.searchParams.getAll('q'),
-    }).then((caps) => reply({ ok: true, result: caps })).catch(replyBodyError);
+    }).then(reply).catch(replyBodyError);
     return true;
   }
   if (url.pathname === '/ipc/describe' && req.method === 'POST') {

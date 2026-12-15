@@ -7,8 +7,9 @@ import path from 'node:path';
 import os from 'node:os';
 import { WebSocketServer } from 'ws';
 import {
-  DEFAULT_PORT, PROTOCOL_VERSION, RESULT_LIMIT_BYTES, DEFAULT_CONCURRENCY,
+  DEFAULT_PORT, HOST_VERSION, RESULT_LIMIT_BYTES, DEFAULT_CONCURRENCY,
   OFFLINE_GRACE_MS, PAIR_TOKEN_TTL_MS, SHUTDOWN_GRACE_MS,
+  isVersionCompatible, versionIncompatibleReason,
 } from './protocol.js';
 import { pairPageHtml } from './pair-page.js';
 import { ensureIpcToken, handleIpcRequest } from './ipc.js';
@@ -76,15 +77,34 @@ function ambiguousError(query, ids) {
   return { code: 'AMBIGUOUS_CAPABILITY', message: `短名 ${query} 对应多个能力：${ids.join('、')}，请用完整标识（命名空间/名称）指定` };
 }
 
+// 版本不兼容（ADR-0019）：要能清楚告诉 Agent「不要重试，去更新」，而不是混进离线/不存在。
+function incompatibleError(executor) {
+  return {
+    code: 'EXECUTOR_INCOMPATIBLE',
+    message: executor?.incompatibleReason
+      ?? versionIncompatibleReason(executor?.extensionVersion ?? '', HOST_VERSION),
+  };
+}
+
+function newExecutorRecord(rec) {
+  return {
+    name: rec.name, browser: rec.browser, online: false, ws: null,
+    concurrency: DEFAULT_CONCURRENCY, running: 0, queue: [],
+    extensionVersion: '', compatible: null, incompatibleReason: null,
+  };
+}
+
 // describe 是逐项的：一个标识打错只影响那一项，其余照常返回。
 
-function describeOne(query, { caps, allCaps, anyOffline }) {
+function describeOne(query, { caps, allCaps, anyOffline, incompatible }) {
   const q = String(query ?? '');
   const hits = caps.filter((c) => capabilityMatchesQuery(c, q));
   if (hits.length === 0) {
     // "被停用"和"不存在"对 Agent 的行动建议正好相反（去选项页启用 vs 去装一个）
     const off = allCaps.filter((c) => c.enabled === false && capabilityMatchesQuery(c, q));
-    return { id: q, ok: false, error: off.length ? disabledError(off) : notFoundError(q, anyOffline) };
+    if (off.length) return { id: q, ok: false, error: disabledError(off) };
+    if (incompatible) return { id: q, ok: false, error: incompatible };
+    return { id: q, ok: false, error: notFoundError(q, anyOffline) };
   }
   const ids = [...new Set(hits.map(capId))];
   if (ids.length > 1) return { id: q, ok: false, error: ambiguousError(q, ids) };
@@ -114,10 +134,7 @@ export async function createDaemon({ port = DEFAULT_PORT, stateDir = defaultStat
   // 这时 status 应该显示"配过但没连上"，而不是让人以为一个执行器都没有。
   for (const rec of state.credentials.values()) {
     if (state.executors.has(rec.name)) continue;
-    state.executors.set(rec.name, {
-      name: rec.name, browser: rec.browser, online: false, ws: null,
-      concurrency: DEFAULT_CONCURRENCY, running: 0, queue: [],
-    });
+    state.executors.set(rec.name, newExecutorRecord(rec));
   }
   const saveCredentials = () => {
     if (!stateDir) return;
@@ -258,7 +275,7 @@ export async function createDaemon({ port = DEFAULT_PORT, stateDir = defaultStat
     state.pairedByToken.set(msg.token, { name });
     saveCredentials();
     log('paired', name);
-    send(ws, { type: 'paired', credential, name, protocol: PROTOCOL_VERSION });
+    send(ws, { type: 'paired', credential, name, hostVersion: HOST_VERSION });
   }
 
   function handleHello(ws, msg) {
@@ -267,20 +284,38 @@ export async function createDaemon({ port = DEFAULT_PORT, stateDir = defaultStat
       log('hello_rejected', '凭据无效');
       return send(ws, { type: 'hello_rejected', message: '凭据已失效，请重新配对' });
     }
+    const extensionVersion = typeof msg.version === 'string' ? msg.version : '';
     const existing = state.executors.get(rec.name);
-    const executor = existing ?? {
-      name: rec.name, browser: rec.browser, online: false, ws: null,
-      concurrency: DEFAULT_CONCURRENCY, running: 0, queue: [],
-    };
+    const executor = existing ?? newExecutorRecord(rec);
+    // 版本不兼容（ADR-0019）：发 incompatible 而不是 hello_rejected——后者会让扩展删掉仍有效的凭据。
+    // 不进入在线队列；保留记录供 status 展示原因，扩展升级后重连握手成功即恢复。
+    if (!isVersionCompatible(HOST_VERSION, extensionVersion)) {
+      const oldWs = existing?.ws && existing.ws !== ws ? existing.ws : null;
+      if (existing) existing.ws = null;
+      if (oldWs) { try { oldWs.close(); } catch {} }
+      executor.extensionVersion = extensionVersion;
+      executor.compatible = false;
+      executor.incompatibleReason = versionIncompatibleReason(extensionVersion, HOST_VERSION);
+      executor.online = false;
+      executor.ws = null;
+      state.executors.set(rec.name, executor);
+      log('executor_incompatible', `${rec.name}: ${executor.incompatibleReason}`);
+      send(ws, { type: 'incompatible', hostVersion: HOST_VERSION, extensionVersion });
+      try { ws.close(); } catch {}
+      return;
+    }
     if (existing?.ws && existing.ws !== ws) existing.ws.close();
     executor.ws = ws;
     executor.online = true;
     executor.concurrency = clampConcurrency(msg.concurrency);
+    executor.extensionVersion = extensionVersion;
+    executor.compatible = true;
+    executor.incompatibleReason = null;
     state.executors.set(rec.name, executor);
     // 反查：ws -> executor（闭包绑定）
     bindExecutor(ws, executor);
     log('executor_online', rec.name);
-    send(ws, { type: 'hello_ok', name: rec.name, protocol: PROTOCOL_VERSION });
+    send(ws, { type: 'hello_ok', name: rec.name, hostVersion: HOST_VERSION });
     pumpQueue(executor);
   }
 
@@ -331,19 +366,27 @@ export async function createDaemon({ port = DEFAULT_PORT, stateDir = defaultStat
   // ---- Agent 视野下的能力视图（ADR-0014）----
   // 清单回答"该不该调"，契约回答"怎么调"。两者的投影只在这里定义一次，
   // `list --full` 与 `describe` 共用同一份字段，避免长成两种形状。
+  // 版本不兼容（ADR-0019）：没有任何兼容在线执行器、却存在不兼容执行器时，
+  // 整个清单直接报错——回答「没有能力」会让 Agent 误以为该去装脚本。
   async function capabilityList({ full = false, keywords = [] } = {}) {
+    const anyOnline = [...state.executors.values()].some((e) => e.online);
+    const incompatible = [...state.executors.values()].filter((e) => e.compatible === false);
+    if (!anyOnline && incompatible.length) return { ok: false, error: incompatibleError(incompatible[0]) };
     const caps = dedupeById(await listCapabilities());
-    return filterCapabilities(caps, keywords).map(full ? fullView : briefView);
+    return { ok: true, result: filterCapabilities(caps, keywords).map(full ? fullView : briefView) };
   }
 
   async function describeCapabilities(queries) {
     // 一次问全量（含停用），再在内存里分成"能调的"和"停用的"：
     // 两趟查询会把往返次数翻倍，而 describe 本来就是一次问一批。
     const all = dedupeById(await listCapabilities({ includeDisabled: true }));
+    const executors = [...state.executors.values()];
+    const incompatible = executors.filter((e) => e.compatible === false);
     const ctx = {
       caps: all.filter((c) => c.enabled !== false),
       allCaps: all,
-      anyOffline: [...state.executors.values()].some((e) => !e.online),
+      anyOffline: executors.some((e) => !e.online),
+      incompatible: !executors.some((e) => e.online) && incompatible.length ? incompatibleError(incompatible[0]) : null,
     };
     return (queries ?? []).map((q) => describeOne(q, ctx));
   }
@@ -352,8 +395,20 @@ export async function createDaemon({ port = DEFAULT_PORT, stateDir = defaultStat
   // 完整标识唯一；短名只在全库唯一时可用，重名就报歧义并列出全部候选，
   // 绝不"随便挑一个"——那会让 Agent 调到别人的脚本。
   async function resolveExecutor(query, browser) {
-    const online = [...state.executors.values()].filter((e) => e.online);
+    const all = [...state.executors.values()];
+    const online = all.filter((e) => e.online);
     const targets = browser ? online.filter((e) => e.name === browser || e.browser === browser) : online;
+    // 版本不兼容且没有可用兼容执行器：说清楚「去更新，不要重试」
+    if (browser && targets.length === 0) {
+      const incompatible = all.find(
+        (e) => e.compatible === false && (e.name === browser || e.browser === browser),
+      );
+      if (incompatible) return { error: incompatibleError(incompatible) };
+    }
+    if (!browser && online.length === 0) {
+      const incompatible = all.find((e) => e.compatible === false);
+      if (incompatible) return { error: incompatibleError(incompatible) };
+    }
     if (browser && targets.length === 0) {
       // "没配对过这个名字"和"配对过但掉线了"对 Agent 是两件事：前者重试永远失败，
       // 不该给一个 EXECUTOR_OFFLINE 让它以为等一会儿就好。
@@ -529,6 +584,9 @@ export async function createDaemon({ port = DEFAULT_PORT, stateDir = defaultStat
     status: () => [...state.executors.values()].map((e) => ({
       name: e.name, browser: e.browser, online: e.online,
       running: e.running, queued: e.queue.length, concurrency: e.concurrency,
+      extensionVersion: e.extensionVersion ?? '',
+      compatible: e.compatible ?? null,
+      incompatibleReason: e.incompatibleReason ?? null,
     })),
     unpair: (name) => {
       let removed = false;

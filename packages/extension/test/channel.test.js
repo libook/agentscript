@@ -1,10 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { ChannelClient, memoryStorage, RECONNECT_CAP_MS } from '../src/channel.js';
+import { parseVersion, isVersionCompatible } from '../src/protocol.js';
 import { InvocationLog } from '../src/invocation-log.js';
 import { createDaemon } from '../../host/src/daemon.js';
 import WebSocket from 'ws';
 import net from 'node:net';
+
+const EXT_VERSION = JSON.parse(
+  fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
+).version;
 
 // seam：ChannelClient 对真实宿主 daemon 的行为（配对认领、hello、掉线重连、凭据失效）。
 // 浏览器 Origin 在 Node ws 客户端可自由设置，等效模拟扩展环境。
@@ -19,7 +25,7 @@ async function setup(t, { credential } = {}) {
   const storage = memoryStorage(credential ? { credential } : {});
   const events = [];
   const client = new ChannelClient({
-    port: daemon.port, storage, WebSocketImpl: OriginWebSocket, browser: 'chrome',
+    port: daemon.port, storage, WebSocketImpl: OriginWebSocket, browser: 'chrome', version: EXT_VERSION,
     onStatus: (s, m) => events.push(['status', s, m]),
     onPaired: (n) => events.push(['paired', n]),
     onInvoke: (msg) => events.push(['invoke', msg]),
@@ -69,6 +75,8 @@ test('配对认领：用户页面确认后，扩展 claim 成功并上线', asyn
   const { credential } = await storage.get(['credential']);
   assert.ok(credential);
   assert.equal(daemon.status()[0].online, true);
+  assert.equal(daemon.status()[0].extensionVersion, EXT_VERSION);
+  assert.equal(daemon.status()[0].compatible, true);
 });
 
 test('掉线自动重连：宿主踢掉连接后客户端退避重连恢复 online', async (t) => {
@@ -129,7 +137,7 @@ async function withLog(t) {
   const storage = memoryStorage();
   const invLog = new InvocationLog(storage, { getExecutor: () => 'chrome' });
   const client = new ChannelClient({
-    port: daemon.port, storage, WebSocketImpl: OriginWebSocket, browser: 'chrome',
+    port: daemon.port, storage, WebSocketImpl: OriginWebSocket, browser: 'chrome', version: EXT_VERSION,
     invocationLog: invLog, onInvoke: () => {},
   });
   t.after(() => client.stop());
@@ -214,7 +222,7 @@ test('宿主主动停止：状态是 host_stopped，不是普通掉线', async (
 // 于是界面一个字符都不变——看起来就是按钮坏了。所以手动触发要能越过这条规矩。
 test('手动重连在加速重连窗口内也如实显示 connecting', (t) => {
   const client = new ChannelClient({
-    port: 1, storage: memoryStorage({ credential: { id: 'x', token: 'y' } }), WebSocketImpl: OriginWebSocket, browser: 'chrome',
+    port: 1, storage: memoryStorage({ credential: { id: 'x', token: 'y' } }), WebSocketImpl: OriginWebSocket, browser: 'chrome', version: EXT_VERSION,
   });
   t.after(() => client.stop());
   client.setState('host_stopped');
@@ -239,7 +247,7 @@ test('宿主不在时不会卡在 connecting：失败后转入 offline_wait 并�
   // 这里必须用运行时的内置 WebSocket（undici），不能用测试里的 ws 包：ws 在连接失败后
   // 会补发 close，浏览器不会。用 ws 测这件事永远是绿的，等于没测。
   const client = new ChannelClient({
-    port, storage: memoryStorage({ credential: { id: 'x', token: 'y' } }), WebSocketImpl: globalThis.WebSocket, browser: 'chrome',
+    port, storage: memoryStorage({ credential: { id: 'x', token: 'y' } }), WebSocketImpl: globalThis.WebSocket, browser: 'chrome', version: EXT_VERSION,
     onStatus: (s) => {
       states.push(s);
       // 取"正处于 offline_wait 这一刻"的 ws：等下一轮 connecting 开始后 this.ws 已指向新
@@ -268,7 +276,7 @@ test('重连退避上限必须落在 CLI 冷启动等待（10s）之内', () => 
 // alarm 若按"状态白名单"挑着连，一旦状态停在 host_stopped 就永远回不来（实测 Firefox）。
 test('alarm 兜底：开着但没连上的状态都算"该连一下"', async (t) => {
   const { client } = await setup(t);
-  for (const s of ['idle', 'offline_wait', 'host_stopped']) {
+  for (const s of ['idle', 'offline_wait', 'host_stopped', 'incompatible']) {
     client.setState(s);
     assert.equal(client.needsConnection(), true, `${s} 被漏掉了，扩展会永久离线`);
   }
@@ -288,7 +296,7 @@ test('宿主停止期间：不抢先断线，在途调用的结果仍能交回�
   t.after(() => daemon.close());
   const storage = memoryStorage();
   const client = new ChannelClient({
-    port: daemon.port, storage, WebSocketImpl: OriginWebSocket, browser: 'chrome',
+    port: daemon.port, storage, WebSocketImpl: OriginWebSocket, browser: 'chrome', version: EXT_VERSION,
   });
   t.after(() => client.stop());
   await client.start();
@@ -311,4 +319,91 @@ test('宿主停止期间：不抢先断线，在途调用的结果仍能交回�
   assert.equal(client.ws?.readyState, 1, '收到 shutting_down 立刻断线，宽限期就形同虚设');
   client.sendResult(id, { done: true });
   assert.deepEqual(await runP, { ok: true, result: { done: true } });
+});
+
+// ---- 版本兼容（ADR-0019）----
+
+test('版本规则：严格三段式解析，主版本与次版本一致即兼容', () => {
+  assert.deepEqual(parseVersion('1.2.3'), { major: 1, minor: 2, patch: 3 });
+  for (const bad of ['', '1.2', '1.2.3.4', 'v1.2.3', '1.2.3-beta', '1.2.x', null, undefined, 123])
+    assert.equal(parseVersion(bad), null, `${String(bad)} 不应解析成功`);
+  assert.equal(isVersionCompatible('1.2.3', '1.2.99'), true, 'patch 可不同');
+  assert.equal(isVersionCompatible('1.2.3', '1.3.0'), false);
+  assert.equal(isVersionCompatible('1.2.3', '2.2.0'), false);
+  assert.equal(isVersionCompatible('1.2.3', ''), false);
+  assert.equal(isVersionCompatible(undefined, '1.2.3'), false);
+});
+
+test('收到 incompatible：进入 incompatible、保留凭据、安排自动重试', async (t) => {
+  const { client, storage } = await setup(t, { credential: 'cred-1' });
+  await client.handleMessage({ type: 'incompatible', hostVersion: '9.9.9', extensionVersion: EXT_VERSION });
+  assert.equal(client.state, 'incompatible');
+  assert.equal(client.hostVersion, '9.9.9');
+  assert.equal((await storage.get(['credential'])).credential, 'cred-1', '不兼容不得清除仍有效的凭据');
+  assert.ok(client.retryTimer, '应当排一次自动重试');
+  client.stop();
+});
+
+test('hello_ok 宿主版本不匹配或缺失（旧宿主）→ incompatible', async (t) => {
+  const { client, storage } = await setup(t, { credential: 'cred-1' });
+  await client.handleMessage({ type: 'hello_ok', name: 'chrome', hostVersion: '9.9.9' });
+  assert.equal(client.state, 'incompatible');
+  assert.equal((await storage.get(['credential'])).credential, 'cred-1');
+  client.stop();
+
+  const { client: oldHostClient, storage: oldStorage } = await setup(t, { credential: 'cred-2' });
+  await oldHostClient.handleMessage({ type: 'hello_ok', name: 'chrome' });
+  assert.equal(oldHostClient.state, 'incompatible', '旧宿主不带 hostVersion 也要按不兼容处理');
+  assert.equal(oldHostClient.hostVersion, '');
+  assert.equal((await oldStorage.get(['credential'])).credential, 'cred-2');
+  oldHostClient.stop();
+});
+
+test('paired 宿主版本不匹配（旧宿主）：保存凭据但进入 incompatible，不发 hello', async (t) => {
+  const { client, storage } = await setup(t);
+  let sent = 0;
+  client.send = () => { sent++; };
+  await client.handleMessage({ type: 'paired', credential: 'new-cred', name: 'chrome', hostVersion: '9.9.9' });
+  assert.equal(client.state, 'incompatible');
+  assert.equal((await storage.get(['credential'])).credential, 'new-cred');
+  assert.equal(sent, 0, '不兼容时不得再发 hello');
+  client.stop();
+});
+
+test('incompatible 自动重试不闪回 connecting / offline_wait', async (t) => {
+  const port = await freePort();
+  const states = [];
+  const client = new ChannelClient({
+    port, storage: memoryStorage({ credential: { id: 'x', token: 'y' } }), WebSocketImpl: OriginWebSocket, browser: 'chrome', version: EXT_VERSION,
+    onStatus: (s) => states.push(s),
+  });
+  t.after(() => client.stop());
+  client.setState('incompatible');
+  states.length = 0;
+  client.connect(); // 自动重试
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(client.state, 'incompatible', '自动重试失败后仍保持 incompatible');
+  assert.equal(states.includes('connecting'), false, '自动重试不得闪回 connecting');
+  assert.equal(states.includes('offline_wait'), false, '自动重试不得闪回 offline_wait');
+});
+
+test('不兼容恢复：对方升级后下一次握手成功自动回到 online', async (t) => {
+  const { daemon, client, storage } = await setup(t);
+  await client.start();
+  client.setCapabilities([CAP], 4);
+  const token = daemon.createPairToken();
+  const page = new WebSocket(`ws://127.0.0.1:${daemon.port}/executor`, { origin: `http://127.0.0.1:${daemon.port}` });
+  await new Promise((r) => page.on('open', r));
+  page.send(JSON.stringify({ type: 'pair', token }));
+  await new Promise((r) => page.on('message', r));
+  page.close();
+  client.claimPairToken(token);
+  await waitFor(() => client.state === 'online');
+
+  // 模拟对端版本不匹配（例如宿主被换回旧版本），随后自动重试连上当前兼容宿主
+  await client.handleMessage({ type: 'incompatible', hostVersion: '9.9.9', extensionVersion: EXT_VERSION });
+  assert.equal(client.state, 'incompatible');
+  assert.ok((await storage.get(['credential'])).credential, '凭据仍保留');
+  await waitFor(() => client.state === 'online', 4000);
+  assert.equal(daemon.status()[0].online, true);
 });

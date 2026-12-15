@@ -42,6 +42,7 @@ export const TEXT_KEYS = {
   SCHEMA_ARRAY_EXPECTED: 'err_schema_array_expected',
   // ---- 宿主与执行器（线协议 ERROR_CODES + 宿主直接写出的码）----
   EXECUTOR_OFFLINE: 'err_executor_offline',
+  EXECUTOR_INCOMPATIBLE: 'err_executor_incompatible',
   EXECUTOR_NOT_FOUND: 'err_executor_not_found',
   CAPABILITY_NOT_FOUND: 'err_capability_not_found',
   AMBIGUOUS_CAPABILITY: 'err_ambiguous_capability',
@@ -70,6 +71,7 @@ export function statusTextKey(status) {
 // 只给有明确下一步的码配文案；没有就不显示——编一句"请检查配置"出来只会稀释真信息。
 export const NEXT_STEP_KEYS = {
   EXECUTOR_OFFLINE: 'next_executor_offline',
+  EXECUTOR_INCOMPATIBLE: 'next_executor_incompatible',
   CAPABILITY_NOT_FOUND: 'next_capability_not_found',
   TIMEOUT: 'next_timeout',
   URL_MISMATCH: 'next_url_mismatch',

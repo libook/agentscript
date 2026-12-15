@@ -155,6 +155,26 @@ test('「已复制」提示走状态重绘，不直接改按钮文案（改错�
   assert.match(js, /copiedAt \? t\('action_copied'\) : t\('action_copy_cmd'\)/, '文案必须由状态推导，不能有两处各写一遍');
 });
 
+// 版本不兼容（ADR-0019）：凭据仍有效，所以不能把用户引向配对页/重新配对；
+// 但自动重试之外要保留手动重试，并如实给出双方版本与规则。
+test('版本不兼容状态：危险色、提示双方版本、保留手动重试、不显示配对按钮', () => {
+  assert.match(
+    js,
+    /s\.state === 'rejected' \|\| s\.state === 'incompatible' \|\| s\.state === 'background_unavailable' \? 'danger'/,
+    '不兼容要与 rejected 同用危险色',
+  );
+  const body = /function renderStatus\(\) \{[\s\S]*?\n\}/.exec(js);
+  assert.ok(body, '找不到 renderStatus');
+  const incompatibleAt = body[0].indexOf("} else if (s.state === 'incompatible')");
+  const pairingAt = body[0].indexOf("} else if (s.state === 'needs_pairing' || s.state === 'rejected')");
+  assert.ok(incompatibleAt > 0, '缺少 incompatible 状态分支');
+  assert.ok(pairingAt > 0 && incompatibleAt < pairingAt, 'incompatible 分支必须在配对分支之前，否则会掉进「打开配对页」按钮');
+  const branch = body[0].slice(incompatibleAt, pairingAt);
+  assert.match(branch, /t\('status_hint_incompatible', \{[^}]*extensionVersion[^}]*hostVersion/, '提示必须带双方版本');
+  assert.match(branch, /primary\.textContent = reconnectLabel\(\)/, '要保留手动重新连接');
+  assert.doesNotMatch(branch, /openPair/, '凭据仍有效，不得出现打开配对页');
+});
+
 // @match 原文对读者几乎不设防：`*://*/*` 和 `https://a.com/x/*` 都只是几个符号。
 // 批准卡片的这一格如果只把模式原样列出来，用户就得自己逐字判断"这脚本能碰我多少东西"。
 // ADR-0015 要求分三档呈现，其中「任意站点」必须显眼——它不是提醒，是警告。

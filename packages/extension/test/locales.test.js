@@ -32,7 +32,7 @@ const KEY_SHAPE = /[a-z][a-z0-9]*(?:_[a-z0-9]+)+/;
 // 新增这类标识时要在这里登记一次——这是本护栏唯一的维护成本。
 const NOT_TEXT = new Set([
   // channel 的状态机取值（options.js 用 `status_${state}` 动态拼键，扫不到字面量）
-  'idle', 'connecting', 'online', 'needs_pairing', 'rejected', 'host_stopped',
+  'idle', 'connecting', 'online', 'needs_pairing', 'rejected', 'incompatible', 'host_stopped',
   'offline_wait', 'background_unavailable',
   // runtime 消息类型
   'claim_pair', 'clear_credential', 'install_from_url', 'ui_lang', 'log_clear',
@@ -57,7 +57,7 @@ const usedTextKeys = [...used].filter(([k]) => !NOT_TEXT.has(k)).map(([k]) => k)
 
 // 动态拼出来的键：状态名来自 channel 的状态机，源码里没有完整字面量。
 const DYNAMIC_STATUS = [
-  'idle', 'connecting', 'online', 'needs_pairing', 'rejected', 'host_stopped',
+  'idle', 'connecting', 'online', 'needs_pairing', 'rejected', 'incompatible', 'host_stopped',
   'offline_wait', 'background_unavailable',
 ].map((s) => `status_${s}`);
 

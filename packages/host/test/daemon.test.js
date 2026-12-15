@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createDaemon } from '../src/daemon.js';
+import { HOST_VERSION, parseVersion } from '../src/protocol.js';
 import WebSocket from 'ws';
 import { once } from 'node:events';
 
@@ -52,7 +53,7 @@ const CAP = {
   contract: { params: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] }, returns: null },
 };
 
-async function pairedExecutor(daemon, { name = 'chrome', capabilities = [CAP], concurrency = 4 } = {}) {
+async function pairedExecutor(daemon, { name = 'chrome', capabilities = [CAP], concurrency = 4, version = HOST_VERSION, includeVersion = true } = {}) {
   const token = daemon.createPairToken();
   // 用户在配对页确认
   const page = await openWs(daemon.port, `http://127.0.0.1:${daemon.port}`);
@@ -64,10 +65,14 @@ async function pairedExecutor(daemon, { name = 'chrome', capabilities = [CAP], c
   ws.send(JSON.stringify({ type: 'pair', token, browser: 'chrome', name }));
   const paired = await nextMsg(ws);
   assert.equal(paired.type, 'paired');
-  ws.send(JSON.stringify({ type: 'hello', credential: paired.credential, capabilities, concurrency }));
-  assert.equal((await nextMsg(ws)).type, 'hello_ok');
+  const helloMsg = { type: 'hello', credential: paired.credential, capabilities, concurrency };
+  if (includeVersion) helloMsg.version = version;
+  ws.send(JSON.stringify(helloMsg));
+  let hello;
+  if (includeVersion && version === HOST_VERSION) { hello = await nextMsg(ws); assert.equal(hello.type, 'hello_ok'); }
+  else hello = await nextMsg(ws);
   page.close();
-  return { ws, credential: paired.credential, name: paired.name };
+  return { ws, credential: paired.credential, name: paired.name, paired, hello };
 }
 
 test('完整配对流程：页面确认 → 扩展认领 → hello 上线', async (t) => {
@@ -235,7 +240,7 @@ test('执行中掉线：宽限期内重连补交结果则成功', async (t) => {
   ws.close(); // 掉线
   await new Promise((r) => setTimeout(r, 100));
   const ws2 = await openWs(daemon.port);
-  ws2.send(JSON.stringify({ type: 'hello', credential, capabilities: [CAP] }));
+  ws2.send(JSON.stringify({ type: 'hello', credential, version: HOST_VERSION, capabilities: [CAP] }));
   await nextMsg(ws2);
   ws2.send(JSON.stringify({ type: 'result', id: invoke.id, result: { late: true } }));
   assert.deepEqual(await p, { ok: true, result: { late: true } });
@@ -263,7 +268,7 @@ test('unpair：凭据失效，重连被拒', async (t) => {
   const { credential, name } = await pairedExecutor(daemon);
   assert.equal(daemon.unpair(name), true);
   const ws = await openWs(daemon.port);
-  ws.send(JSON.stringify({ type: 'hello', credential, capabilities: [] }));
+  ws.send(JSON.stringify({ type: 'hello', credential, version: HOST_VERSION, capabilities: [] }));
   assert.equal((await nextMsg(ws)).type, 'hello_rejected');
   ws.close();
 });
@@ -342,4 +347,147 @@ test('调用已停用的能力：说"已停用"，不是"没有这个能力"', a
   // 真的不存在的能力，仍然说"没有提供"
   const none = await daemon.runCapability('nope', {});
   assert.match(none.error.message, /没有已连接执行器提供能力/);
+});
+
+// ---- 版本兼容（ADR-0019）----
+
+function versionWith(patchDelta = 0, minorDelta = 0, majorDelta = 0) {
+  const v = parseVersion(HOST_VERSION);
+  return `${v.major + majorDelta}.${v.minor + minorDelta}.${Math.max(0, v.patch + patchDelta)}`;
+}
+
+test('握手：paired / hello_ok 带 hostVersion（不再有 protocol），status 记录扩展版本与兼容状态', async (t) => {
+  const daemon = await startDaemon(t);
+  const { paired, hello } = await pairedExecutor(daemon);
+  assert.equal(paired.type, 'paired');
+  assert.equal(paired.hostVersion, HOST_VERSION);
+  assert.equal('protocol' in paired, false);
+  assert.equal(hello.type, 'hello_ok');
+  assert.equal(hello.hostVersion, HOST_VERSION);
+  assert.equal('protocol' in hello, false);
+  const [s] = daemon.status();
+  assert.equal(s.online, true);
+  assert.equal(s.extensionVersion, HOST_VERSION);
+  assert.equal(s.compatible, true);
+  assert.equal(s.incompatibleReason, null);
+});
+
+test('版本兼容：主/次版本一致即兼容（patch 可不同）', async (t) => {
+  const daemon = await startDaemon(t);
+  const { hello } = await pairedExecutor(daemon, { version: versionWith(7) });
+  assert.equal(hello.type, 'hello_ok');
+  const [s] = daemon.status();
+  assert.equal(s.online, true);
+  assert.equal(s.compatible, true);
+  assert.equal(s.extensionVersion, versionWith(7));
+});
+
+test('版本不兼容：发 incompatible（不是 hello_rejected）、关闭连接、status 给出原因', async (t) => {
+  const daemon = await startDaemon(t);
+  const bad = versionWith(0, 1);
+  const { ws, paired, hello } = await pairedExecutor(daemon, { version: bad });
+  // 配对不额外拦截：paired 照常返回新凭据与宿主版本
+  assert.equal(paired.type, 'paired');
+  assert.equal(hello.type, 'incompatible');
+  assert.equal(hello.hostVersion, HOST_VERSION);
+  assert.equal(hello.extensionVersion, bad);
+  await new Promise((r) => setTimeout(r, 50));
+
+  const [s] = daemon.status();
+  assert.equal(s.online, false);
+  assert.equal(s.compatible, false);
+  assert.equal(s.extensionVersion, bad);
+  assert.match(s.incompatibleReason, new RegExp(`扩展版本 ${bad.replace(/\./g, '\\.')}`));
+  assert.match(s.incompatibleReason, new RegExp(`宿主版本 ${HOST_VERSION.replace(/\./g, '\\.')}`));
+  assert.match(s.incompatibleReason, /主版本和次版本一致/);
+  ws.close();
+});
+
+test('版本不兼容：缺少 version（旧扩展）或格式非法一律不兼容，凭据仍保留', async (t) => {
+  const daemon = await startDaemon(t);
+  // 旧扩展：hello 不带 version
+  const a = await pairedExecutor(daemon, { includeVersion: false });
+  assert.equal(a.hello.type, 'incompatible');
+  assert.equal(a.hello.extensionVersion, '');
+  assert.match(daemon.status()[0].incompatibleReason, /扩展版本未上报/);
+  assert.equal(daemon.state.credentials.has(a.credential), true, '不兼容不得删除凭据');
+
+  // 格式非法
+  const b = await pairedExecutor(daemon, { name: 'firefox', version: 'v1.2' });
+  assert.equal(b.hello.type, 'incompatible');
+  assert.equal(daemon.status().find((e) => e.name === 'firefox').compatible, false);
+});
+
+test('不兼容执行器：run / list / describe 报 EXECUTOR_INCOMPATIBLE', async (t) => {
+  const daemon = await startDaemon(t);
+  const bad = versionWith(0, 0, 1);
+  await pairedExecutor(daemon, { version: bad });
+  assert.equal(daemon.state.executors.get('chrome').compatible, false);
+
+  const listR = await daemon.capabilityList();
+  assert.equal(listR.ok, false);
+  assert.equal(listR.error.code, 'EXECUTOR_INCOMPATIBLE');
+  assert.match(listR.error.message, /主版本和次版本一致/);
+
+  const runR = await daemon.runCapability('get-item', { id: 'a' });
+  assert.equal(runR.ok, false);
+  assert.equal(runR.error.code, 'EXECUTOR_INCOMPATIBLE');
+
+  const targeted = await daemon.runCapability('get-item', { id: 'a' }, 'chrome');
+  assert.equal(targeted.ok, false);
+  assert.equal(targeted.error.code, 'EXECUTOR_INCOMPATIBLE');
+
+  const desc = await daemon.describeCapabilities(['get-item', 'nope']);
+  assert.equal(desc.length, 2);
+  for (const item of desc) {
+    assert.equal(item.ok, false);
+    assert.equal(item.error.code, 'EXECUTOR_INCOMPATIBLE');
+  }
+});
+
+test('不兼容并存兼容执行器：list 照常、按名字调用报不兼容、无名字调用走兼容执行器', async (t) => {
+  const daemon = await startDaemon(t);
+  const { ws: chromeWs } = await pairedExecutor(daemon, { name: 'chrome' });
+  await pairedExecutor(daemon, { name: 'firefox', version: versionWith(0, 1), capabilities: [CAP] });
+
+  const listR = await daemon.capabilityList();
+  assert.equal(listR.ok, true);
+  assert.equal(listR.result.length, 1);
+
+  const targeted = await daemon.runCapability('get-item', { id: 'a' }, 'firefox');
+  assert.equal(targeted.ok, false);
+  assert.equal(targeted.error.code, 'EXECUTOR_INCOMPATIBLE');
+
+  // 无 --browser 时由兼容的 chrome 提供并执行
+  const invP = nextMsg(chromeWs);
+  const runP = daemon.runCapability('get-item', { id: 'a' });
+  const invoke = await invP;
+  assert.equal(invoke.type, 'invoke');
+  chromeWs.send(JSON.stringify({ type: 'result', id: invoke.id, result: 'ok' }));
+  assert.deepEqual(await runP, { ok: true, result: 'ok' });
+
+  // chrome 掉线后只剩不兼容执行器：list 报不兼容而不是空数组
+  chromeWs.close();
+  await new Promise((r) => setTimeout(r, 50));
+  const after = await daemon.capabilityList();
+  assert.equal(after.ok, false);
+  assert.equal(after.error.code, 'EXECUTOR_INCOMPATIBLE');
+});
+
+test('不兼容执行器重连兼容版本后恢复 online', async (t) => {
+  const daemon = await startDaemon(t);
+  const bad = versionWith(0, 1);
+  const { credential } = await pairedExecutor(daemon, { version: bad });
+  assert.equal(daemon.status()[0].online, false);
+
+  const ws = await openWs(daemon.port);
+  ws.send(JSON.stringify({ type: 'hello', credential, version: HOST_VERSION, capabilities: [CAP], concurrency: 4 }));
+  const hello = await nextMsg(ws);
+  assert.equal(hello.type, 'hello_ok');
+  const [s] = daemon.status();
+  assert.equal(s.online, true);
+  assert.equal(s.compatible, true);
+  assert.equal(s.incompatibleReason, null);
+  assert.equal(s.extensionVersion, HOST_VERSION);
+  ws.close();
 });
