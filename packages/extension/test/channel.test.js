@@ -235,11 +235,17 @@ test('手动重连在加速重连窗口内也如实显示 connecting', (t) => {
 test('宿主不在时不会卡在 connecting：失败后转入 offline_wait 并且继续重试', async (t) => {
   const port = await freePort();
   const states = [];
+  const wsAtOffline = [];
   // 这里必须用运行时的内置 WebSocket（undici），不能用测试里的 ws 包：ws 在连接失败后
   // 会补发 close，浏览器不会。用 ws 测这件事永远是绿的，等于没测。
   const client = new ChannelClient({
     port, storage: memoryStorage({ credential: { id: 'x', token: 'y' } }), WebSocketImpl: globalThis.WebSocket, browser: 'chrome',
-    onStatus: (s) => states.push(s),
+    onStatus: (s) => {
+      states.push(s);
+      // 取"正处于 offline_wait 这一刻"的 ws：等下一轮 connecting 开始后 this.ws 已指向新
+      // socket，那时再看 null 会随机红（实测约三分之一）——断言点要放在失败刚收场那里。
+      if (s === 'offline_wait') wsAtOffline.push(client.ws);
+    },
   });
   t.after(() => client.stop());
 
@@ -247,7 +253,9 @@ test('宿主不在时不会卡在 connecting：失败后转入 offline_wait 并�
   // 至少两轮 connecting——说明第一次失败后确实又试了，而不是停在那儿
   await waitFor(() => states.filter((s) => s === 'connecting').length >= 2, 6000);
   assert.ok(states.includes('offline_wait'), `失败后必须退出 connecting，实际状态序列：${states.join(' → ')}`);
-  assert.equal(client.ws, null, '失败的连接不能留在 this.ws 上，否则下次 connect 的 onclose 全被去重吃掉');
+  assert.ok(wsAtOffline.length >= 1, '应当至少经历过一次 offline_wait');
+  for (const ws of wsAtOffline)
+    assert.equal(ws, null, '失败的连接不能留在 this.ws 上，否则下次 connect 的 onclose 全被去重吃掉');
 });
 
 // 退避上限和 CLI 的冷启动等待是一对必须配套的数字：封顶大于等待预算时，
