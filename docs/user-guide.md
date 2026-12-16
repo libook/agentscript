@@ -1,6 +1,10 @@
 # AgentScript 用户指南
 
-让 Agent 以受控方式在浏览器页面上执行你预先批准的脚本。核心安全模型：**代码只经你人工批准进入系统；Agent 的调用通道里只有"能力名 + JSON 参数"，永远没有代码。**
+**安全地将任何网站转换成 Agent 可调用的工具。**
+
+让 Agent 以受控方式在浏览器页面上执行你预先批准的脚本。核心安全模型：**代码只经你人工批准进入系统；Agent 的调用通道里只有"能力名 + JSON 参数"，永远没有代码。** 安全来自人工批准和平台强制的边界：脚本只能在你批准的站点范围（`@match`/`@exclude`）、方法白名单（`@methods`）与当前页同源内工作。
+
+> **项目状态：开发预览，尚未正式发布。** 目前没有通过 npm 仓库分发，也没有上架 Chrome/Edge/Firefox 扩展商店；本指南的安装方式都是从源码构建并在浏览器中加载解压扩展。`npm install`、`npm link -w @agentscript/host` 只在源码根目录有效（安装本仓库依赖、链接本地工作区命令，不是从 npm 仓库安装已发布包）。
 
 架构决策见 `docs/adr/`，术语见 `GLOSSARY.md`。
 
@@ -8,14 +12,18 @@
 
 ### 1. 桌面端（宿主 + CLI）
 
+在源码根目录执行：
+
 ```bash
 npm install
-npm link -w @agentscript/host   # 使 agentscript 命令全局可用
+npm link -w @agentscript/host   # 把本地工作区链接为全局 agentscript 命令
 ```
 
 任何 `agentscript` 命令都会自动拉起本地守护进程（仅监听 127.0.0.1:19420）。状态目录 `~/.agentscript/`（凭据、日志）。
 
 ### 2. 浏览器扩展（执行器）
+
+在源码根目录构建：
 
 ```bash
 npm run build -w @agentscript/extension
@@ -27,7 +35,7 @@ npm run build -w @agentscript/extension
 
 **打开选项页**（安装脚本、看连接状态、改并发都在这里）——三种方式任选：
 
-- **点工具栏的 AgentScript 图标**（蓝底三条线）。图标被收进「扩展」面板时，右键选「固定到工具栏」；
+- **点工具栏的 AgentScript 图标**（黑色孔径形标志，带极细白描边）。图标被收进「扩展」面板时，右键选「固定到工具栏」；
 - **首次安装会自动弹开一次**选项页；
 - Chrome/Edge：`chrome://extensions` → AgentScript 详情 → 「扩展程序选项」；Firefox：`about:addons` → AgentScript Executor → 「首选项」。
 
@@ -322,7 +330,7 @@ npm run build -w @agentscript/extension
 ```
 
 **选项页显示「等待重连（宿主未启动？）」。**
-宿主由 CLI 拉起，跑任意一条命令即可：`agentscript status`。之后执行器通常 5 秒内连上（退避封顶 5s）。若浏览器把扩展的后台页挂起了（Firefox 的事件页、Chrome 的 Service Worker 都会），重连定时器随页面一起消失，只剩 `alarms` 心跳能把它叫醒——这条兜底是分钟级的：解包加载约 30 秒一轮，商店版被钳到 1 分钟以上。嫌慢就点一下工具栏里的 AgentScript 图标，立刻唤醒。
+宿主由 CLI 拉起，跑任意一条命令即可：`agentscript status`。之后执行器通常 5 秒内连上（退避封顶 5s）。若浏览器把扩展的后台页挂起了（Firefox 的事件页、Chrome 的 Service Worker 都会），重连定时器随页面一起消失，只剩 `alarms` 心跳能把它叫醒——这条兜底是分钟级的：解包加载约 30 秒一轮，以后上架商店的版本会被钳到 1 分钟以上。嫌慢就点一下工具栏里的 AgentScript 图标，立刻唤醒。
 
 **`agentscript run` 报 `CAPABILITY_NOT_FOUND`。**
 先 `agentscript list` 确认扩展里装了对应脚本、没有被停用；再 `agentscript describe <id>` 看它的入口和参数。脚本是否覆盖目标站点由描述负责说明——`list` 与 `describe` 都不返回 `@match`。宿主不缓存脚本清单，离线执行器不提供任何能力。

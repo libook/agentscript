@@ -1,7 +1,7 @@
 ---
 name: agentscript-cli
 label: AgentScript 页面操作
-description: 通过 agentscript 命令行让 Agent 以受控方式使用用户浏览器里的页面：发现并调用已安装的能力读取或操作页面，以及把用户的需求写成新的 .agent.js 脚本并校验。
+description: 安全地将任何网站转换成 Agent 可调用的工具：通过 agentscript 命令行让 Agent 以受控方式使用用户浏览器里的页面——发现并调用已安装的能力读取或操作页面，以及把用户的需求写成新的 .agent.js 脚本并校验。
 disable-model-invocation: true
 metadata:
   author: lidyt@dcits.com
@@ -10,7 +10,7 @@ metadata:
 
 # AgentScript 页面操作
 
-`agentscript` 让 Agent 操作用户真实浏览器里的页面。它的安全模型只有一条：**代码只经用户人工批准进入系统，Agent 的调用通道里永远只有「能力名 + JSON 参数」**。因此：
+**安全地将任何网站转换成 Agent 可调用的工具。** `agentscript` 让 Agent 操作用户真实浏览器里的页面。它的安全模型只有一条：**代码只经用户人工批准进入系统，Agent 的调用通道里永远只有「能力名 + JSON 参数」**。因此：
 
 - 你不能在浏览器里凭空执行任意代码；能做的只有用户已安装的能力。
 - 你不能替用户批准安装脚本；安装始终由用户在浏览器扩展的选项页确认。

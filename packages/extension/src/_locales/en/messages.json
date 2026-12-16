@@ -1,7 +1,7 @@
 {
   "app_title": { "message": "AgentScript Executor" },
   "ext_name": { "message": "AgentScript" },
-  "ext_description": { "message": "Let agents run scripts you approved on pages in your browser, under your control." },
+  "ext_description": { "message": "Safely turn any website into tools an Agent can call: let an Agent run approved scripts on pages, within the scope and permissions you set." },
 
   "tab_scripts": { "message": "Scripts" },
   "tab_tasks": { "message": "Tasks" },
@@ -221,7 +221,7 @@
   "settings_pack_import": { "message": "Import config pack" },
   "settings_pack_hint": { "message": "A config pack carries no pairing credential and no approvals — whoever imports it must approve each script on their own machine. Approval does not travel with the pack." },
   "settings_about_version": { "message": "Version {version}" },
-  "settings_about_docs": { "message": "User guide" },
+  "settings_about_preview": { "message": "Developer preview — not yet publicly released" },
   "setup_userscripts_unavailable": { "message": "The browser's userScripts API is unavailable — this is the platform capability the executor needs, unrelated to the script format. Chrome/Edge 138+: enable \"Allow User Scripts\" on the extension details page; older versions: enable developer mode. Firefox: allow user scripts in the extension's permissions." },
 
   "editor_title_edit": { "message": "Edit {id}" },

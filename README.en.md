@@ -1,0 +1,154 @@
+# AgentScript
+
+<img src="packages/extension/src/icons/icon-128.png" alt="AgentScript icon" width="72" align="right">
+
+English | [简体中文](README.md)
+
+**Safely turn any website into tools an Agent can call.**
+
+AgentScript lets you turn pages of websites you use into small scripts (`*.agent.js`). Once you approve a script, it is installed into the browser extension; an Agent invokes it through a local CLI by capability id plus JSON parameters — the script reads or operates on the page in a temporary tab, then the tab closes. Code enters the system only through your approval, and the Agent's call channel never carries code.
+
+> **Project status: developer preview, not yet publicly released.** AgentScript is not distributed through the npm registry or the Chrome/Edge/Firefox extension stores yet; this repository is the only source. Every `npm` command below runs in the **repository root**: `npm install` only installs this repository's dependencies, and `npm link -w @agentscript/host` links the local workspace as a global `agentscript` command — it does not install a published package from npm.
+
+## Security model
+
+- **Code enters only through human approval.** Local file import, direct install from a URL, and config pack import all require you to confirm in an approval card or batch approval list; no "approved" state is stored. Code you write or edit yourself in the editor is authorized on save.
+- **The call channel carries only a capability id and JSON parameters.** An Agent cannot execute arbitrary code out of thin air and cannot approve installations for you; it can only invoke capabilities you have installed and enabled.
+- **Platform-enforced boundaries**:
+  - **Site match / site exclude**: `@match` decides which pages a script may be injected into, and `@exclude` carves out exceptions. Entry rendering, the actual tab URL before injection, and `location.href` after injection are all checked against the same rules.
+  - **Method whitelist**: `@methods` controls which HTTP methods a script may use (by default only `GET` and `HEAD`; once declared it is the complete whitelist).
+  - **Same-origin network boundary**: requests made by the script itself may only target the current page's origin (matching scheme, host, and effective port). Cross-origin requests or undeclared methods are rejected before being sent (`PERMISSION_DENIED`), and scripts cannot relax this boundary through metadata.
+  - **Disposable tab per invocation**: each call opens a fresh tab, runs, and closes; scripts share no state.
+- **Auditable approval**: the approval card shows the site scope, exclusions, methods, and full code; when overwriting an existing script it additionally shows a field-by-field metadata comparison and a line-level diff of the script body. `list` / `describe` never expose `@match`/`@exclude`/`@methods` to the Agent. The invocation log is written by the executor and cannot be altered by the Agent.
+- **Not a sandbox against deliberately malicious code**: the network boundary covers common request entry points, but you should still read the full code when approving. See [ADR-0021](docs/adr/0021-script-network-boundary-and-method-whitelist.md).
+
+## Components
+
+| Component | Location | Responsibility |
+|---|---|---|
+| Host | `packages/host` | Local daemon + CLI. Any `agentscript` command starts the daemon automatically (bound to `127.0.0.1:19420` only); it stores no scripts and caches no contracts. |
+| Executor | `packages/extension` | Browser extension (Chrome/Edge 135+, Firefox 136+, one codebase). The sole keeper and runner of scripts. |
+| Core | `packages/core` | `.agent.js` parsing, `@match`/`@exclude` pattern validation, parameter validation (interpreted, CSP-safe, no `eval`). |
+
+## Quick start (from source)
+
+Requirements: Node.js 22+, Chrome/Edge 135+ or Firefox 136+. Run these commands in the repository root:
+
+```bash
+npm install
+npm link -w @agentscript/host        # links the local workspace as a global `agentscript` command
+npm run build -w @agentscript/extension
+```
+
+1. **Load the extension**
+   - Chrome/Edge: `chrome://extensions` → enable Developer mode → "Load unpacked" → select `packages/extension/dist/chrome`. On **138+**, also enable **"Allow User Scripts"** on the extension details page.
+   - Firefox: `about:debugging` → "Load Temporary Add-on" → select `packages/extension/dist/firefox/manifest.json`, and allow "User Scripts" in the extension permissions.
+2. **Pair (once)**: run `agentscript pair`, then open the printed link (valid for 5 minutes) in the browser with the extension and click "Confirm connection".
+3. **Install scripts**: open the extension options page and pick `.agent.js` files from `examples/` (multi-select opens the batch approval list), or import `examples/config-pack-demo.json` to load all eight demo scripts at once — approval is still a manual checkbox.
+4. **Try it** (built-in demo site, no external website needed):
+
+```bash
+npm run demo                                                     # listens on http://127.0.0.1:8787
+# in another terminal:
+agentscript list                                                # capability list: only id and description
+agentscript describe agentscript-examples/get-item              # fetch contract: params, returns, entry
+agentscript run list-items                                      # {"ok":true,"result":{"ids":["apple","pear","plum"]}}
+agentscript run get-item --params '{"id":"apple"}'               # read a page
+agentscript run submit-note --params '{"note":"first note"}'     # write operation
+curl http://127.0.0.1:8787/api/notes                             # verify the write reached the site
+```
+
+For full installation steps, script format, approval, invocation log, tasks page, and error codes, see the [User guide](docs/user-guide.md) (currently in Chinese).
+
+## Writing a capability
+
+One capability = one `.agent.js` file: metadata block → `@schema` block → script body.
+
+```js
+// ==AgentScript==
+// @name        get-item
+// @namespace   agentscript-examples
+// @description 读取演示站点单个条目的标题与价格
+// @version     1.0.0
+// @match       http://127.0.0.1/*
+// @entry       http://127.0.0.1:8787/items/{{id}}
+// @timeout     30
+// ==/AgentScript==
+/* @schema
+{
+  "params": {
+    "type": "object",
+    "properties": { "id": { "type": "string", "description": "Item id from list-items" } },
+    "required": ["id"],
+    "additionalProperties": false
+  },
+  "returns": {
+    "type": "object",
+    "properties": { "id": { "type": "string" }, "title": { "type": "string" } },
+    "required": ["id", "title"]
+  }
+}
+*/
+({
+  assertCompatible() {
+    // Runs before every call to confirm the page structure still matches; must explicitly return true
+    if (!document.querySelector('h1.title')) throw new Error('No h1.title: possibly redirected or missing item');
+    return true;
+  },
+  async run(params) {
+    const title = document.querySelector('h1.title');
+    return { id: params.id, title: title.textContent.trim() };
+  },
+})
+```
+
+Metadata tags: `@name` (required), `@namespace` (identity = namespace + name), `@description` (the only signal in `list`), `@version` (display only), `@match` (required, repeatable, optional port), `@exclude` (repeatable; same syntax as `@match`), `@methods` (optional; default `GET, HEAD`), `@entry` (required; URL template with `{{param}}` placeholders), `@timeout` (seconds, default 30), `@visible` (foreground tab when `true`).
+
+- The script body is either a function expression `async (params) => ...` or an object `({ assertCompatible?, run })`.
+- The compatibility assertion `assertCompatible` runs before `run`; only a strict `await assertCompatible(params) === true` lets `run` proceed. Otherwise the call ends with `PAGE_INCOMPATIBLE`, the body does not run, the tab closes immediately, and there is no automatic retry.
+- Scripts can only reach the current page's origin and are bound by `@methods`; the return value must be JSON-serializable and at most 1 MiB.
+- Validate locally before installing: `agentscript validate path/to/script.agent.js` (no host, no install; reports error code and line).
+
+Agent-facing guidance for authoring and calling scripts lives in [`skills/agentscript-cli`](skills/agentscript-cli/SKILL.md).
+
+## CLI at a glance
+
+Every command writes a single-line JSON to stdout: `{"ok":true,"result":...}` or `{"ok":false,"error":{"code","message"}}`; exit codes `0` success / `1` capability error / `2` system error.
+
+| Command | Purpose |
+|---|---|
+| `agentscript list [keywords...] [--full]` | Capability list (by default only `id` and `description`) |
+| `agentscript describe <id...>` | Fetch capability contracts (params, returns, entry, timeout), item by item |
+| `agentscript run <id> --params '<json>' [--browser <name>]` | Invoke a capability |
+| `agentscript validate <file>` | Validate a `.agent.js` locally without starting the host |
+| `agentscript pair` / `unpair <name>` | Create a pairing link / revoke pairing |
+| `agentscript status` | Executor connections and queue (does not start the host) |
+| `agentscript tasks` / `cancel <id...>` / `cancel --queued` | Inspect/cancel invocations, clear queued items (does not start the host) |
+| `agentscript stop` | Stop the host daemon (the next real call starts it again) |
+
+Key error codes: `PERMISSION_DENIED` (request outside the origin boundary or undeclared method), `URL_MISMATCH`, `PAGE_NAVIGATED`, `PAGE_INCOMPATIBLE`, `TIMEOUT`, `SCRIPT_ERROR`, `RESULT_TOO_LARGE`, `INVOCATION_CANCELLED`, `EXECUTOR_OFFLINE`, `EXECUTOR_INCOMPATIBLE`, `CAPABILITY_NOT_FOUND`. See [User guide · Error codes](docs/user-guide.md#错误码) for the full table.
+
+## Documentation
+
+- [User guide](docs/user-guide.md) (Chinese): installation, script format, approval and batch approval, script library, config packs, invocation log, tasks page, error codes, troubleshooting, known limits
+- [Glossary](GLOSSARY.md) (Chinese): precise meanings of capability, script, approval, invocation log, site match, and more
+- [Architecture decision records](docs/adr/): ADR-0001 to ADR-0021 (code/call separation, pairing channel, ephemeral pages, CSP-safe parsing, approval as an event, version compatibility, cancellation, network permissions, and more)
+- [`skills/agentscript-cli`](skills/agentscript-cli/SKILL.md): skill for Agents (calling flow and script authoring rules)
+- [CHANGELOG](CHANGELOG.md): release history
+
+## Development
+
+```bash
+npm test        # all workspace tests (core / extension / host)
+npm run demo    # start the local demo site on 127.0.0.1:8787
+```
+
+Tests live next to the code in `packages/*/test/`; installable sample scripts are in `examples/`. The extension build output in `packages/extension/dist/` is git-ignored; rebuild with `npm run build -w @agentscript/extension`.
+
+## Known limits
+
+- Safari is not supported yet (planned for v2); Edge shares Chromium and has not been verified separately.
+- Background tab timers are throttled by browsers to roughly 1 second; set `@visible true` for scripts that are timing-sensitive or rely on page timers.
+- Scripts run in an isolated world with DOM access and same-origin requests only; there are no GM_* APIs, no cross-origin requests, and no access to page JS variables.
+- Single-page capabilities: a full-page navigation during execution interrupts the script; multi-page flows are chained by the Agent across several capabilities.
+- Host and extension require matching major and minor versions (patch may differ); on mismatch the extension keeps its credentials and enters the `incompatible` state — update either side to recover.

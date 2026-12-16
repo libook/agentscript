@@ -29,7 +29,6 @@ const t = (key, subs) => i18n.t(key, subs);
 
 const LOG_PAGE = 200;
 const PAIR_URL = 'http://127.0.0.1:19420/pair';
-const DOCS_URL = 'https://github.com/agentscript/agentscript';
 
 let i18n;
 let lastStatus = null;      // { state, queue, executor }
@@ -1614,7 +1613,6 @@ window.addEventListener('beforeunload', (e) => {
   const version = api.runtime.getManifest?.().version ?? '—';
   $('appVersion').textContent = version;
   $('aboutVersion').textContent = t('settings_about_version', { version });
-  $('aboutDocs').href = DOCS_URL;
 
   await checkSetup();
   const legacyResetAt = await store.takeLegacyResetNotice();
