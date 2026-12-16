@@ -1,12 +1,18 @@
 // 构建：esbuild 打包 background/options/pair-listener，复制 manifest 与 html。
 // 产物 dist/chrome 与 dist/firefox（manifest 差异：userScripts 权限位置、background 形态）。
 import esbuild from 'esbuild';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const src = path.join(root, 'src');
+
+// 图标：由 src/icons/ 下的 SVG 重新栅格化各尺寸 PNG（16/32px 用简化版 icon-small.svg，
+// 48px 及以上用完整版 icon.svg；manifest 只接受 PNG，图标源是 SVG）。
+// 这样改了 SVG 之后直接 build 就是一致的，不会出现 PNG 还是旧的。
+execFileSync(process.execPath, [path.join(root, 'scripts', 'make-icons.mjs')], { stdio: 'inherit' });
 
 for (const target of ['chrome', 'firefox']) {
   const out = path.join(root, 'dist', target);

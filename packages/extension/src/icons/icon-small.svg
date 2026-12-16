@@ -1,0 +1,16 @@
+<!-- 16/32px 专用光学简化版：仅删去左半图形内部的镂空子路径，其余（外轮廓、右半、
+     纯黑填充、0.75 白描边、clipPath 内侧裁剪、viewBox 铺满）与 icon.svg 完全一致。
+     小尺寸下内孔与壁厚会被抗锯齿和白边糊掉（16px 约 2.3px、32px 约 4.6px）；
+     浏览器工具栏在高 DPI 缩放下会取 32px 资源，所以 16/32px 都用实心剪影。 -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="2 4 28 24" width="32" height="32" preserveAspectRatio="none">
+  <defs>
+    <clipPath id="glyph">
+      <path clip-rule="evenodd" d="M14 4 H8 A6 6 0 0 0 2 10 V22 A6 6 0 0 0 8 28 H14 V20 L18 16 L14 12 Z"/>
+      <path clip-rule="evenodd" d="M18 4 H30 V28 H18 V22 L24 16 L18 10 Z"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#glyph)">
+    <path fill="#000000" stroke="#FFFFFF" stroke-width="0.75" d="M14 4 H8 A6 6 0 0 0 2 10 V22 A6 6 0 0 0 8 28 H14 V20 L18 16 L14 12 Z"/>
+    <path fill="#000000" stroke="#FFFFFF" stroke-width="0.75" d="M18 4 H30 V28 H18 V22 L24 16 L18 10 Z"/>
+  </g>
+</svg>
