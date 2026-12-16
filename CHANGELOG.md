@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.1 — 2026-12-16
+
+### 新增
+
+- **中英文两套 README**：新增 `README.md`（简体中文）与 `README.en.md`（English，顶部互链），写清项目定位、安全模型、组件组成、从源码构建的快速开始、能力示例、CLI 速览与常见错误码、文档索引与已知边界。
+- **新品牌图标与 SVG 图标构建流程**：`packages/extension/src/icons/icon.svg` 统一决定样式（纯黑填充、极细白色内描边 `stroke-width="0.75"`、`clipPath` 内侧裁剪、`viewBox` 铺满正方形）。`scripts/make-icons.mjs` 解析 SVG 并按 16/32/48/96/128 各尺寸独立超采样栅格化成 PNG，`build.js` 构建前自动执行；16/32px 使用去掉左半内孔的简化版 `icon-small.svg`（高 DPI 缩放下浏览器工具栏会取 32px 资源），48px 及以上保留完整孔径图形。
+
+### 变更
+
+- **项目定位与开发预览口径**：以“安全地将任何网站转换成 Agent 可调用的工具”为统一宣传语，更新 `GLOSSARY.md`、`docs/user-guide.md`、`.scratch/agentscript/spec.md`、`skills/agentscript-cli/SKILL.md` 与扩展中英文 `ext_description`；文档明确“开发预览，尚未正式发布”，`npm install` / `npm link` 均指在源码根目录操作。
+- **扩展选项页「关于」区**：移除指向不存在仓库的文档死链（`settings_about_docs`），改为显示版本号与「开发预览版，尚未正式发布」（`settings_about_preview`）。
+
 ## 0.6.0 — 2026-12-15
 
 ### 新增
