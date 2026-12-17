@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### 新增
+
+- **宿主最后一公里分发**（ADR-0025 / ADR-0026）：skill 保持纯文本入口（`SKILL.md` + `references/` + `scripts/`，不含二进制）；解析脚本 `scripts/agentscript.sh` / `scripts/agentscript.ps1` 按 `AGENTSCRIPT_BIN` → `PATH` → 各平台标准安装位置查找宿主并原样转发命令，找不到时输出 `HOST_NOT_INSTALLED`（退出码 2）与安装指引，不下载、不安装、不修改 `PATH`。Windows x64 首发安装位置为 `%LOCALAPPDATA%\Programs\AgentScript\agentscript.exe`（兼容 `%ProgramFiles%\AgentScript\agentscript.exe`），解析脚本预留 macOS（`/usr/local/bin`、`/opt/homebrew/bin`）与 Linux（`~/.local/bin`、`/usr/local/bin`、`/usr/bin`）路径。
+- **首次安装与升级载体**：新增 `skills/agentscript/scripts/install.ps1`，只做「从 GitHub Releases 下载 `agentscript-windows-x64-setup.exe` → 按 `SHA256SUMS` 校验 → 运行安装器」；`SKILL.md` 要求 Agent 先用用户语言解释并取得明确同意才可代为执行，并说明安装包尚未签名、SmartScreen 需「更多信息 → 仍要运行」。`SKILL.md` 更新至 skill 文档版本 1.1.0，补充调用方式与 `HOST_NOT_INSTALLED` 处置；`references/call.md` 错误码表新增 `HOST_NOT_INSTALLED`。`agentscript upgrade` 子命令留待发布校验链阶段实现。
+- **扩展选项页安装引导**：宿主不可达（扩展无法区分未安装与未运行）时，状态区按当前系统显示下载入口（Windows 指向 Windows x64 安装包，其他系统指向发布页）与三步安装说明，并说明装好后自动重连、无需重新配对；扩展本身不下载或安装宿主。新增中英文文案，`options-dom.test.js` 增加护栏。
+- **社区健康文件与仓库元数据**：新增 `CONTRIBUTING.md`（含技术导向的「讨论与评审」约定，不设 `CODE_OF_CONDUCT.md`）、`SECURITY.md`（GitHub 私密漏洞报告入口，支持最新 0.7.x 预发布）、`MAINTAINERS.md`、`.github/ISSUE_TEMPLATE/`（bug / feature 表单与 config）、`.github/PULL_REQUEST_TEMPLATE.md`；根 `package.json`、`packages/core/package.json`、`packages/extension/package.json` 与 `crates/host/Cargo.toml` 补充 `license: MIT` 与仓库地址。`LICENSE` 版权人写 `AgentScript contributors`。
+- **第三方软件声明**：新增 `scripts/third-party-notices.mjs` 与 `npm run notices`，从 `cargo metadata`（宿主 normal 运行时依赖，覆盖全部目标平台）与 `package-lock.json`（扩展打包依赖，排除一方包 `@agentscript/core` 与仅测试用的 `ws`）生成 `THIRD_PARTY_NOTICES.md`（去重后的许可证全文，以及缺少独立许可证文件的 `@cfworker/json-schema` 元数据说明）。
+- **发版与版本同步手册**：新增 `docs/agents/releasing.md`，列出所有版本声明文件、锁文件刷新方式、不手改的位置与发版检查清单；`AGENTS.md` 与 `docs/agents/testing.md` 增加对应说明；`GLOSSARY.md` 新增「宿主安装器」「标准安装位置」「解析脚本」词条。
+
+### 变更
+
+- **版本同步护栏扩大**：`crates/host/tests/version.rs` 在原有宿主 crate / `HOST_VERSION` / 根与工作区 `package.json` / 两份扩展 manifest 的基础上，继续校验扩展对 `@agentscript/core` 的 `^X.Y.Z` 依赖范围，以及 `package-lock.json` 的根与工作区版本条目。
+- **文档**：README（中英文）与 `docs/user-guide.md` 补充正式分发后的安装方式、路径表、SmartScreen 提示、skill 安装与扩展侧引导、`HOST_NOT_INSTALLED` 错误码，以及贡献/安全/维护者/第三方声明入口；ADR 索引更新至 0026。
+
 ## 0.7.0 — 2026-12-17
 
 ### 变更

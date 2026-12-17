@@ -8,7 +8,17 @@
 
 AgentScript 让你把常用的网站页面写成小型脚本（`*.agent.js`），经你人工批准后安装进浏览器扩展；Agent 通过本地 CLI 以「能力标识 + JSON 参数」调用这些脚本——在临时标签页里读取或操作页面，随后关闭。代码只经你批准进入系统，Agent 的调用通道里永远没有代码。
 
-> **项目状态：开发预览，尚未正式发布。** 目前没有通过 npm 仓库分发宿主，也没有上架 Chrome/Edge/Firefox 扩展商店；本仓库源码是唯一来源。下文所有命令都在**源码根目录**执行：`npm install` 只安装扩展构建所需的依赖；宿主端是 Rust 单二进制（`crates/host`），用 Cargo 构建或 `cargo install --path crates/host` 安装，运行时不需要 Node.js。
+> **项目状态：开发预览，尚未正式发布。** 目前没有通过 npm 仓库分发宿主，也没有上架 Chrome/Edge/Firefox 扩展商店；本仓库源码是唯一来源。正式分发时的安装形态见[分发与安装（正式发布后）](#分发与安装正式发布后)：skill 只含纯文本入口，宿主通过 Windows x64 安装包装到系统标准位置。当前从源码构建请走[快速开始（从源码构建）](#快速开始从源码构建)。`npm install` 只安装扩展构建所需的依赖；宿主端是 Rust 单二进制（`crates/host`），用 Cargo 构建或 `cargo install --path crates/host` 安装，运行时不需要 Node.js。
+
+## 分发与安装（正式发布后）
+
+面向普通用户的安装不依赖 PATH，也不要求在终端里配置环境；设计见 [ADR-0025](docs/adr/0025-host-last-mile-distribution.md) 与 [ADR-0026](docs/adr/0026-host-install-layout-and-install-upgrade.md)。
+
+1. **安装 skill**：首选使用你所用 Agent 界面自带的 skill 安装功能安装 `skills/agentscript`。Windows 安装器也可选把 skill 注册到通用用户目录 `~/.agents/skills/agentscript`（默认勾选，不覆盖已有同名目录）。skill 只含 `SKILL.md` 与 `sh`/`ps1` 解析脚本，不含二进制。
+2. **安装宿主**：从 [GitHub Releases](https://github.com/libook/agentscript/releases/latest) 下载 Windows x64 安装包 `agentscript-windows-x64-setup.exe` 并运行。首期只支持 Windows x64；安装包**尚未代码签名**，SmartScreen 提示时选「更多信息」→「仍要运行」。默认装到 `%LOCALAPPDATA%\Programs\AgentScript\agentscript.exe`（当前用户，无需管理员）。macOS / Linux 在各自安装包落地前可用 Cargo 安装。
+3. **Agent 调用**：skill 的解析脚本按 `AGENTSCRIPT_BIN` → `PATH` 上的 `agentscript` → 各平台标准安装位置（Windows 另查 `%ProgramFiles%\AgentScript\agentscript.exe`；macOS 为 `/usr/local/bin`、`/opt/homebrew/bin`；Linux 为 `~/.local/bin`、`/usr/local/bin`、`/usr/bin`）查找宿主并原样转发命令，不需要改 PATH。找不到宿主时返回 `HOST_NOT_INSTALLED`（退出码 2）；skill 只有在**征得你明确同意后**才会运行自带的 `scripts/install.ps1` 下载官方安装器、按 `SHA256SUMS` 校验并执行，否则把命令交给你自己运行。
+
+浏览器扩展选项页在宿主不可达时也会按当前系统给出下载入口与三步安装说明；装好后扩展自动重连，无需重新配对。宿主不做后台自动更新，升级由显式执行新安装包完成。
 
 ## 安全模型
 
@@ -32,7 +42,7 @@ AgentScript 让你把常用的网站页面写成小型脚本（`*.agent.js`）�
 
 ## 快速开始（从源码构建）
 
-要求：Rust 工具链（stable）用于构建宿主；Node.js 22+ 用于构建扩展；Chrome/Edge 135+ 或 Firefox 136+。在源码根目录执行：
+以下命令都在**源码根目录**执行。要求：Rust 工具链（stable）用于构建宿主；Node.js 22+ 用于构建扩展；Chrome/Edge 135+ 或 Firefox 136+。
 
 ```bash
 npm install
@@ -127,14 +137,16 @@ Agent 侧编写与调用规范见 [`skills/agentscript`](skills/agentscript/SKIL
 | `agentscript tasks` / `cancel <id...>` / `cancel --queued` | 查看与取消调用、清空排队项（不自动拉起宿主） |
 | `agentscript stop` | 停止宿主守护进程（下次实际调用会自动拉起） |
 
-常用错误码：`PERMISSION_DENIED`（网络请求越界或方法未声明）、`URL_MISMATCH`、`PAGE_NAVIGATED`、`PAGE_INCOMPATIBLE`、`TIMEOUT`、`SCRIPT_ERROR`、`RESULT_TOO_LARGE`、`INVOCATION_CANCELLED`、`EXECUTOR_OFFLINE`、`EXECUTOR_INCOMPATIBLE`、`CAPABILITY_NOT_FOUND`。完整列表与处置见[用户指南 · 错误码](docs/user-guide.md#错误码)。
+常用错误码：`HOST_NOT_INSTALLED`（解析脚本找不到宿主）、`PERMISSION_DENIED`（网络请求越界或方法未声明）、`URL_MISMATCH`、`PAGE_NAVIGATED`、`PAGE_INCOMPATIBLE`、`TIMEOUT`、`SCRIPT_ERROR`、`RESULT_TOO_LARGE`、`INVOCATION_CANCELLED`、`EXECUTOR_OFFLINE`、`EXECUTOR_INCOMPATIBLE`、`CAPABILITY_NOT_FOUND`。完整列表与处置见[用户指南 · 错误码](docs/user-guide.md#错误码)。
 
 ## 文档
 
 - [用户指南](docs/user-guide.md)：安装、脚本格式、批准与批量批准、脚本库、配置包、调用记录、任务页、错误码、排障与已知边界
-- [术语表](GLOSSARY.md)：能力、脚本、批准、调用记录、站点匹配等术语的准确含义
-- [架构决策记录](docs/adr/)：ADR-0001 ～ ADR-0024（代码与调用分离、配对通道、临时页、CSP 安全解析、批准为事件、版本兼容、取消调用、网络权限、Rust 宿主重写等）
-- [`skills/agentscript`](skills/agentscript/SKILL.md)：给 Agent 的技能说明（调用流程与编写脚本规范）
+- [术语表](GLOSSARY.md)：能力、脚本、批准、调用记录、站点匹配、宿主安装器、解析脚本等术语的准确含义
+- [架构决策记录](docs/adr/)：ADR-0001 ～ ADR-0026（代码与调用分离、配对通道、临时页、CSP 安全解析、批准为事件、版本兼容、取消调用、网络权限、Rust 宿主重写、宿主分发与安装布局等）
+- [开发约定](AGENTS.md) 与 [`docs/agents/`](docs/agents/)：测试规则、发版与版本同步检查清单（[releasing.md](docs/agents/releasing.md)）
+- [`skills/agentscript`](skills/agentscript/SKILL.md)：给 Agent 的技能说明（调用流程、解析脚本与编写脚本规范）
+- [参与贡献](CONTRIBUTING.md)、[安全策略](SECURITY.md)、[维护者](MAINTAINERS.md)、[第三方软件声明](THIRD_PARTY_NOTICES.md)
 - [CHANGELOG](CHANGELOG.md)：版本变更
 
 ## 开发

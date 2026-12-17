@@ -22,6 +22,13 @@
   "status_hint_offline": { "message": "在终端运行 agentscript status 即可拉起宿主。若宿主其实在运行，点一下工具栏图标可唤醒后台并立即重连。" },
   "status_hint_pairing": { "message": "在终端运行 agentscript pair，打开它给出的链接；或点右侧按钮直接打开配对页。" },
   "status_hint_incompatible": { "message": "扩展 {extensionVersion} 与宿主 {hostVersion} 不兼容：要求主版本和次版本一致。请更新扩展或 CLI，使两者一致；凭据仍然有效，无需重新配对。" },
+  "status_install_title": { "message": "还没装宿主，或宿主没有启动？" },
+  "status_install_step1_windows": { "message": "下载并运行 Windows x64 安装包（尚未代码签名：SmartScreen 提示时点「更多信息」→「仍要运行」）。" },
+  "status_install_step1_source": { "message": "当前系统暂无官方安装包：打开发布页查看受支持平台，或按 README 用 Cargo 从源码安装。" },
+  "status_install_step2": { "message": "按安装器提示完成安装（默认装到当前用户，无需管理员权限；可勾选注册 AgentScript skill）。" },
+  "status_install_step3": { "message": "装好后扩展会自动重连，无需重新配对；仍显示未连接时点「重新连接」或重开一次浏览器。" },
+  "status_install_download_windows": { "message": "下载 Windows x64 安装包" },
+  "status_install_download_releases": { "message": "打开发布页" },
 
   "action_reconnect": { "message": "重新连接" },
   "action_connecting": { "message": "连接中…" },

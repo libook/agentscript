@@ -175,6 +175,22 @@ test('版本不兼容状态：危险色、提示双方版本、保留手动重�
   assert.doesNotMatch(branch, /openPair/, '凭据仍有效，不得出现打开配对页');
 });
 
+// 宿主未安装/未运行（ADR-0026）：扩展区分不了这两者，所以宿主不可达时状态区给按当前
+// 系统分流的下载入口 + 三步说明；扩展本身不下载、不安装宿主，只打开下载地址。
+test('宿主不可达时状态区显示按平台分流的安装入口与三步说明', () => {
+  assert.match(html, /<div id="installGuide"[^>]*\bhidden\b/, '安装引导要初始隐藏，等状态确认不可达才显示');
+  assert.match(html, new RegExp('id="installStep1"[^>]*></li>[\\s\\S]*?data-i18n="status_install_step2"[\\s\\S]*?data-i18n="status_install_step3"'), '三步说明要按顺序各占一行');
+  assert.match(html, /<button id="statusDownload"[^>]*\bhidden\b/, '下载入口先隐藏，由状态重绘决定显示');
+  assert.match(js, /\['idle', 'connecting', 'offline_wait', 'host_stopped'\]\.includes\(s\.state\)/, '宿主不可达（含重连中的过渡态）才显示安装引导，避免自动重连时反复闪烁');
+  assert.match(js, /const windows = detectHostPlatform\(\) === 'windows'/, '要按当前系统决定下载目标与文案');
+  assert.match(js, /status_install_step1_windows/, 'Windows 文案要给出安装器与 SmartScreen 提示');
+  assert.match(js, /status_install_step1_source/, '非 Windows 系统不能给一个装不上的安装包');
+  assert.match(js, /status_install_download_windows/, 'Windows 显示安装包下载入口');
+  assert.match(js, /status_install_download_releases/, '其他系统退到发布页');
+  assert.match(js, /agentscript-windows-x64-setup\.exe/, '下载地址必须指向 ADR-0026 约定的资产名');
+  assert.match(js, /api\.tabs\.create\(\{ url: windows \? WINDOWS_INSTALLER : RELEASES_PAGE \}\)/, '点击下载入口在新标签页打开，扩展不自行下载');
+});
+
 // @match 原文对读者几乎不设防：`*://*/*` 和 `https://a.com/x/*` 都只是几个符号。
 // 批准卡片的这一格如果只把模式原样列出来，用户就得自己逐字判断"这脚本能碰我多少东西"。
 // ADR-0015 要求分三档呈现，其中「任意站点」必须显眼——它不是提醒，是警告。

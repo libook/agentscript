@@ -29,6 +29,10 @@ const t = (key, subs) => i18n.t(key, subs);
 
 const LOG_PAGE = 200;
 const PAIR_URL = 'http://127.0.0.1:19420/pair';
+// ADR-0026：首期只发布 Windows x64 安装包，扩展本身不下载、不安装宿主。
+// 其他系统先指向发布页，由发布页说明当前受支持平台与源码安装方式。
+const RELEASES_PAGE = 'https://github.com/libook/agentscript/releases/latest';
+const WINDOWS_INSTALLER = `${RELEASES_PAGE}/download/agentscript-windows-x64-setup.exe`;
 
 let i18n;
 let lastStatus = null;      // { state, queue, executor }
@@ -148,6 +152,14 @@ for (const name of TABS) {
 
 // ---------- 状态区 ----------
 
+function detectHostPlatform() {
+  const ua = `${navigator.userAgentData?.platform ?? ''} ${navigator.platform ?? ''} ${navigator.userAgent ?? ''}`.toLowerCase();
+  if (ua.includes('win')) return 'windows';
+  if (ua.includes('mac') || ua.includes('iphone') || ua.includes('ipad')) return 'macos';
+  if (ua.includes('linux') || ua.includes('x11')) return 'linux';
+  return 'unknown';
+}
+
 async function refreshStatus() {
   try {
     lastStatus = await api.runtime.sendMessage({ type: 'status' });
@@ -180,6 +192,19 @@ function renderStatus() {
   primary.onclick = secondary.onclick = null;
   // 按钮是复用的 DOM 节点，重绘时必须把上一轮的禁用态清掉，否则重连过后按钮永久变灰
   primary.disabled = secondary.disabled = false;
+
+  // 宿主不可达（未安装或未运行时扩展无法区分）时展示按当前系统的安装入口与三步说明。
+  // connecting 也保持显示，否则自动重连每几秒一轮会让引导反复出现、消失。
+  const guide = ['idle', 'connecting', 'offline_wait', 'host_stopped'].includes(s.state);
+  $('installGuide').hidden = !guide;
+  if (guide) {
+    const windows = detectHostPlatform() === 'windows';
+    $('installStep1').textContent = t(windows ? 'status_install_step1_windows' : 'status_install_step1_source');
+    const download = $('statusDownload');
+    download.hidden = false;
+    download.textContent = t(windows ? 'status_install_download_windows' : 'status_install_download_releases');
+    download.onclick = () => api.tabs.create({ url: windows ? WINDOWS_INSTALLER : RELEASES_PAGE });
+  }
 
   const reconnect = async (ev) => {
     if (reconnecting) return;

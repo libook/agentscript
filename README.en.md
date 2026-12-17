@@ -8,7 +8,17 @@ English | [简体中文](README.md)
 
 AgentScript lets you turn pages of websites you use into small scripts (`*.agent.js`). Once you approve a script, it is installed into the browser extension; an Agent invokes it through a local CLI by capability id plus JSON parameters — the script reads or operates on the page in a temporary tab, then the tab closes. Code enters the system only through your approval, and the Agent's call channel never carries code.
 
-> **Project status: developer preview, not yet publicly released.** The host is not distributed through npm, and the extension is not in the Chrome/Edge/Firefox stores yet; this repository is the only source. Every command below runs in the **repository root**: `npm install` only installs dependencies for building the extension; the host is a single Rust binary under `crates/host`, built with Cargo or installed with `cargo install --path crates/host`, and needs no Node.js at runtime.
+> **Project status: developer preview, not yet publicly released.** The host is not distributed through npm, and the extension is not in the Chrome/Edge/Firefox stores yet; this repository is the only source. See [Distribution and installation (after public release)](#distribution-and-installation-after-public-release) for the planned end-user installation flow: a plain-text skill entry and a Windows x64 installer that places the host in the standard OS location. To build from source today, follow [Quick start (from source)](#quick-start-from-source). `npm install` only installs dependencies for building the extension; the host is a single Rust binary under `crates/host`, built with Cargo or installed with `cargo install --path crates/host`, and needs no Node.js at runtime.
+
+## Distribution and installation (after public release)
+
+End-user installation does not depend on `PATH` and needs no terminal configuration; see [ADR-0025](docs/adr/0025-host-last-mile-distribution.md) and [ADR-0026](docs/adr/0026-host-install-layout-and-install-upgrade.md).
+
+1. **Install the skill**: preferably through the skill-install feature built into your Agent's UI, pointing at `skills/agentscript`. The Windows installer can also register the skill into the shared user directory `~/.agents/skills/agentscript` (checked by default, never overwriting an existing directory). The skill contains only `SKILL.md` and `sh`/`ps1` resolver scripts — no binaries.
+2. **Install the host**: download and run the Windows x64 installer `agentscript-windows-x64-setup.exe` from [GitHub Releases](https://github.com/libook/agentscript/releases/latest). Only Windows x64 ships first; the installer is **not code-signed yet**, so on a SmartScreen warning choose "More info" → "Run anyway". It installs per-user to `%LOCALAPPDATA%\Programs\AgentScript\agentscript.exe` (no admin rights needed). macOS / Linux users can use Cargo until their installers ship.
+3. **Agent invocation**: the skill's resolver looks up the host in this order: `AGENTSCRIPT_BIN` → `agentscript` on `PATH` → platform standard locations (Windows also checks `%ProgramFiles%\AgentScript\agentscript.exe`; macOS `/usr/local/bin`, `/opt/homebrew/bin`; Linux `~/.local/bin`, `/usr/local/bin`, `/usr/bin`), then forwards arguments unchanged — no `PATH` edits needed. If no host is found it returns `HOST_NOT_INSTALLED` (exit code 2); the skill runs its bundled `scripts/install.ps1` (downloads the official installer, verifies it against `SHA256SUMS`, runs it) **only after explicit user consent**, otherwise it hands the command to the user.
+
+When the host is unreachable, the extension's options page also shows a download entry for the current OS and a three-step setup note; once installed, the extension reconnects automatically without pairing again. The host does not auto-update in the background; upgrades are explicit installer runs.
 
 ## Security model
 
@@ -32,7 +42,7 @@ AgentScript lets you turn pages of websites you use into small scripts (`*.agent
 
 ## Quick start (from source)
 
-Requirements: Rust toolchain (stable) to build the host; Node.js 22+ to build the extension; Chrome/Edge 135+ or Firefox 136+. Run these commands in the repository root:
+All commands below run in the **repository root**. Requirements: Rust toolchain (stable) to build the host; Node.js 22+ to build the extension; Chrome/Edge 135+ or Firefox 136+.
 
 ```bash
 npm install
@@ -127,14 +137,16 @@ Every command writes a single-line JSON to stdout: `{"ok":true,"result":...}` or
 | `agentscript tasks` / `cancel <id...>` / `cancel --queued` | Inspect/cancel invocations, clear queued items (does not start the host) |
 | `agentscript stop` | Stop the host daemon (the next real call starts it again) |
 
-Key error codes: `PERMISSION_DENIED` (request outside the origin boundary or undeclared method), `URL_MISMATCH`, `PAGE_NAVIGATED`, `PAGE_INCOMPATIBLE`, `TIMEOUT`, `SCRIPT_ERROR`, `RESULT_TOO_LARGE`, `INVOCATION_CANCELLED`, `EXECUTOR_OFFLINE`, `EXECUTOR_INCOMPATIBLE`, `CAPABILITY_NOT_FOUND`. See [User guide · Error codes](docs/user-guide.md#错误码) for the full table.
+Key error codes: `HOST_NOT_INSTALLED` (the resolver could not find the host), `PERMISSION_DENIED` (request outside the origin boundary or undeclared method), `URL_MISMATCH`, `PAGE_NAVIGATED`, `PAGE_INCOMPATIBLE`, `TIMEOUT`, `SCRIPT_ERROR`, `RESULT_TOO_LARGE`, `INVOCATION_CANCELLED`, `EXECUTOR_OFFLINE`, `EXECUTOR_INCOMPATIBLE`, `CAPABILITY_NOT_FOUND`. See [User guide · Error codes](docs/user-guide.md#错误码) for the full table.
 
 ## Documentation
 
 - [User guide](docs/user-guide.md) (Chinese): installation, script format, approval and batch approval, script library, config packs, invocation log, tasks page, error codes, troubleshooting, known limits
-- [Glossary](GLOSSARY.md) (Chinese): precise meanings of capability, script, approval, invocation log, site match, and more
-- [Architecture decision records](docs/adr/): ADR-0001 to ADR-0024 (code/call separation, pairing channel, ephemeral pages, CSP-safe parsing, approval as an event, version compatibility, cancellation, network permissions, the Rust host rewrite, and more)
-- [`skills/agentscript`](skills/agentscript/SKILL.md): skill for Agents (calling flow and script authoring rules)
+- [Glossary](GLOSSARY.md) (Chinese): precise meanings of capability, script, approval, invocation log, site match, host installer, resolver, and more
+- [Architecture decision records](docs/adr/): ADR-0001 to ADR-0026 (code/call separation, pairing channel, ephemeral pages, CSP-safe parsing, approval as an event, version compatibility, cancellation, network permissions, the Rust host rewrite, host distribution and install layout, and more)
+- [Development conventions](AGENTS.md) and [`docs/agents/`](docs/agents/): testing rules and the release/version-sync checklist ([releasing.md](docs/agents/releasing.md))
+- [`skills/agentscript`](skills/agentscript/SKILL.md): skill for Agents (calling flow, resolver scripts and script authoring rules)
+- [Contributing](CONTRIBUTING.md), [Security policy](SECURITY.md), [Maintainers](MAINTAINERS.md), [Third-party notices](THIRD_PARTY_NOTICES.md)
 - [CHANGELOG](CHANGELOG.md): release history
 
 ## Development

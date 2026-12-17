@@ -1,0 +1,32 @@
+# 宿主安装布局、首次安装与升级载体
+
+ADR-0025 定下了「纯文本 skill 作为入口、宿主按系统标准位置安装」的原则，这里补全可执行的布局与载体。目标是：非专业用户不碰 PATH、不装运行时；解析脚本无需配置即可找到宿主；首次安装与升级始终由用户明确触发，安装逻辑只维护一套。
+
+## 决定
+
+- **查找顺序**：`AGENTSCRIPT_BIN` → `PATH` 上的 `agentscript` → 各平台标准安装位置（按下列表顺序，命中即用）。除 `AGENTSCRIPT_BIN` 指向无效文件时直接报错外，前一项未命中就继续往后。
+- **Windows x64（首发）**：
+  - 默认用户级安装到 `%LOCALAPPDATA%\Programs\AgentScript\agentscript.exe`，无需管理员权限；安装器固定目录，不提供自定义安装路径。
+  - 解析脚本同时查找 `%ProgramFiles%\AgentScript\agentscript.exe`，兼容机器级安装。
+  - 解析脚本补充 `%LOCALAPPDATA%\Programs\AgentScript\agentscript.exe` → `%ProgramFiles%\AgentScript\agentscript.exe`。
+- **macOS（后续）**：安装载体是 DMG，内含 `AgentScript.pkg`，由 pkg 安装到 `/usr/local/bin/agentscript`；Homebrew cask 可封装同一个 pkg（或 formula 装到 `/opt/homebrew/bin` 时由 formula 负责）。解析脚本补查 `/usr/local/bin/agentscript` → `/opt/homebrew/bin/agentscript`。
+- **Linux（后续）**：发行版包安装到 `/usr/bin/agentscript`，手动系统级安装到 `/usr/local/bin/agentscript`，XDG 用户级安装到 `~/.local/bin/agentscript`。解析脚本补查 `~/.local/bin/agentscript` → `/usr/local/bin/agentscript` → `/usr/bin/agentscript`。
+- **首次安装不自动，由用户显式执行**：skill 内附 `scripts/install.ps1`（后续补 `install.sh`），只做三件事：从 GitHub Releases 下载官方安装器、按 `SHA256SUMS` 校验、运行安装器；安装位置、卸载项等全部由安装器负责。缺失宿主时解析脚本返回友好 JSON 错误，`error.code` 为 `HOST_NOT_INSTALLED`（退出码 2），message 给出下一步；`SKILL.md` 要求 agent 用用户语言解释并先征得明确同意，才可代为执行安装脚本，否则把命令交给用户自己运行。
+- **不新增 `agentscript install` 子命令**：宿主没装时没有 `agentscript` 可运行，安装由安装器/安装脚本承担；仅新增 `agentscript upgrade`（下一实现阶段随发布校验链落地），由 `SKILL.md` 在遇到 `EXECUTOR_INCOMPATIBLE` 时引导执行。
+- **发布地址与资产名**：默认基地址 `https://github.com/libook/agentscript/releases/latest/download/`；资产名固定为 `agentscript-windows-x64-setup.exe`、`SHA256SUMS`、`latest.json`。所有下载地址集中为一个默认常量，支持 `AGENTSCRIPT_DOWNLOAD_BASE` 覆盖；后续自有域名/镜像只需替换默认基地址。
+- **skill 安装**：首选使用各 Agent 界面自带的 skill 安装功能，其他 Agent 的安装方式只写文档；安装器的自动注册仅写通用用户目录 `~/.agents/skills/agentscript`（默认勾选，不覆盖已有同名目录），不维护多 Agent 目录表、不调用需要额外运行时的第三方 CLI。
+- **扩展侧引导**：浏览器扩展选项页的「状态区」在宿主未安装/未运行时，按当前系统显示下载安装包入口与三步说明（安装后自动重连、无需重新配对）。扩展本身不下载或安装宿主。
+
+## 考虑过的方案
+
+- **Windows 机器级安装（`%ProgramFiles%` 默认）**：否决。会多一次 UAC；当前无代码签名，用户级安装更顺手。解析脚本仍兼容机器级安装。
+- **自定义安装目录 + 注册表/记录文件供解析脚本发现**：否决。引入额外发现机制且不同平台各一套；官方安装器固定标准路径，需要其它位置用 `AGENTSCRIPT_BIN`。
+- **macOS 用 `AgentScript.app` 拖入 `/Applications`**：否决。需维护 GUI 外壳及双击行为；`pkg` 直接安装 CLI 到 `/usr/local/bin`，与解析路径表一致。
+- **skill 内直接下载并放置宿主二进制**：否决。安装与卸载逻辑会与安装器分成两套；只保留「下载安装器 → 校验 → 运行安装器」。
+- **自动或静默安装**：否决。不在用户不知情时下载执行二进制；显式同意后才运行安装脚本。
+
+## 代价
+
+- Windows 首发无签名：安装脚本与文档需要说明 SmartScreen「更多信息 → 仍要运行」；后续申请证书再补签名。
+- Windows 安装器不提供改路径，极少数需要自定义目录的用户只能手动设置 `AGENTSCRIPT_BIN`。
+- macOS/Linux 在各自安装器落地前，解析脚本只能提示缺失，不能自动完成安装；`agentscript upgrade` 需等发布校验链一起实现。

@@ -22,6 +22,13 @@
   "status_hint_offline": { "message": "Run agentscript status in a terminal to start the host. If the host is already running, click the toolbar icon to wake the background and reconnect now." },
   "status_hint_pairing": { "message": "Run agentscript pair and open the link it prints, or use the button to open the pairing page." },
   "status_hint_incompatible": { "message": "Extension {extensionVersion} is incompatible with host {hostVersion}: major and minor versions must match. Update the extension or the CLI so they match; the credential is still valid, no need to pair again." },
+  "status_install_title": { "message": "Host not installed, or not running?" },
+  "status_install_step1_windows": { "message": "Download and run the Windows x64 installer (not code-signed yet: if SmartScreen warns, choose \"More info\" → \"Run anyway\")." },
+  "status_install_step1_source": { "message": "No official installer for this OS yet: open the releases page to see supported platforms, or install from source with Cargo as described in the README." },
+  "status_install_step2": { "message": "Finish the installer (installs for the current user by default, no admin rights needed; you can tick the option to register the AgentScript skill)." },
+  "status_install_step3": { "message": "The extension reconnects automatically after installation—no need to pair again. If it still shows offline, click \"Reconnect\" or reload the browser." },
+  "status_install_download_windows": { "message": "Download Windows x64 installer" },
+  "status_install_download_releases": { "message": "Open releases page" },
 
   "action_reconnect": { "message": "Reconnect" },
   "action_connecting": { "message": "Connecting…" },

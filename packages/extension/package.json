@@ -3,6 +3,12 @@
   "version": "0.7.0",
   "type": "module",
   "private": true,
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/libook/agentscript.git",
+    "directory": "packages/extension"
+  },
   "scripts": {
     "test": "node --test \"test/*.test.js\"",
     "build": "node build.js",

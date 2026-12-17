@@ -1,6 +1,6 @@
 # 调用能力
 
-用户要在某个页面上读数据、点按钮或提交表单时，走这条流程。一条命令向 stdout 输出单行 JSON。
+用户要在某个页面上读数据、点按钮或提交表单时，走这条流程。一条命令向 stdout 输出单行 JSON。命令示例里的 `agentscript` 一律按 [SKILL.md](../SKILL.md) 的「调用方式」通过解析脚本执行（宿主不在 PATH 也能找到）。
 
 ## 流程
 
@@ -99,6 +99,7 @@ agentscript cancel --queued --browser chrome
 | `EXECUTOR_INCOMPATIBLE` | 扩展与宿主版本不兼容（要求主版本和次版本一致）；或 `list` 时没有任何兼容在线执行器但存在不兼容执行器 | 不要重试；请用户更新扩展或 CLI 使两者版本一致（凭据仍有效，无需重新配对），`agentscript status` 可看 `incompatibleReason` |
 | `INVOCATION_CANCELLED` | 调用被取消。**看 message 区分两种语义** | 排队中取消（message 说尚未执行）→ 可安全重试；执行中取消（message 说临时页已强制关闭、副作用可能已发生）→ 写操作先请用户人工确认，只读可重试 |
 | `EXECUTOR_NOT_FOUND` | `--browser` 指定的名字从未配对过 | 重试无用；用 `agentscript status` 看可用名字，或去掉 `--browser` |
+| `HOST_NOT_INSTALLED` | 解析脚本没找到宿主二进制（或 `AGENTSCRIPT_BIN` 指向无效文件）；命令没有发给宿主 | 按 [SKILL.md](../SKILL.md) 的「宿主未安装」处理：先用用户语言说明，征得明确同意后才可运行 `scripts/install.ps1`，否则把安装命令或发布页交给用户；装好后重试原命令 |
 | `HOST_NOT_RUNNING` | 宿主没在跑；`status`、`tasks`、`cancel` 不自动拉起 | 不是故障，下一条实际命令（`list`/`run`/`pair`/`unpair`）会自动拉起 |
 | `HOST_STOPPING` | 宿主正在停止，调用未派发 | **未执行**，可安全重试；下一条命令会重新拉起宿主 |
 | `SYSTEM` | 宿主/端口等系统问题 | 请用户查看 `~/.agentscript/daemon.log`（Windows：`%USERPROFILE%\.agentscript\daemon.log`） |

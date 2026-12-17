@@ -47,5 +47,8 @@ working directory, and keep each fixture next to the package whose tests use it.
   failed connection; browsers do not. Anything about connection failure has to be tested
   with the runtime's built-in `WebSocket`, or the test is green for the wrong reason.
 - **Version sync is a test.** `crates/host/tests/version.rs` asserts the host crate version,
-  extension `package.json`, both extension manifests, and root `package.json` agree and are
-  three-part `X.Y.Z`.
+  `HOST_VERSION`, root/core/extension `package.json`, the extension's `@agentscript/core`
+  dependency range, both extension manifests, and the matching `package-lock.json` entries
+  agree and are three-part `X.Y.Z`. Release steps (including lockfile refresh, extension
+  rebuild, notices regeneration and tags) are in `docs/agents/releasing.md`; when you add a
+  new version declaration anywhere, add it to that test and the checklist in the same commit.

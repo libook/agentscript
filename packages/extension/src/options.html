@@ -155,6 +155,16 @@ label.btn:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; 
 .status[data-tone=danger] .dot { background: var(--danger); }
 .status-text { flex: 1; min-width: 0; display: grid; }
 .status-actions { display: flex; gap: var(--space-2); flex: none; }
+.install-guide {
+  padding: var(--space-3);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.install-title { margin: 0 0 var(--space-1); font-weight: 600; }
+.install-steps { margin: 0; padding-left: 1.25rem; color: var(--text-muted); }
+.install-steps li + li { margin-top: var(--space-1); }
+.install-actions { margin-top: var(--space-2); display: flex; align-items: center; gap: var(--space-2); }
 
 /* ---- 标签页 ---- */
 .tabs { display: flex; gap: var(--space-1); border-bottom: 1px solid var(--border); margin-bottom: var(--space-4); }
@@ -348,6 +358,17 @@ pre.code { background: var(--surface-2); padding: var(--space-3); overflow: auto
       </div>
     </div>
     <p id="statusHint" class="hint" hidden></p>
+    <div id="installGuide" class="install-guide" hidden>
+      <p class="install-title" data-i18n="status_install_title"></p>
+      <ol class="install-steps">
+        <li id="installStep1"></li>
+        <li data-i18n="status_install_step2"></li>
+        <li data-i18n="status_install_step3"></li>
+      </ol>
+      <div class="install-actions">
+        <button id="statusDownload" hidden></button>
+      </div>
+    </div>
     <p id="setupHint" class="hint warn" hidden></p>
   </header>
 

@@ -4,11 +4,24 @@
 
 让 Agent 以受控方式在浏览器页面上执行你预先批准的脚本。核心安全模型：**代码只经你人工批准进入系统；Agent 的调用通道里只有"能力名 + JSON 参数"，永远没有代码。** 安全来自人工批准和平台强制的边界：脚本只能在你批准的站点范围（`@match`/`@exclude`）、方法白名单（`@methods`）与当前页同源内工作。
 
-> **项目状态：开发预览，尚未正式发布。** 目前没有通过 npm 仓库分发宿主，也没有上架 Chrome/Edge/Firefox 扩展商店；本指南的安装方式都是从源码构建并在浏览器中加载解压扩展。`npm install` 只安装扩展构建所需的依赖；宿主端是 Rust 单二进制（`crates/host`），用 Cargo 构建或安装，运行时不需要 Node.js。
+> **项目状态：开发预览，尚未正式发布。** 目前没有通过 npm 仓库分发宿主，也没有上架 Chrome/Edge/Firefox 扩展商店；本指南当前的安装方式都是从源码构建并在浏览器中加载解压扩展。正式发布后的安装方式见「[安装 · 正式分发包（正式发布后）](#正式分发包正式发布后)」。`npm install` 只安装扩展构建所需的依赖；宿主端是 Rust 单二进制（`crates/host`），用 Cargo 构建或安装，运行时不需要 Node.js。
 
 架构决策见 `docs/adr/`，术语见 `GLOSSARY.md`。
 
 ## 安装
+
+### 正式分发包（正式发布后）
+
+面向普通用户的安装不需要 Rust、Node.js，也不需要手动配置 `PATH`：
+
+- **skill**：优先使用你所用 Agent 界面自带的 skill 安装功能安装 `skills/agentscript`。Windows 安装器也可选把 skill 注册到通用用户目录 `~/.agents/skills/agentscript`（默认勾选，不覆盖已有同名目录）。skill 只包含 `SKILL.md`、`references/` 与 `scripts/`（解析脚本与 `install.ps1`），不含二进制。
+- **宿主（Windows x64）**：从 [GitHub Releases](https://github.com/libook/agentscript/releases/latest) 下载 `agentscript-windows-x64-setup.exe` 并运行。默认装到 `%LOCALAPPDATA%\Programs\AgentScript\agentscript.exe`，当前用户、无需管理员权限；不提供自定义安装路径（需要其它位置时手动设置 `AGENTSCRIPT_BIN`）。安装包**尚未代码签名**：SmartScreen 提示「Windows 已保护你的电脑」时点「更多信息」→「仍要运行」。卸载项由安装器管理。
+- **macOS / Linux**：官方安装包尚未提供；可先用 Cargo 安装（`cargo install --git https://github.com/libook/agentscript agentscript`），或等对应平台的安装包发布。
+- **解析脚本**：Agent 通过 skill 内的 `scripts/agentscript.ps1`（Windows PowerShell）或 `scripts/agentscript.sh`（macOS / Linux）调用宿主。查找顺序固定为 `AGENTSCRIPT_BIN` → `PATH` 上的 `agentscript` → 标准安装位置（Windows：`%LOCALAPPDATA%\Programs\AgentScript\agentscript.exe`、`%ProgramFiles%\AgentScript\agentscript.exe`；macOS：`/usr/local/bin`、`/opt/homebrew/bin`；Linux：`~/.local/bin`、`/usr/local/bin`、`/usr/bin`）。找不到宿主时返回 `HOST_NOT_INSTALLED`（退出码 2）和安装指引，不会自动下载。Agent 只有在向你说明并取得明确同意后才会运行 `scripts/install.ps1`（下载官方安装器、按 `SHA256SUMS` 校验、运行安装器）；你不同意时它应把命令交给你自己执行。
+- **升级**：宿主不做后台自动更新，升级需显式运行新安装包（`agentscript upgrade` 将在后续版本提供）。
+- **扩展侧提示**：宿主不可达时，扩展选项页状态区会按当前系统显示下载入口与三步安装说明；装好后扩展自动重连，无需重新配对。扩展本身不下载、不安装宿主。
+
+以下各节是从源码构建的方式（当前开发预览阶段）与配对流程。
 
 ### 1. 桌面端（宿主 + CLI）
 
@@ -297,6 +310,7 @@ agentscript stop                                    # 结束宿主（下次实�
 | `EXECUTOR_INCOMPATIBLE` | 执行器与宿主版本不兼容（主版本或次版本不一致，或版本未上报） | 不要重试；更新扩展或 CLI 使两者主版本和次版本一致（见「断线与重连」） |
 | `INVOCATION_CANCELLED` | 调用被取消（看 message 区分）：排队中取消＝确定未执行；执行中取消＝已强制关闭临时页，副作用可能已发生 | 排队中：可安全重试。执行中：写操作先人工确认，不要直接重试；只读可重试 |
 | `EXECUTOR_NOT_FOUND` | `--browser` 指定的名字从未配对过（区别于掉线） | 重试无用；用 `agentscript status` 看可用名字，或去掉 `--browser` |
+| `HOST_NOT_INSTALLED` | skill 解析脚本没找到宿主（或 `AGENTSCRIPT_BIN` 指向无效文件）；命令没有发给宿主 | 按上方「正式分发包」或 skill 的提示安装宿主：Windows x64 安装包，或由 skill 在你明确同意后运行 `scripts/install.ps1`；装好后重试原命令 |
 | `HOST_NOT_RUNNING` | 宿主没在跑；`status`、`tasks`、`cancel` 不自动拉起宿主 | 不是错误：下一条 `list`/`run`/`pair`/`unpair` 会自动启动宿主 |
 | `HOST_STOPPING` | 宿主正在停止，调用未派发 | 一定是"没执行"，可安全重试；下一条命令会重新拉起宿主 |
 | `SYSTEM` | 宿主/端口等系统问题 | 查看 `~/.agentscript/daemon.log` |

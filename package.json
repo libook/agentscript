@@ -2,6 +2,15 @@
   "name": "agentscript",
   "version": "0.7.0",
   "private": true,
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/libook/agentscript.git"
+  },
+  "homepage": "https://github.com/libook/agentscript#readme",
+  "bugs": {
+    "url": "https://github.com/libook/agentscript/issues"
+  },
   "type": "module",
   "workspaces": [
     "packages/*"
@@ -11,6 +20,7 @@
     "test:host": "cargo test --workspace",
     "test:extension": "npm test -w @agentscript/extension",
     "build:host": "cargo build --release",
+    "notices": "node scripts/third-party-notices.mjs",
     "demo": "node examples/demo/server.mjs"
   },
   "devDependencies": {

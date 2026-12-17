@@ -5,7 +5,7 @@ description: 安全地将任何网站转换成 Agent 可调用的工具：通过
 disable-model-invocation: true
 metadata:
   author: lidyt@dcits.com
-  version: 1.0.0
+  version: 1.1.0
 ---
 
 # AgentScript 页面操作
@@ -15,6 +15,33 @@ metadata:
 - 你不能在浏览器里凭空执行任意代码；能做的只有用户已安装的能力。
 - 你不能替用户批准安装脚本；安装始终由用户在浏览器扩展的选项页确认。
 - 每条命令向 stdout 输出**单行 JSON**，用 `ok` 判断成败；退出码 `0` 成功 / `1` 能力错误 / `2` 系统错误。失败时的 `error.code` 是处置依据，`error.message` 给出细节（行号、候选列表、下一步提示）。
+
+## 调用方式（先读）
+
+本技能是纯文本入口，不含二进制。宿主由安装器装到操作系统标准位置，不要求已加入 `PATH`。下文与 `references/` 里的 `agentscript <参数>` 一律通过本目录的解析脚本调用：
+
+- Windows（PowerShell）：`powershell -ExecutionPolicy Bypass -File <本技能目录>\scripts\agentscript.ps1 <参数>`；装有 PowerShell 7 时也可用 `pwsh -File ...`。
+- macOS / Linux：`sh <本技能目录>/scripts/agentscript.sh <参数>`。
+
+解析脚本按 `AGENTSCRIPT_BIN` → `PATH` 上的 `agentscript` → 各平台标准安装位置 查找宿主，找到后把参数原样转发，stdout 与退出码与宿主一致；它自己不下载、不安装、不升级，也不修改 `PATH`。
+
+### 宿主未安装（`HOST_NOT_INSTALLED`）
+
+解析脚本找不到宿主（或 `AGENTSCRIPT_BIN` 指向无效文件）时输出（退出码 `2`）：
+
+```json
+{"ok":false,"error":{"code":"HOST_NOT_INSTALLED","message":"…"}}
+```
+
+这时不要原样重试。用用户的语言把 message 里的当前平台与安装途径讲清楚，并按下面的规则处理：
+
+- **Windows x64**：本技能自带 `scripts/install.ps1`，它只做三件事：从官方 GitHub Releases 下载安装器 `agentscript-windows-x64-setup.exe`、按 `SHA256SUMS` 校验、运行安装器。
+  - 代为执行前**必须**先向用户说明会联网下载并执行安装程序，取得用户明确同意。同意后在本技能目录运行：
+    `powershell -ExecutionPolicy Bypass -File scripts\install.ps1`
+  - 用户没有明确同意，或想自己安装：把这条命令或发布页 `https://github.com/libook/agentscript/releases/latest` 交给用户，等用户装好。
+  - 安装器目前**没有代码签名**：提醒用户 Windows SmartScreen 可能提示「Windows 已保护你的电脑」，需点「更多信息」→「仍要运行」。用户拒绝承担该风险时不要继续。
+- **macOS / Linux**：目前没有官方安装包，按 message 引导用户用 Cargo 安装（`cargo install --git https://github.com/libook/agentscript agentscript`）或等待官方安装包；不要自行下载或编译安装。
+- 安装脚本以退出码 `0` 结束并且用户确认后，再重新执行原命令；不要仅凭脚本输出宣称安装成功。
 
 ## 入口
 
@@ -36,4 +63,4 @@ metadata:
 8. **取消要分清语义。** `INVOCATION_CANCELLED` 的 message 区分两种：排队中取消＝确定未执行，可直接重跑；执行中取消＝已强制关闭临时页面，**副作用可能已发生**，写操作先请用户人工确认再决定是否重试。需要撤销调用或清空积压排队时用 `agentscript tasks` 查看、`agentscript cancel <id...>` 或 `agentscript cancel --queued`（这两条命令不拉起宿主，宿主没跑会报 `HOST_NOT_RUNNING`）。
 9. **越权请求不要重试。** `PERMISSION_DENIED` 表示脚本自身的网络请求超出当前页同源范围（跨域/跨端口/跨 scheme），或使用了 `@methods` 未声明的方法——这是平台强制边界，请求没有发出。按 message 修改脚本（改为同源请求，或在元数据补充 `@methods`）并请用户重新批准，不要原样重跑。
 
-本技能不需要本地配置，也不依赖任何外部服务。
+本技能不需要本地配置；解析脚本只调用本机宿主，不联网、不保存凭据。只有用户明确同意后运行 `scripts/install.ps1` 时，才会从 GitHub Releases 下载官方安装器并按 `SHA256SUMS` 校验。

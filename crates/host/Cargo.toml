@@ -4,6 +4,8 @@ version = "0.7.0"
 edition = "2021"
 description = "AgentScript host CLI and daemon: controlled page execution for agents"
 license = "MIT"
+repository = "https://github.com/libook/agentscript"
+homepage = "https://github.com/libook/agentscript#readme"
 
 [lib]
 name = "agentscript"
