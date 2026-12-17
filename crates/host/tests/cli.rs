@@ -1,0 +1,549 @@
+// 由 packages/host/test/cli.test.js 移植的 CLI 端到端测试（ADR-0022）：
+// 通过真实二进制 + 独立端口/状态目录驱动整条链路，模拟扩展用真实 WebSocket 客户端。
+mod common;
+
+use agentscript_host::protocol::HOST_VERSION;
+use common::{open_ws, sorted_keys, temp_dir, MockWs, EXT_ORIGIN};
+use serde_json::{json, Value};
+use std::fs;
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+#[derive(Clone)]
+struct CliEnv {
+    state_dir: PathBuf,
+    port: u16,
+}
+
+impl CliEnv {
+    fn new(state_dir: PathBuf, port: u16) -> Self {
+        Self { state_dir, port }
+    }
+}
+
+#[derive(Debug)]
+struct CliResult {
+    json: Value,
+    code: i32,
+    stderr: String,
+}
+
+fn free_port() -> u16 {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("申请空闲端口失败");
+    let port = listener.local_addr().expect("读取本地地址失败").port();
+    drop(listener);
+    port
+}
+
+fn workspace_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("无法定位仓库根目录")
+        .to_path_buf()
+}
+
+fn cli_cap() -> Value {
+    json!({
+        "name": "get-item",
+        "description": "读取一个条目的标题与价格",
+        "version": "1.0.0",
+        "matches": ["https://example.com/items/*"],
+        "entry": "https://example.com/items/{{id}}",
+        "timeoutSeconds": 30,
+        "visible": false,
+        "contract": {
+            "params": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]},
+            "returns": null
+        }
+    })
+}
+
+fn run_cli_sync(args: &[String], env: &CliEnv) -> CliResult {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_agentscript"));
+    command
+        .args(args)
+        .env("AGENTSCRIPT_STATE_DIR", &env.state_dir)
+        .env("AGENTSCRIPT_PORT", env.port.to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().expect("启动 CLI 失败");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        match child.try_wait().expect("等待 CLI 失败") {
+            Some(_) => break,
+            None => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return CliResult {
+                        json: json!({}),
+                        code: -1,
+                        stderr: format!("CLI 超时：{args:?}"),
+                    };
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+    let output = child.wait_with_output().expect("读取 CLI 输出失败");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let json = serde_json::from_str(stdout.trim()).unwrap_or_else(|_| json!({}));
+    CliResult {
+        json,
+        code: output.status.code().unwrap_or(-1),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    }
+}
+
+async fn cli_owned(args: Vec<String>, env: CliEnv) -> CliResult {
+    tokio::task::spawn_blocking(move || run_cli_sync(&args, &env))
+        .await
+        .expect("CLI 任务失败")
+}
+
+async fn cli(args: &[&str], env: &CliEnv) -> CliResult {
+    cli_owned(args.iter().map(|s| s.to_string()).collect(), env.clone()).await
+}
+
+fn spawn_cli(args: &[&str], env: &CliEnv) -> tokio::task::JoinHandle<CliResult> {
+    let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+    let env = env.clone();
+    tokio::spawn(async move { cli_owned(args, env).await })
+}
+
+fn token_from_pair_url(url: &str) -> String {
+    let frag = url.split_once('#').map(|(_, f)| f).unwrap_or("");
+    frag.strip_prefix("token=").unwrap_or(frag).to_string()
+}
+
+struct Paired {
+    ws: MockWs,
+    paired: Value,
+    hello: Value,
+}
+
+async fn pair_executor(
+    port: u16,
+    token: &str,
+    name: &str,
+    browser: &str,
+    caps: Vec<Value>,
+    concurrency: u32,
+    version: &str,
+) -> Paired {
+    let page = open_ws(port, &format!("http://127.0.0.1:{port}"))
+        .await
+        .expect("连接配对页失败");
+    page.send(json!({"type": "pair", "token": token}));
+    let confirmed = page.next().await;
+    assert_eq!(confirmed["type"], "pair_confirmed");
+    let ws = open_ws(port, EXT_ORIGIN).await.expect("连接执行器失败");
+    ws.set_caps(caps.clone());
+    ws.send(json!({"type": "pair", "token": token, "browser": browser, "name": name}));
+    let paired = ws.next().await;
+    assert_eq!(paired["type"], "paired", "配对失败：{paired}");
+    ws.send(json!({
+        "type": "hello",
+        "credential": paired["credential"],
+        "version": version,
+        "capabilities": caps,
+        "concurrency": concurrency
+    }));
+    let hello = ws.next().await;
+    page.close().await;
+    Paired { ws, paired, hello }
+}
+
+fn kill_pid(pid: u32) {
+    #[cfg(windows)]
+    {
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(unix)]
+    {
+        let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
+    }
+}
+
+fn cleanup(env: &CliEnv) {
+    // 连续读几次 pid：stop 之后 list 重新拉起的守护进程可能稍晚才写 daemon.pid。
+    for _ in 0..3 {
+        let pid_file = env.state_dir.join("daemon.pid");
+        let Ok(text) = fs::read_to_string(&pid_file) else { break };
+        let Ok(pid) = text.trim().parse::<u32>() else { break };
+        kill_pid(pid);
+        std::thread::sleep(Duration::from_millis(120));
+    }
+    let _ = fs::remove_dir_all(&env.state_dir);
+}
+
+#[tokio::test]
+async fn validate_reports_parse_errors_without_starting_host() {
+    let state_dir = temp_dir("agentscript-validate");
+    let scripts = temp_dir("agentscript-scripts");
+    let env = CliEnv::new(state_dir.clone(), free_port());
+
+    // 合法脚本：退出 0，输出标识与契约（不回显脚本体）
+    let good = workspace_root().join("examples").join("get-item.agent.js");
+    let ok = cli(&["validate", good.to_str().unwrap()], &env).await;
+    assert_eq!(ok.code, 0, "{}", ok.json);
+    assert_eq!(ok.json["ok"], true);
+    assert_eq!(ok.json["result"]["id"], "agentscript-examples/get-item");
+    assert_eq!(ok.json["result"]["matches"], json!(["http://127.0.0.1/*"]));
+    assert_eq!(ok.json["result"]["excludes"], json!([]));
+    assert_eq!(ok.json["result"]["methods"], json!(["GET", "HEAD"]), "未声明 @methods 时默认只读");
+    assert_eq!(ok.json["result"]["contract"]["params"]["required"][0], "id");
+    assert!(!ok.json["result"].as_object().unwrap().contains_key("body"));
+
+    // 不合法的端口：退出 1，错误码与行号来自 core 的解析器
+    let bad_file = scripts.join("bad.agent.js");
+    fs::write(
+        &bad_file,
+        [
+            "// ==AgentScript==",
+            "// @name bad",
+            "// @match http://127.0.0.1:99999/*",
+            "// @entry http://127.0.0.1:8787/x",
+            "// ==/AgentScript==",
+            "/* @schema {\"params\":{\"type\":\"object\"}} */",
+            "async () => ({})",
+        ]
+        .join("\n"),
+    )
+    .unwrap();
+    let bad = cli(&["validate", bad_file.to_str().unwrap()], &env).await;
+    assert_eq!(bad.code, 1, "{}", bad.json);
+    assert_eq!(bad.json["ok"], false);
+    assert_eq!(bad.json["error"]["code"], "PARSE_BAD_MATCH_PORT");
+    assert_eq!(bad.json["error"]["line"], 3);
+
+    // 文件读不到：系统错误（退出 2）；缺参数也是
+    let missing_path = scripts.join("nope.agent.js");
+    let missing = cli(&["validate", missing_path.to_str().unwrap()], &env).await;
+    assert_eq!(missing.code, 2, "{}", missing.json);
+    assert_eq!(missing.json["error"]["code"], "SYSTEM");
+    let no_arg = cli(&["validate"], &env).await;
+    assert_eq!(no_arg.code, 2, "{}", no_arg.json);
+
+    // 校验只是读文件：不该留下宿主进程或状态目录
+    assert!(!state_dir.join("daemon.pid").exists());
+    assert_eq!(ok.stderr, "");
+    let _ = fs::remove_dir_all(&state_dir);
+    let _ = fs::remove_dir_all(&scripts);
+}
+
+#[tokio::test]
+async fn cli_full_flow_autostart_pair_list_run() {
+    let state_dir = temp_dir("agentscript-test");
+    let port = free_port();
+    let env = CliEnv::new(state_dir.clone(), port);
+    let cap = cli_cap();
+
+    // status 不拉起宿主（观察不该有副作用）：这里是 HOST_NOT_RUNNING，而不是悄悄起一个
+    let cold = cli(&["status"], &env).await;
+    assert_eq!(cold.code, 1, "{}", cold.json);
+    assert_eq!(cold.json["error"]["code"], "HOST_NOT_RUNNING");
+    assert!(!state_dir.join("daemon.pid").exists(), "status 不得拉起宿主");
+
+    // list 拉起宿主（stderr 必须干净）
+    let st = cli(&["list"], &env).await;
+    assert_eq!(st.code, 0, "{}", st.json);
+    assert_eq!(st.json["result"], json!([]));
+    assert_eq!(st.stderr, "", "CLI 不应向 stderr 输出任何内容");
+
+    // pair 生成链接
+    let pair = cli(&["pair"], &env).await;
+    assert_eq!(pair.code, 0, "{}", pair.json);
+    let url = pair.json["result"]["url"].as_str().expect("pair 缺少 url");
+    let token = token_from_pair_url(url);
+    assert!(!token.is_empty());
+
+    // 模拟用户页面确认 + 扩展认领 + hello
+    let p = pair_executor(port, &token, "chrome", "chrome", vec![cap.clone()], 4, HOST_VERSION).await;
+    assert_eq!(p.paired["hostVersion"], HOST_VERSION);
+    assert_eq!(p.hello["type"], "hello_ok", "握手失败：{}", p.hello);
+
+    // status 列出扩展版本与兼容状态（ADR-0019）
+    let status = cli(&["status"], &env).await;
+    assert_eq!(status.code, 0, "{}", status.json);
+    let st_list = status.json["result"].as_array().expect("status result 不是数组");
+    assert_eq!(st_list.len(), 1);
+    assert_eq!(st_list[0]["extensionVersion"], HOST_VERSION);
+    assert_eq!(st_list[0]["compatible"], true);
+    assert_eq!(st_list[0]["incompatibleReason"], Value::Null);
+
+    // list：默认只给判断所需的最小信息（ADR-0014）
+    let list = cli(&["list"], &env).await;
+    assert_eq!(list.code, 0, "{}", list.json);
+    assert_eq!(
+        list.json["result"],
+        json!([{"id": "/get-item", "description": "读取一个条目的标题与价格"}])
+    );
+
+    // 搜索：多词 AND，命中 id 或描述；不命中的空数组不是错误
+    let hit_title = cli(&["list", "条目的标题"], &env).await;
+    assert_eq!(hit_title.json["result"].as_array().unwrap().len(), 1);
+    let hit_both = cli(&["list", "get-item", "价格"], &env).await;
+    assert_eq!(hit_both.json["result"].as_array().unwrap().len(), 1);
+    let miss = cli(&["list", "get-item", "无关词"], &env).await;
+    assert_eq!(miss.json["result"], json!([]));
+
+    // --full：字段与 describe 的成功项一致，且不含站点匹配（那是执行器与审批者的字段）
+    let full_res = cli(&["list", "--full"], &env).await;
+    assert_eq!(full_res.code, 0, "{}", full_res.json);
+    let full = full_res.json["result"][0].clone();
+    assert_eq!(
+        sorted_keys(&full),
+        vec!["contract", "description", "entry", "id", "timeoutSeconds", "version", "visible"]
+    );
+    assert_eq!(full["id"], "/get-item");
+
+    // describe：逐项返回，打错的那个不影响另一个，整体仍算命令成功（退出码 0）
+    let desc = cli(&["describe", "/get-item", "nope"], &env).await;
+    assert_eq!(desc.code, 0, "{}", desc.json);
+    assert_eq!(desc.json["ok"], true);
+    let mut expected = serde_json::Map::new();
+    expected.insert("ok".into(), json!(true));
+    for (k, v) in full.as_object().unwrap() {
+        expected.insert(k.clone(), v.clone());
+    }
+    assert_eq!(desc.json["result"][0], Value::Object(expected));
+    assert_eq!(desc.json["result"][1]["ok"], false);
+    assert_eq!(desc.json["result"][1]["error"]["code"], "CAPABILITY_NOT_FOUND");
+
+    // run（异步回结果）
+    let run_p = spawn_cli(&["run", "get-item", "--params", "{\"id\":\"a1\"}"], &env);
+    let invoke = p.ws.next().await;
+    assert_eq!(invoke["type"], "invoke");
+    p.ws.send(json!({"type": "result", "id": invoke["id"], "result": {"title": "T"}}));
+    let run = run_p.await.unwrap();
+    assert_eq!(run.code, 0, "{}", run.json);
+    assert_eq!(run.json, json!({"ok": true, "result": {"title": "T"}}));
+
+    // 参数非法 JSON → INVALID_PARAMS 退出码 1
+    let bad = cli(&["run", "get-item", "--params", "{oops"], &env).await;
+    assert_eq!(bad.code, 1, "{}", bad.json);
+    assert_eq!(bad.json["error"]["code"], "INVALID_PARAMS");
+
+    // 能力不存在 → 退出码 1
+    let missing = cli(&["run", "nope"], &env).await;
+    assert_eq!(missing.code, 1, "{}", missing.json);
+    assert_eq!(missing.json["error"]["code"], "CAPABILITY_NOT_FOUND");
+
+    // 未知命令 → 退出码 2
+    let unknown = cli(&["nope"], &env).await;
+    assert_eq!(unknown.code, 2, "{}", unknown.json);
+    assert_eq!(unknown.json["error"]["code"], "SYSTEM");
+
+    // 版本不兼容（ADR-0019）：第二个执行器以不兼容版本握手 → 被记录但不进在线队列
+    let pair2 = cli(&["pair"], &env).await;
+    assert_eq!(pair2.code, 0, "{}", pair2.json);
+    let token2 = token_from_pair_url(pair2.json["result"]["url"].as_str().unwrap());
+    let v = agentscript_host::protocol::parse_version(HOST_VERSION).unwrap();
+    let bad_version = format!("{}.{}.0", v.major, v.minor + 1);
+    let p2 = pair_executor(port, &token2, "firefox", "firefox", vec![cap.clone()], 4, &bad_version).await;
+    assert_eq!(p2.hello["type"], "incompatible", "{}", p2.hello);
+    assert_eq!(p2.hello["hostVersion"], HOST_VERSION);
+    assert_eq!(p2.hello["extensionVersion"], bad_version);
+    p2.ws.close().await;
+
+    // status 如实列出不兼容执行器与原因
+    let st2 = cli(&["status"], &env).await;
+    assert_eq!(st2.code, 0, "{}", st2.json);
+    let firefox = st2.json["result"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["name"] == "firefox")
+        .expect("status 缺少 firefox")
+        .clone();
+    assert_eq!(firefox["online"], false);
+    assert_eq!(firefox["compatible"], false);
+    assert_eq!(firefox["extensionVersion"], bad_version);
+    assert!(
+        firefox["incompatibleReason"].as_str().unwrap().contains("主版本和次版本一致"),
+        "原因文案不对：{firefox}"
+    );
+
+    // 仍有兼容的 chrome：list 照常成功
+    let list_still = cli(&["list"], &env).await;
+    assert_eq!(list_still.code, 0, "{}", list_still.json);
+    assert_eq!(list_still.json["result"].as_array().unwrap().len(), 1);
+
+    // 明确点名不兼容执行器：退出码 1 + EXECUTOR_INCOMPATIBLE
+    let targeted = cli(
+        &["run", "get-item", "--params", "{\"id\":\"x\"}", "--browser", "firefox"],
+        &env,
+    )
+    .await;
+    assert_eq!(targeted.code, 1, "{}", targeted.json);
+    assert_eq!(targeted.json["ok"], false);
+    assert_eq!(targeted.json["error"]["code"], "EXECUTOR_INCOMPATIBLE");
+    assert!(targeted.json["error"]["message"].as_str().unwrap().contains("主版本和次版本一致"));
+
+    // unpair：名字打错是能力错误（退出码 1），不是系统故障
+    let un_missing = cli(&["unpair", "nosuch"], &env).await;
+    assert_eq!(un_missing.code, 1, "{}", un_missing.json);
+    assert_eq!(un_missing.json["error"]["code"], "EXECUTOR_NOT_FOUND");
+    assert!(un_missing.json["error"]["message"].as_str().unwrap().contains("chrome"));
+
+    // unpair
+    let un = cli(&["unpair", "chrome"], &env).await;
+    assert_eq!(un.code, 0, "{}", un.json);
+    assert_eq!(un.stderr, "");
+    p.ws.close().await;
+
+    // stop：优雅退出，且此后 status 不会把它叫回来（观察无副作用）
+    let stop = cli(&["stop"], &env).await;
+    assert_eq!(stop.code, 0, "{}", stop.json);
+    assert_eq!(stop.json["result"]["stopped"], true);
+    let mut after = None;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while Instant::now() < deadline {
+        let r = cli(&["status"], &env).await;
+        if r.code == 1 {
+            after = Some(r);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let after = after.expect("stop 之后 status 必须进入 HOST_NOT_RUNNING");
+    assert_eq!(after.json["error"]["code"], "HOST_NOT_RUNNING", "{}", after.json);
+    assert_eq!(after.stderr, "");
+
+    // 幂等：已经停了再 stop 一次，退出码 0
+    let stop_again = cli(&["stop"], &env).await;
+    assert_eq!(stop_again.code, 0, "{}", stop_again.json);
+    assert_eq!(stop_again.json["result"]["stopped"], false);
+
+    // 下一次实际调用照常拉起（stop 是退出，不是关机）
+    let relist = cli(&["list"], &env).await;
+    assert_eq!(relist.code, 0, "{}", relist.json);
+    assert_eq!(relist.json["result"], json!([]));
+
+    cleanup(&env);
+}
+
+#[tokio::test]
+async fn tasks_cancel_and_cancel_queued_do_not_autostart_with_per_item_semantics() {
+    let state_dir = temp_dir("agentscript-tasks");
+    let port = free_port();
+    let env = CliEnv::new(state_dir.clone(), port);
+    let cap = cli_cap();
+
+    // 观察/取消类命令不拉起宿主：宿主没运行时报 HOST_NOT_RUNNING（退出码 1），不留 daemon.pid
+    let cold_tasks = cli(&["tasks"], &env).await;
+    assert_eq!(cold_tasks.code, 1, "{}", cold_tasks.json);
+    assert_eq!(cold_tasks.json["error"]["code"], "HOST_NOT_RUNNING");
+    let cold_cancel = cli(&["cancel", "some-id"], &env).await;
+    assert_eq!(cold_cancel.code, 1, "{}", cold_cancel.json);
+    assert_eq!(cold_cancel.json["error"]["code"], "HOST_NOT_RUNNING");
+    let cold_queued = cli(&["cancel", "--queued"], &env).await;
+    assert_eq!(cold_queued.code, 1, "{}", cold_queued.json);
+    assert_eq!(cold_queued.json["error"]["code"], "HOST_NOT_RUNNING");
+    let usage = cli(&["cancel"], &env).await;
+    assert_eq!(usage.code, 2, "{}", usage.json);
+    assert_eq!(usage.json["error"]["code"], "SYSTEM");
+    assert!(!state_dir.join("daemon.pid").exists(), "tasks/cancel 不得拉起宿主");
+
+    // 拉起宿主并接入一个 concurrency=1 的模拟执行器
+    assert_eq!(cli(&["list"], &env).await.code, 0);
+    let pair = cli(&["pair"], &env).await;
+    assert_eq!(pair.code, 0, "{}", pair.json);
+    let token = token_from_pair_url(pair.json["result"]["url"].as_str().unwrap());
+    let p = pair_executor(port, &token, "chrome", "chrome", vec![cap.clone()], 1, HOST_VERSION).await;
+    assert!(p.paired["hostSessionId"].is_string(), "配对响应缺少 hostSessionId");
+    assert_eq!(p.hello["type"], "hello_ok", "握手失败：{}", p.hello);
+    assert_eq!(p.hello["hostSessionId"], p.paired["hostSessionId"]);
+
+    // 两个调用：第一个执行中，第二个排队
+    let run1_p = spawn_cli(&["run", "get-item", "--params", "{\"id\":\"1\"}"], &env);
+    let inv1 = p.ws.next().await;
+    assert_eq!(inv1["type"], "invoke");
+    let run2_p = spawn_cli(&["run", "get-item", "--params", "{\"id\":\"2\"}"], &env);
+    tokio::time::sleep(Duration::from_millis(150)).await;
+
+    let tasks = cli(&["tasks"], &env).await;
+    assert_eq!(tasks.code, 0, "{}", tasks.json);
+    let rows = tasks.json["result"].as_array().expect("tasks result 不是数组");
+    assert_eq!(rows.len(), 2);
+    let running = &rows[0];
+    let queued = &rows[1];
+    assert_eq!(running["id"], inv1["id"]);
+    assert_eq!(running["state"], "running");
+    assert_eq!(running["capability"], "/get-item");
+    assert_eq!(running["executor"], "chrome");
+    assert!(running["queuedAt"].is_number());
+    assert!(running["startedAt"].is_number());
+    assert_eq!(queued["state"], "queued");
+    assert!(queued["queuedAt"].is_number());
+    assert!(queued.get("startedAt").is_none(), "排队中的调用不应有 startedAt");
+    assert!(running.get("params").is_none(), "任务列表不应暴露 params");
+
+    let tasks_chrome = cli(&["tasks", "--browser", "chrome"], &env).await;
+    assert_eq!(tasks_chrome.json["result"].as_array().unwrap().len(), 2);
+    let tasks_firefox = cli(&["tasks", "--browser", "firefox"], &env).await;
+    assert_eq!(tasks_firefox.json["result"], json!([]));
+
+    // 清空排队：只取消未派发的第二个调用
+    let cleared = cli(&["cancel", "--queued"], &env).await;
+    assert_eq!(cleared.code, 0, "{}", cleared.json);
+    assert_eq!(
+        cleared.json,
+        json!({"ok": true, "result": {"cancelled": 1, "ids": [queued["id"]]}})
+    );
+    let run2 = run2_p.await.unwrap();
+    assert_eq!(run2.code, 1, "{}", run2.json);
+    assert_eq!(run2.json["error"]["code"], "INVOCATION_CANCELLED");
+    assert!(run2.json["error"]["message"].as_str().unwrap().contains("未执行"));
+
+    let tasks_after_clear = cli(&["tasks"], &env).await;
+    assert_eq!(tasks_after_clear.json["result"].as_array().unwrap().len(), 1);
+
+    // 取消执行中：宿主发 cancel；模拟执行器以 INVOCATION_CANCELLED 结算
+    let inv1_id = inv1["id"].as_str().unwrap().to_string();
+    let cancel_p = spawn_cli(&["cancel", &inv1_id, "bogus-id"], &env);
+    let cancel_msg = p.ws.next().await;
+    assert_eq!(cancel_msg["type"], "cancel");
+    assert_eq!(cancel_msg["id"], inv1["id"]);
+    assert_eq!(cancel_msg["reason"], "cancelled");
+    p.ws.send(json!({
+        "type": "invoke_error",
+        "id": inv1["id"],
+        "code": "INVOCATION_CANCELLED",
+        "message": "调用执行中被取消：临时页面已强制关闭"
+    }));
+    let cancel = cancel_p.await.unwrap();
+    assert_eq!(cancel.code, 0, "{}", cancel.json);
+    assert_eq!(
+        cancel.json,
+        json!({
+            "ok": true,
+            "result": [
+                {"id": inv1["id"], "cancelled": true},
+                {"id": "bogus-id", "cancelled": false, "reason": "not_found"}
+            ]
+        })
+    );
+
+    let run1 = run1_p.await.unwrap();
+    assert_eq!(run1.code, 1, "{}", run1.json);
+    assert_eq!(run1.json["error"]["code"], "INVOCATION_CANCELLED");
+
+    let tasks_end = cli(&["tasks"], &env).await;
+    assert_eq!(tasks_end.json["result"], json!([]));
+
+    let stop = cli(&["stop"], &env).await;
+    assert_eq!(stop.code, 0, "{}", stop.json);
+    p.ws.close().await;
+
+    cleanup(&env);
+}

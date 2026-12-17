@@ -12,9 +12,9 @@ const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
 
 // 线协议的码表在宿主侧（扩展只复制了用得到的常量），所以从源码里读，避免两份清单各自漂移。
 function protocolCodes() {
-  const block = /export const ERROR_CODES = \[([\s\S]*?)\]/.exec(read('packages/host/src/protocol.js'));
-  assert.ok(block, '宿主 protocol.js 里应当有 ERROR_CODES');
-  return [...block[1].matchAll(/'([A-Z][A-Z_]+)'/g)].map((m) => m[1]);
+  const block = /pub const ERROR_CODES: &\[&str\] = &\[([\s\S]*?)\];/.exec(read('crates/host/src/protocol.rs'));
+  assert.ok(block, '宿主 crates/host/src/protocol.rs 里应当有 ERROR_CODES');
+  return [...block[1].matchAll(/"([A-Z][A-Z_]+)"/g)].map((m) => m[1]);
 }
 
 test('线协议里的每个错误码都有文案键', () => {
@@ -25,20 +25,25 @@ test('线协议里的每个错误码都有文案键', () => {
   }
 });
 
-test('解析器的每个错误码都有文案键（扫源码，新增抛出点忘了加映射就会红）', () => {
-  const src = read('packages/core/src/index.js');
-  const codes = [...src.matchAll(/new ScriptParseError\('([A-Z][A-Z_]+)'/g)].map((m) => m[1]);
-  assert.ok(codes.length >= 25, `扫到的码只有 ${codes.length} 个，扫描方式可能失效了`);
-  for (const code of new Set(codes)) {
+test('解析器的每个错误码都有文案键（扫扩展 core 与 Rust 宿主源码，新增抛出点忘了加映射就会红）', () => {
+  const coreSrc = read('packages/core/src/index.js');
+  const coreCodes = [...coreSrc.matchAll(/new ScriptParseError\('([A-Z][A-Z_]+)'/g)].map((m) => m[1]);
+  assert.ok(coreCodes.length >= 25, `core 扫到的码只有 ${coreCodes.length} 个，扫描方式可能失效了`);
+  const hostSrc = read('crates/host/src/script.rs');
+  const hostCodes = [...hostSrc.matchAll(/ScriptParseError::new\(\s*"([A-Z][A-Z_]+)"/g)].map((m) => m[1]);
+  assert.ok(hostCodes.length >= 20, `宿主解析器扫到的码只有 ${hostCodes.length} 个，扫描方式可能失效了`);
+  for (const code of new Set([...coreCodes, ...hostCodes])) {
     assert.ok(TEXT_KEYS[code], `解析错误码 ${code} 没有文案键`);
   }
 });
 
 test('宿主里直接写出来的错误码也有文案键', () => {
-  const dir = path.join(root, 'packages', 'host', 'src');
+  const dir = path.join(root, 'crates', 'host', 'src');
   const codes = new Set();
-  for (const f of fs.readdirSync(dir).filter((n) => n.endsWith('.js'))) {
-    for (const m of fs.readFileSync(path.join(dir, f), 'utf8').matchAll(/code: '([A-Z][A-Z_]+)'/g)) codes.add(m[1]);
+  for (const f of fs.readdirSync(dir).filter((n) => n.endsWith('.rs'))) {
+    const src = fs.readFileSync(path.join(dir, f), 'utf8');
+    for (const m of src.matchAll(/ErrorObj::new\("([A-Z][A-Z_]+)"/g)) codes.add(m[1]);
+    for (const m of src.matchAll(/"code":\s*"([A-Z][A-Z_]+)"/g)) codes.add(m[1]);
   }
   assert.ok(codes.size > 0, '没扫到任何码，扫描方式可能失效了');
   for (const code of codes) assert.ok(TEXT_KEYS[code], `宿主错误码 ${code} 没有文案键`);

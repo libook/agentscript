@@ -8,7 +8,7 @@ English | [简体中文](README.md)
 
 AgentScript lets you turn pages of websites you use into small scripts (`*.agent.js`). Once you approve a script, it is installed into the browser extension; an Agent invokes it through a local CLI by capability id plus JSON parameters — the script reads or operates on the page in a temporary tab, then the tab closes. Code enters the system only through your approval, and the Agent's call channel never carries code.
 
-> **Project status: developer preview, not yet publicly released.** AgentScript is not distributed through the npm registry or the Chrome/Edge/Firefox extension stores yet; this repository is the only source. Every `npm` command below runs in the **repository root**: `npm install` only installs this repository's dependencies, and `npm link -w @agentscript/host` links the local workspace as a global `agentscript` command — it does not install a published package from npm.
+> **Project status: developer preview, not yet publicly released.** The host is not distributed through npm, and the extension is not in the Chrome/Edge/Firefox stores yet; this repository is the only source. Every command below runs in the **repository root**: `npm install` only installs dependencies for building the extension; the host is a single Rust binary under `crates/host`, built with Cargo or installed with `cargo install --path crates/host`, and needs no Node.js at runtime.
 
 ## Security model
 
@@ -26,18 +26,19 @@ AgentScript lets you turn pages of websites you use into small scripts (`*.agent
 
 | Component | Location | Responsibility |
 |---|---|---|
-| Host | `packages/host` | Local daemon + CLI. Any `agentscript` command starts the daemon automatically (bound to `127.0.0.1:19420` only); it stores no scripts and caches no contracts. |
+| Host | `crates/host` | Local daemon + CLI implemented in Rust (single binary `agentscript`). Any `agentscript` command starts the daemon automatically (bound to `127.0.0.1:19420` only); it stores no scripts and caches no contracts, and needs no Node.js at runtime. |
 | Executor | `packages/extension` | Browser extension (Chrome/Edge 135+, Firefox 136+, one codebase). The sole keeper and runner of scripts. |
 | Core | `packages/core` | `.agent.js` parsing, `@match`/`@exclude` pattern validation, parameter validation (interpreted, CSP-safe, no `eval`). |
 
 ## Quick start (from source)
 
-Requirements: Node.js 22+, Chrome/Edge 135+ or Firefox 136+. Run these commands in the repository root:
+Requirements: Rust toolchain (stable) to build the host; Node.js 22+ to build the extension; Chrome/Edge 135+ or Firefox 136+. Run these commands in the repository root:
 
 ```bash
 npm install
-npm link -w @agentscript/host        # links the local workspace as a global `agentscript` command
 npm run build -w @agentscript/extension
+cargo build --release -p agentscript-host   # produces target/release/agentscript (agentscript.exe on Windows)
+cargo install --path crates/host             # optional: install into PATH (~/.cargo/bin) as `agentscript`
 ```
 
 1. **Load the extension**
@@ -132,18 +133,20 @@ Key error codes: `PERMISSION_DENIED` (request outside the origin boundary or und
 
 - [User guide](docs/user-guide.md) (Chinese): installation, script format, approval and batch approval, script library, config packs, invocation log, tasks page, error codes, troubleshooting, known limits
 - [Glossary](GLOSSARY.md) (Chinese): precise meanings of capability, script, approval, invocation log, site match, and more
-- [Architecture decision records](docs/adr/): ADR-0001 to ADR-0021 (code/call separation, pairing channel, ephemeral pages, CSP-safe parsing, approval as an event, version compatibility, cancellation, network permissions, and more)
+- [Architecture decision records](docs/adr/): ADR-0001 to ADR-0024 (code/call separation, pairing channel, ephemeral pages, CSP-safe parsing, approval as an event, version compatibility, cancellation, network permissions, the Rust host rewrite, and more)
 - [`skills/agentscript-cli`](skills/agentscript-cli/SKILL.md): skill for Agents (calling flow and script authoring rules)
 - [CHANGELOG](CHANGELOG.md): release history
 
 ## Development
 
 ```bash
-npm test        # all workspace tests (core / extension / host)
-npm run demo    # start the local demo site on 127.0.0.1:8787
+npm test                       # Rust host tests + all JS workspace tests
+npm run test:host              # Rust host only: cargo test --workspace
+npm test -w @agentscript/extension   # extension only
+npm run demo                   # start the local demo site on 127.0.0.1:8787
 ```
 
-Tests live next to the code in `packages/*/test/`; installable sample scripts are in `examples/`. The extension build output in `packages/extension/dist/` is git-ignored; rebuild with `npm run build -w @agentscript/extension`.
+Tests live next to the code: inline unit tests under `crates/host/src/` and integration tests under `crates/host/tests/` for the Rust host, and `packages/*/test/` for the extension and core; installable sample scripts are in `examples/`. Build outputs `packages/extension/dist/` and the Rust `target/` directory are git-ignored; rebuild the extension with `npm run build -w @agentscript/extension` and the host with `cargo build --release -p agentscript-host`.
 
 ## Known limits
 

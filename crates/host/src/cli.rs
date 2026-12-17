@@ -1,0 +1,627 @@
+// agentscript CLI：任何实际命令自动拉起宿主守护进程（单实例），经本地 IPC 调用。
+// 输出契约：stdout 单 JSON；退出码 0 成功 / 1 能力错误 / 2 系统错误。
+// 完全同步实现（std::net::TcpStream），不启动异步运行时，冷启动更快。
+use crate::paths::{default_state_dir, ensure_ipc_token};
+use crate::protocol::DEFAULT_PORT;
+use crate::script::parse_script;
+use serde_json::{json, Map, Value};
+use std::collections::HashMap;
+use std::fs;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+const HELP: &str = r#"agentscript — Agent 受控页面执行工具
+用法:
+  agentscript list [关键词...] [--full]      能力清单：默认只给 id 与 description，够判断该不该调
+  agentscript describe <name...>             一次取一个或多个能力的完整契约（怎么调）
+  agentscript run <name> --params '<json>' [--browser <name>]
+  agentscript validate <file>               本地校验 .agent.js（不连宿主、不安装），通过时输出标识与契约
+  agentscript pair                          生成配对链接（在浏览器打开并确认）
+  agentscript status                        查看执行器连接与队列状态（不自动启动宿主）
+  agentscript tasks [--browser <name>]      列出排队中与执行中的调用（不自动启动宿主）
+  agentscript cancel <id...>                取消指定调用（排队中直接取消；执行中硬终止并等确认）
+  agentscript cancel --queued [--browser <name>]  清空尚未派发的排队调用（不碰执行中）
+  agentscript stop                          结束宿主守护进程（下次实际调用会自动启动）
+  agentscript unpair <name>                 撤销配对
+输出: stdout 单 JSON。退出码: 0 成功 / 1 能力错误 / 2 系统错误。
+     describe 与 run 的寻址规则相同：完整标识唯一，短名只在全库唯一时可用。
+     describe 与 cancel 逐项返回：某项失败不影响其他项，整体仍是"命令成功"（退出码 0）。
+注意: EXECUTOR_OFFLINE（执行中掉线）语义为"结果未知"，写操作请勿盲目重试。
+     EXECUTOR_INCOMPATIBLE 表示扩展与宿主主/次版本不一致：请更新扩展或 CLI，勿重试。
+     INVOCATION_CANCELLED：排队中取消＝未执行可重试；执行中取消＝页面已强制关闭、副作用可能已发生。
+     PERMISSION_DENIED：脚本请求超出同源边界或 @methods 方法白名单（请求未发出），需改脚本后重新批准。"#;
+
+// 取值型参数吃掉了下一个词之后，`list --full foo` 会变成 full="foo"、搜索词丢了。
+// 所以布尔开关单独列出：它们不消费后面的位置参数。
+const BOOLEAN_FLAGS: [&str; 3] = ["full", "help", "queued"];
+
+#[derive(Debug, Clone)]
+enum Flag {
+    Bool,
+    Str(String),
+}
+
+struct ParsedArgs {
+    positional: Vec<String>,
+    flags: HashMap<String, Flag>,
+}
+
+fn parse_args(argv: &[String]) -> ParsedArgs {
+    let mut positional = Vec::new();
+    let mut flags = HashMap::new();
+    let mut i = 0;
+    while i < argv.len() {
+        let a = &argv[i];
+        if let Some(key) = a.strip_prefix("--") {
+            let is_bool = BOOLEAN_FLAGS.contains(&key);
+            if !is_bool && i + 1 < argv.len() && !argv[i + 1].starts_with("--") {
+                flags.insert(key.to_string(), Flag::Str(argv[i + 1].clone()));
+                i += 2;
+                continue;
+            }
+            flags.insert(key.to_string(), Flag::Bool);
+        } else {
+            positional.push(a.clone());
+        }
+        i += 1;
+    }
+    ParsedArgs { positional, flags }
+}
+
+impl ParsedArgs {
+    fn flag_str(&self, key: &str) -> Option<String> {
+        match self.flags.get(key) {
+            Some(Flag::Str(s)) => Some(s.clone()),
+            _ => None,
+        }
+    }
+
+    fn flag_is_true(&self, key: &str) -> bool {
+        matches!(self.flags.get(key), Some(Flag::Bool))
+    }
+}
+
+fn emit(value: &Value, exit_code: i32) -> i32 {
+    let text = serde_json::to_string(value).unwrap_or_else(|_| "{}".to_string());
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{text}");
+    let _ = out.flush();
+    exit_code
+}
+
+fn fail(message: &str) -> i32 {
+    emit(&json!({"ok": false, "error": {"code": "SYSTEM", "message": message}}), 2)
+}
+
+fn read_env() -> (PathBuf, u16) {
+    let state_dir = std::env::var("AGENTSCRIPT_STATE_DIR")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(default_state_dir);
+    let port = std::env::var("AGENTSCRIPT_PORT")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .and_then(|s| s.trim().parse::<u16>().ok())
+        .unwrap_or(DEFAULT_PORT);
+    (state_dir, port)
+}
+
+fn encode_query_value(s: &str) -> String {
+    let mut out = String::new();
+    for &b in s.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'*' | b'-' | b'.' | b'_') {
+            out.push(b as char);
+        } else if b == b' ' {
+            out.push('+');
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn decode_chunked(body: &[u8]) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    let mut rest = body;
+    loop {
+        let Some(pos) = rest.windows(2).position(|w| w == b"\r\n") else {
+            return Err("IPC 返回非 JSON：分块响应损坏".to_string());
+        };
+        let size_line = String::from_utf8_lossy(&rest[..pos]);
+        let size_hex = size_line.split(';').next().unwrap_or("").trim();
+        let size = usize::from_str_radix(size_hex, 16)
+            .map_err(|_| "IPC 返回非 JSON：分块响应损坏".to_string())?;
+        rest = &rest[pos + 2..];
+        if size == 0 {
+            break;
+        }
+        if rest.len() < size {
+            return Err("IPC 返回非 JSON：分块响应损坏".to_string());
+        }
+        out.extend_from_slice(&rest[..size]);
+        rest = &rest[size..];
+        if rest.starts_with(b"\r\n") {
+            rest = &rest[2..];
+        }
+    }
+    Ok(out)
+}
+
+fn http_json(
+    port: u16,
+    token: &str,
+    method: &str,
+    pathname: &str,
+    body: Option<&Value>,
+) -> Result<Value, String> {
+    let payload = body.map(|b| b.to_string());
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(120))
+        .map_err(|e| e.to_string())?;
+    let timeout = Some(Duration::from_secs(120));
+    let _ = stream.set_read_timeout(timeout);
+    let _ = stream.set_write_timeout(timeout);
+    let mut request = format!(
+        "{method} {pathname} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nx-agentscript-ipc: {token}\r\n"
+    );
+    if let Some(payload) = &payload {
+        request.push_str(&format!("Content-Length: {}\r\n", payload.len()));
+    }
+    request.push_str("Connection: close\r\n\r\n");
+    stream.write_all(request.as_bytes()).map_err(|e| e.to_string())?;
+    if let Some(payload) = &payload {
+        stream.write_all(payload.as_bytes()).map_err(|e| e.to_string())?;
+    }
+    let mut raw = Vec::new();
+    let read_result = stream.read_to_end(&mut raw);
+    if let Err(e) = read_result {
+        if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) {
+            return Err("IPC 超时".to_string());
+        }
+        return Err(e.to_string());
+    }
+    let Some(head_end) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
+        return Err("IPC 返回非 JSON：响应缺少头部".to_string());
+    };
+    let head = String::from_utf8_lossy(&raw[..head_end]);
+    let mut body_bytes = raw[head_end + 4..].to_vec();
+    if head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
+        body_bytes = decode_chunked(&body_bytes)?;
+    }
+    let text = String::from_utf8_lossy(&body_bytes);
+    serde_json::from_str::<Value>(&text).map_err(|e| format!("IPC 返回非 JSON：{e}"))
+}
+
+fn ipc(state_dir: &Path, port: u16, method: &str, pathname: &str, body: Option<&Value>) -> Result<Value, String> {
+    let token = ensure_ipc_token(state_dir)?;
+    http_json(port, &token, method, pathname, body)
+}
+
+#[cfg(windows)]
+fn process_alive(pid: u32) -> bool {
+    type Handle = *mut std::ffi::c_void;
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const STILL_ACTIVE: u32 = 259;
+    const ERROR_ACCESS_DENIED: u32 = 5;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32) -> Handle;
+        fn GetExitCodeProcess(h_process: Handle, lp_exit_code: *mut u32) -> i32;
+        fn CloseHandle(h_object: Handle) -> i32;
+        fn GetLastError() -> u32;
+    }
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            // 进程存在但无权打开：按存活处理。
+            return GetLastError() == ERROR_ACCESS_DENIED;
+        }
+        let mut code: u32 = 0;
+        let ok = GetExitCodeProcess(h, &mut code);
+        CloseHandle(h);
+        ok != 0 && code == STILL_ACTIVE
+    }
+}
+
+#[cfg(unix)]
+fn process_alive(pid: u32) -> bool {
+    if unsafe { libc::kill(pid as libc::pid_t, 0) } == 0 {
+        return true;
+    }
+    std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+#[cfg(not(any(windows, unix)))]
+fn process_alive(_pid: u32) -> bool {
+    true
+}
+
+fn daemon_pid_alive(state_dir: &Path) -> bool {
+    let Ok(text) = fs::read_to_string(state_dir.join("daemon.pid")) else { return false };
+    let Ok(pid) = text.trim().parse::<u32>() else { return false };
+    pid != 0 && process_alive(pid)
+}
+
+fn daemon_alive(state_dir: &Path, port: u16) -> bool {
+    // 先看 daemon.pid：Windows 上向没人监听的 127.0.0.1 端口 connect 要约 2s 才返回
+    // WSAECONNREFUSED，冷探测（status/tasks/自动拉起前）不能每次先等两秒。
+    if !daemon_pid_alive(state_dir) {
+        return false;
+    }
+    match ipc(state_dir, port, "GET", "/ipc/status", None) {
+        Ok(v) => v.get("ok") == Some(&Value::Bool(true)),
+        Err(_) => false,
+    }
+}
+
+#[cfg(windows)]
+fn detach_inheritable_std_handles() {
+    // 调用方捕获 CLI 输出时，stdout/stderr 是可继承的管道句柄。Windows 的 CreateProcess
+    // 会让子进程继承所有可继承句柄——即使子进程 stdio 指向 NUL，守护进程仍会持有调用方
+    // 管道的写端，CLI 退出后调用方等不到 EOF 而挂住。拉起守护进程前把本进程标准句柄
+    // 标为不可继承（只影响后续子进程，不影响本进程继续写自己的 stdout）。
+    type Handle = *mut std::ffi::c_void;
+    const STD_INPUT_HANDLE: u32 = -10i32 as u32;
+    const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
+    const STD_ERROR_HANDLE: u32 = -12i32 as u32;
+    const HANDLE_FLAG_INHERIT: u32 = 0x0000_0001;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetStdHandle(n_std_handle: u32) -> Handle;
+        fn SetHandleInformation(h_object: Handle, dw_mask: u32, dw_flags: u32) -> i32;
+    }
+    unsafe {
+        for id in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            let h = GetStdHandle(id);
+            if !h.is_null() && h as isize != -1 {
+                SetHandleInformation(h, HANDLE_FLAG_INHERIT, 0);
+            }
+        }
+    }
+}
+
+fn spawn_daemon(state_dir: &Path, port: u16) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut command = Command::new(exe);
+    command
+        .arg("__daemon")
+        .env("AGENTSCRIPT_STATE_DIR", state_dir)
+        .env("AGENTSCRIPT_PORT", port.to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        detach_inheritable_std_handles();
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        unsafe {
+            command.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+    }
+    let child = command.spawn().map_err(|e| e.to_string())?;
+    // 脱离：丢弃 Child 句柄等价于 unref（不等待、不杀进程）。
+    drop(child);
+    Ok(())
+}
+
+fn ensure_daemon(state_dir: &Path, port: u16) -> Result<(bool, bool), String> {
+    if daemon_alive(state_dir, port) {
+        return Ok((true, false));
+    }
+    fs::create_dir_all(state_dir).map_err(|e| e.to_string())?;
+    ensure_ipc_token(state_dir)?; // 先写令牌，守护进程启动时读同一份
+    let _ = spawn_daemon(state_dir, port);
+    // 等宿主就绪（最多 5s）；宿主在绑定端口后才写 daemon.pid。
+    for i in 0..250 {
+        std::thread::sleep(Duration::from_millis(if i == 0 { 10 } else { 20 }));
+        if daemon_alive(state_dir, port) {
+            return Ok((true, true));
+        }
+    }
+    Ok((false, true))
+}
+
+// 冷启动补偿（ADR-0008）：宿主刚被本次命令拉起时，执行器可能还在退避窗口里。
+// 不等这一下，"stop 之后的第一次 run" 会撞上假离线，而它看起来和真离线一模一样。
+fn wait_for_executor(state_dir: &Path, port: u16, browser: Option<&str>, timeout_ms: u64) {
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    while Instant::now() < deadline {
+        if let Ok(r) = ipc(state_dir, port, "GET", "/ipc/status", None) {
+            let list: Vec<&Value> = r
+                .get("result")
+                .and_then(|v| v.as_array())
+                .map(|items| items.iter().collect())
+                .unwrap_or_default();
+            if list.is_empty() {
+                return;
+            }
+            let matches_browser = |e: &&Value, b: &str| {
+                e.get("name").and_then(|v| v.as_str()) == Some(b)
+                    || e.get("browser").and_then(|v| v.as_str()) == Some(b)
+            };
+            if let Some(b) = browser {
+                if !list.iter().any(|e| matches_browser(e, b)) {
+                    return;
+                }
+                if list
+                    .iter()
+                    .any(|e| matches_browser(e, b) && e.get("compatible") == Some(&Value::Bool(false)))
+                {
+                    return;
+                }
+            } else if list.iter().all(|e| e.get("compatible") == Some(&Value::Bool(false))) {
+                return;
+            }
+            let online = match browser {
+                Some(b) => list
+                    .iter()
+                    .any(|e| e.get("online") == Some(&Value::Bool(true)) && matches_browser(e, b)),
+                None => list.iter().any(|e| e.get("online") == Some(&Value::Bool(true))),
+            };
+            if online {
+                return;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+fn emit_ipc_result(result: Result<Value, String>) -> i32 {
+    match result {
+        Ok(v) => {
+            let ok = v.get("ok") == Some(&Value::Bool(true));
+            emit(&v, if ok { 0 } else { 1 })
+        }
+        Err(message) => fail(&message),
+    }
+}
+
+fn run_validate(args: &ParsedArgs) -> i32 {
+    let Some(file) = args.positional.get(1) else {
+        return fail("用法: agentscript validate <file>");
+    };
+    let bytes = match fs::read(file) {
+        Ok(bytes) => bytes,
+        Err(e) => return fail(&format!("读取文件失败：{e}")),
+    };
+    let source = String::from_utf8_lossy(&bytes).into_owned();
+    match parse_script(&source) {
+        Ok(parsed) => {
+            let cap = parsed.to_capability_json();
+            let mut result = Map::new();
+            result.insert("file".into(), Value::String(file.clone()));
+            if let Value::Object(fields) = cap {
+                for (k, v) in fields {
+                    result.insert(k, v);
+                }
+            }
+            emit(&json!({"ok": true, "result": Value::Object(result)}), 0)
+        }
+        Err(err) => {
+            let mut error = Map::new();
+            error.insert("code".into(), Value::String(err.code.to_string()));
+            error.insert("message".into(), Value::String(err.full_message()));
+            if let Some(line) = err.line {
+                error.insert("line".into(), json!(line));
+            }
+            emit(&json!({"ok": false, "error": Value::Object(error)}), 1)
+        }
+    }
+}
+
+pub fn run(argv: &[String]) -> i32 {
+    let args = parse_args(argv);
+    let cmd = args.positional.first().cloned();
+    let help_flag = args.flag_is_true("help");
+    if cmd.is_none() || help_flag {
+        let mut out = std::io::stdout().lock();
+        let _ = writeln!(out, "{HELP}");
+        let _ = out.flush();
+        // 明确要了帮助就不算失败；什么都没给才是用法错误（退出码 2）
+        return if cmd.is_some() || help_flag { 0 } else { 2 };
+    }
+    let cmd = cmd.unwrap();
+    let (state_dir, port) = read_env();
+
+    // 观察不该有副作用（ADR-0008）：status 若也自动拉起，用户想确认"停了没有"的那一下
+    // 就把宿主叫回来了，stop 看起来像没生效。
+    if cmd == "status" {
+        if !daemon_alive(&state_dir, port) {
+            return emit(
+                &json!({
+                    "ok": false,
+                    "error": {
+                        "code": "HOST_NOT_RUNNING",
+                        "message": "宿主未运行。下一次实际调用（list/run/pair/unpair）会自动启动"
+                    }
+                }),
+                1,
+            );
+        }
+        return emit_ipc_result(ipc(&state_dir, port, "GET", "/ipc/status", None));
+    }
+
+    if cmd == "stop" {
+        if !daemon_alive(&state_dir, port) {
+            return emit(
+                &json!({"ok": true, "result": {"stopped": false, "note": "宿主未运行"}}),
+                0,
+            );
+        }
+        return emit_ipc_result(ipc(&state_dir, port, "POST", "/ipc/stop", None));
+    }
+
+    if cmd == "tasks" {
+        if !daemon_alive(&state_dir, port) {
+            return emit(
+                &json!({
+                    "ok": false,
+                    "error": {
+                        "code": "HOST_NOT_RUNNING",
+                        "message": "宿主未运行，没有可查看的任务。下一次实际调用（list/run/pair/unpair）会自动启动"
+                    }
+                }),
+                1,
+            );
+        }
+        let mut qs = String::new();
+        if let Some(browser) = args.flag_str("browser") {
+            qs.push_str(&format!("browser={}", encode_query_value(&browser)));
+        }
+        let pathname = if qs.is_empty() { "/ipc/tasks".to_string() } else { format!("/ipc/tasks?{qs}") };
+        return emit_ipc_result(ipc(&state_dir, port, "GET", &pathname, None));
+    }
+
+    if cmd == "cancel" {
+        let queued = args.flag_is_true("queued");
+        let ids: Vec<String> = args.positional.iter().skip(1).cloned().collect();
+        if !queued && ids.is_empty() {
+            return fail("用法: agentscript cancel <id...> 或 agentscript cancel --queued [--browser <name>]");
+        }
+        if !daemon_alive(&state_dir, port) {
+            return emit(
+                &json!({
+                    "ok": false,
+                    "error": {
+                        "code": "HOST_NOT_RUNNING",
+                        "message": "宿主未运行，没有可取消的调用。下一次实际调用（list/run/pair/unpair）会自动启动"
+                    }
+                }),
+                1,
+            );
+        }
+        let body = if queued {
+            let mut map = Map::new();
+            map.insert("queued".into(), Value::Bool(true));
+            if let Some(browser) = args.flag_str("browser") {
+                map.insert("browser".into(), Value::String(browser));
+            }
+            Value::Object(map)
+        } else {
+            json!({"ids": ids})
+        };
+        return emit_ipc_result(ipc(&state_dir, port, "POST", "/ipc/cancel", Some(&body)));
+    }
+
+    // 本地校验：不拉起宿主、不碰状态目录。
+    if cmd == "validate" {
+        return run_validate(&args);
+    }
+
+    let (alive, spawned) = match ensure_daemon(&state_dir, port) {
+        Ok(v) => v,
+        Err(e) => return fail(&e),
+    };
+    if !alive {
+        return fail(&format!(
+            "宿主守护进程启动失败（端口被占用？查看 {}）",
+            state_dir.display()
+        ));
+    }
+    if spawned && cmd == "run" {
+        let browser = args.flag_str("browser");
+        wait_for_executor(&state_dir, port, browser.as_deref(), 10_000);
+    }
+
+    let result = match cmd.as_str() {
+        "list" => {
+            let mut parts: Vec<String> = Vec::new();
+            for kw in args.positional.iter().skip(1) {
+                parts.push(format!("q={}", encode_query_value(kw)));
+            }
+            if args.flag_is_true("full") {
+                parts.push("full=true".to_string());
+            }
+            let pathname = if parts.is_empty() {
+                "/ipc/list".to_string()
+            } else {
+                format!("/ipc/list?{}", parts.join("&"))
+            };
+            ipc(&state_dir, port, "GET", &pathname, None)
+        }
+        "describe" => {
+            let ids: Vec<String> = args.positional.iter().skip(1).cloned().collect();
+            if ids.is_empty() {
+                return fail("用法: agentscript describe <name...>");
+            }
+            ipc(&state_dir, port, "POST", "/ipc/describe", Some(&json!({"ids": ids})))
+        }
+        "pair" => ipc(&state_dir, port, "POST", "/ipc/pair", None),
+        "unpair" => {
+            let Some(name) = args.positional.get(1) else {
+                return fail("用法: agentscript unpair <name>");
+            };
+            ipc(&state_dir, port, "POST", "/ipc/unpair", Some(&json!({"name": name})))
+        }
+        "run" => {
+            let Some(name) = args.positional.get(1) else {
+                return fail("用法: agentscript run <name> --params '<json>'");
+            };
+            let mut params = json!({});
+            if let Some(flag) = args.flags.get("params") {
+                match flag {
+                    Flag::Str(raw) => match serde_json::from_str::<Value>(raw) {
+                        Ok(v) => params = v,
+                        Err(_) => {
+                            return emit(
+                                &json!({
+                                    "ok": false,
+                                    "error": {"code": "INVALID_PARAMS", "message": "--params 不是合法 JSON"}
+                                }),
+                                1,
+                            );
+                        }
+                    },
+                    Flag::Bool => params = Value::Bool(true),
+                }
+            }
+            let mut body = Map::new();
+            body.insert("name".into(), Value::String(name.clone()));
+            body.insert("params".into(), params);
+            if let Some(flag) = args.flags.get("browser") {
+                match flag {
+                    Flag::Str(b) => {
+                        body.insert("browser".into(), Value::String(b.clone()));
+                    }
+                    Flag::Bool => {
+                        body.insert("browser".into(), Value::Bool(true));
+                    }
+                }
+            }
+            ipc(&state_dir, port, "POST", "/ipc/run", Some(&Value::Object(body)))
+        }
+        _ => return fail(&format!("未知命令 {cmd}，运行 agentscript --help")),
+    };
+    match result {
+        Ok(v) => {
+            let ok = v.get("ok") == Some(&Value::Bool(true));
+            let code = if ok {
+                0
+            } else {
+                let is_system = v
+                    .get("error")
+                    .and_then(|e| e.get("code"))
+                    .and_then(|c| c.as_str())
+                    == Some("SYSTEM");
+                if is_system { 2 } else { 1 }
+            };
+            emit(&v, code)
+        }
+        Err(message) => fail(&message),
+    }
+}

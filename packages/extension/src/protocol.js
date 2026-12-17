@@ -1,4 +1,4 @@
-// 协议常量（与 packages/host/src/protocol.js 保持一致；扩展打包不依赖 npm 宿主包）
+// 协议常量（与 crates/host/src/protocol.rs 保持一致；扩展打包不依赖宿主）
 export const DEFAULT_PORT = 19420;
 export const RESULT_LIMIT_BYTES = 1024 * 1024;
 export const DEFAULT_CONCURRENCY = 4;
@@ -10,7 +10,7 @@ export const INVOCATION_CANCELLED_RUNNING_MESSAGE = '调用执行中被取消：
 export const HOST_STOPPED_RETRY_MS = 5_000;
 export const HOST_STOPPED_FAST_MS = 3 * 60_000;
 
-// 版本兼容（ADR-0019）：与宿主侧 protocol.js 的 parseVersion / isVersionCompatible 保持同义。
+// 版本兼容（ADR-0019）：与宿主侧 protocol.rs 的 parse_version / is_version_compatible 保持同义。
 // 两侧统一三段式版本号 X.Y.Z，主版本与次版本一致即兼容，修订号可不同；缺失或格式非法一律不兼容。
 const VERSION_RE = /^(\d+)\.(\d+)\.(\d+)$/;
 

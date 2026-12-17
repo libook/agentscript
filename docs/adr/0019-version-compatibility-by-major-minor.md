@@ -4,7 +4,7 @@
 
 ## 决定
 
-- **兼容性只由双方同步的三段式版本号决定**：宿主端与扩展端统一 `X.Y.Z`（取自各自 `package.json` / manifest 版本），**主版本（major）与次版本（minor）一致即兼容**，修订号（patch）可不同。严格按 `^(\d+)\.(\d+)\.(\d+)$` 解析；版本缺失、格式非法或 major/minor 不一致，一律不兼容。
+- **兼容性只由双方同步的三段式版本号决定**：宿主端与扩展端统一 `X.Y.Z`（取自 `crates/host/Cargo.toml` / 扩展 `package.json` / manifest 版本），**主版本（major）与次版本（minor）一致即兼容**，修订号（patch）可不同。严格按 `^(\d+)\.(\d+)\.(\d+)$` 解析；版本缺失、格式非法或 major/minor 不一致，一律不兼容。
 - **1.0.0 之前不兼容旧版、不做迁移**：旧扩展的 `hello` 不带 `version`，新宿主按不兼容拒绝；新扩展面对不带 `hostVersion` 的旧宿主，同样判定不兼容。旧版直接升级到同一版本即可。
 - **移除 `PROTOCOL_VERSION` 常量与 `paired` / `hello_ok` 里的 `protocol` 字段**，版本号是唯一门禁。
 - **握手携带版本**：
@@ -20,12 +20,12 @@
   - `run` / `describe`：目标或候选执行器不兼容且无可用兼容执行器时返回 `EXECUTOR_INCOMPATIBLE`（`describe` 逐项返回，不影响其它项）。
   - `list`：无任何兼容在线执行器但存在不兼容执行器时整体返回 `EXECUTOR_INCOMPATIBLE`；否则照常返回可用能力。
   - `status` 仍 `ok: true`，如实列出各执行器状态与原因。
-  - 本次不检查 CLI 与正在运行的宿主进程版本：两者来自同一个 npm 包、同版本发布；旧 daemon 用 `agentscript stop` 处理。
+  - 本次不检查 CLI 与正在运行的宿主进程版本：两者来自同一个可执行文件（0.7.0 前同处一个 JS 包、同版本发布）；旧 daemon 用 `agentscript stop` 处理。
 - **扩展端状态**：
   - 新增状态 `incompatible`，界面用危险色（同 `rejected`）；文案中文「扩展与宿主版本不兼容」/ 英文「Incompatible with the host」。
   - 状态提示展示双方版本与规则，并指引更新扩展或 CLI 使主版本和次版本一致；保留凭据、隐藏配对按钮（凭据仍有效）、保留手动重试。
   - 状态保持 `incompatible` 不闪烁（不闪回 `offline_wait` / `connecting`），自动按现有退避 1s→5s 重试；对方升级后握手成功自动恢复 `online`。退避在握手成功（`hello_ok` 兼容）时才归零，避免可达但不兼容时退避失效。
-- **版本同步护栏**：新增测试断言 `packages/host/package.json`、`packages/extension/package.json`、两份 `manifest.*.json` 的 `version` 完全相等且为三段式（`dist/` 是构建产物，不参与）。
+- **版本同步护栏**：新增测试断言 `crates/host/Cargo.toml`、`packages/extension/package.json`、两份 `manifest.*.json` 与根 `package.json` 的 `version` 完全相等且为三段式（`dist/` 是构建产物，不参与）。
 
 ## 代价
 

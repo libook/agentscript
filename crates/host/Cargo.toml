@@ -1,0 +1,29 @@
+[package]
+name = "agentscript-host"
+version = "0.7.0"
+edition = "2021"
+description = "AgentScript host CLI and daemon: controlled page execution for agents"
+license = "MIT"
+
+[lib]
+name = "agentscript_host"
+path = "src/lib.rs"
+
+[[bin]]
+name = "agentscript"
+path = "src/main.rs"
+
+[dependencies]
+axum = { version = "0.7.9", default-features = false, features = ["http1", "tokio", "ws", "original-uri"] }
+futures-util = "0.3"
+getrandom = "0.2"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros", "signal", "process", "io-util"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tokio-tungstenite = "0.24"

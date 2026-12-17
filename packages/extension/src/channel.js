@@ -1,5 +1,5 @@
 // 执行器通道客户端：连接、配对认领、hello、指数退避重连（ADR-0002）。
-// 与宿主协议见 packages/host/src/protocol.js（常量在此复制，扩展不依赖 npm 包）。
+// 与宿主协议见 crates/host/src/protocol.rs（常量在此复制，扩展不依赖宿主）。
 import {
   HOST_STOPPED_RETRY_MS, HOST_STOPPED_FAST_MS, isVersionCompatible,
 } from './protocol.js';

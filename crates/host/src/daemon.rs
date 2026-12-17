@@ -1,0 +1,1095 @@
+// 宿主守护进程：WebSocket 通道 + 配对 + HTTP IPC + 调用路由编排。
+// 状态迁移全部在 state.rs 的单 owner 事件循环里；本模块负责 IO、HTTP/WS 接入与
+// 需要跨多步事件的调用编排（实时能力查询、寻址、列表投影）。
+use crate::paths::ensure_ipc_token;
+use crate::protocol::{
+    version_incompatible_reason, CANCEL_CONFIRM_MS, DEFAULT_PORT, HOST_VERSION, SHUTDOWN_GRACE_MS,
+};
+use crate::script::{cap_id_from_value, capability_matches_query};
+use crate::state::{
+    map_cancel_results, resolve_cancel_steps, unique_preserve, ApiResult, ErrorObj, Event,
+    ExecutorStatus, OutMsg, Reply, Snapshot, StateConfig, StateMachine,
+};
+use crate::util::{js_nullish_string, js_string};
+use axum::body::Body;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{OriginalUri, State};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{any, get};
+use axum::Router;
+use futures_util::{SinkExt, StreamExt};
+use regex::Regex;
+use serde_json::{json, Map, Value};
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+use tokio::sync::{mpsc, oneshot};
+
+const PAIR_PAGE_HTML: &str = include_str!("pair-page.html");
+const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
+
+static NEXT_CONN_ID: AtomicU64 = AtomicU64::new(1);
+
+fn next_conn_id() -> u64 {
+    NEXT_CONN_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+fn extension_origin_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)^(chrome-extension|moz-extension|safari-web-extension)://[a-z0-9-]+$").unwrap())
+}
+
+fn pair_origin_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^http://127\.0\.0\.1(:\d+)?$").unwrap())
+}
+
+fn is_extension_origin(origin: &str) -> bool {
+    extension_origin_re().is_match(origin)
+}
+
+fn is_pair_origin(origin: &str) -> bool {
+    pair_origin_re().is_match(origin)
+}
+
+// ---- 能力视图（ADR-0014）----
+
+fn brief_view(cap: &Value) -> Value {
+    let mut map = Map::new();
+    map.insert("id".into(), Value::String(cap_id_from_value(cap)));
+    map.insert(
+        "description".into(),
+        match cap.get("description") {
+            None | Some(Value::Null) => Value::String(String::new()),
+            Some(v) => v.clone(),
+        },
+    );
+    Value::Object(map)
+}
+
+fn full_view(cap: &Value) -> Value {
+    let mut map = Map::new();
+    map.insert("id".into(), Value::String(cap_id_from_value(cap)));
+    map.insert(
+        "description".into(),
+        match cap.get("description") {
+            None | Some(Value::Null) => Value::String(String::new()),
+            Some(v) => v.clone(),
+        },
+    );
+    if let Some(contract) = cap.get("contract") {
+        map.insert("contract".into(), contract.clone());
+    }
+    if let Some(entry) = cap.get("entry") {
+        map.insert("entry".into(), entry.clone());
+    }
+    if let Some(timeout) = cap.get("timeoutSeconds") {
+        map.insert("timeoutSeconds".into(), timeout.clone());
+    }
+    map.insert("visible".into(), Value::Bool(cap.get("visible") == Some(&Value::Bool(true))));
+    map.insert(
+        "version".into(),
+        match cap.get("version") {
+            None | Some(Value::Null) => Value::String(String::new()),
+            Some(v) => v.clone(),
+        },
+    );
+    Value::Object(map)
+}
+
+fn dedupe_by_id(caps: Vec<Value>) -> Vec<Value> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for cap in caps {
+        let id = cap_id_from_value(&cap);
+        if seen.insert(id) {
+            out.push(cap);
+        }
+    }
+    out
+}
+
+fn filter_capabilities(caps: Vec<Value>, keywords: &[String]) -> Vec<Value> {
+    let terms: Vec<String> = keywords
+        .iter()
+        .map(|k| k.to_lowercase())
+        .filter(|k| !k.is_empty())
+        .collect();
+    if terms.is_empty() {
+        return caps;
+    }
+    caps.into_iter()
+        .filter(|cap| {
+            let hay = format!(
+                "{}\n{}",
+                cap_id_from_value(cap),
+                js_nullish_string(cap.get("description"), "")
+            )
+            .to_lowercase();
+            terms.iter().all(|term| hay.contains(term))
+        })
+        .collect()
+}
+
+fn not_found_error(query: &str, any_offline: bool) -> ErrorObj {
+    ErrorObj::new(
+        "CAPABILITY_NOT_FOUND",
+        format!(
+            "没有已连接执行器提供能力 {query}{}",
+            if any_offline { "（有执行器离线）" } else { "" }
+        ),
+    )
+}
+
+fn disabled_error(caps: &[Value]) -> ErrorObj {
+    let ids = unique_preserve(&caps.iter().map(cap_id_from_value).collect::<Vec<_>>());
+    ErrorObj::new(
+        "CAPABILITY_NOT_FOUND",
+        format!("能力 {} 已停用，可在扩展选项页重新启用后调用", ids.join("、")),
+    )
+}
+
+fn ambiguous_error(query: &str, ids: &[String]) -> ErrorObj {
+    ErrorObj::new(
+        "AMBIGUOUS_CAPABILITY",
+        format!("短名 {query} 对应多个能力：{}，请用完整标识（命名空间/名称）指定", ids.join("、")),
+    )
+}
+
+fn incompatible_error(executor: &ExecutorStatus) -> ErrorObj {
+    let message = executor
+        .incompatible_reason
+        .clone()
+        .unwrap_or_else(|| version_incompatible_reason(&executor.extension_version, HOST_VERSION));
+    ErrorObj::new("EXECUTOR_INCOMPATIBLE", message)
+}
+
+fn error_value(err: &ErrorObj) -> Value {
+    let mut map = Map::new();
+    map.insert("ok".into(), Value::Bool(false));
+    map.insert("error".into(), err.to_value());
+    Value::Object(map)
+}
+
+// ---- 选项与句柄 ----
+
+pub struct DaemonOptions {
+    pub port: u16,
+    /// None 表示不读写状态目录（测试/内嵌场景）；默认使用 ~/.agentscript。
+    pub state_dir: Option<PathBuf>,
+    pub stop_grace_ms: u64,
+    pub cancel_confirm_ms: u64,
+    pub on_stop: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl Default for DaemonOptions {
+    fn default() -> Self {
+        Self {
+            port: DEFAULT_PORT,
+            state_dir: Some(crate::paths::default_state_dir()),
+            stop_grace_ms: SHUTDOWN_GRACE_MS,
+            cancel_confirm_ms: CANCEL_CONFIRM_MS,
+            on_stop: None,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct DaemonClient {
+    tx: mpsc::UnboundedSender<Event>,
+    port: u16,
+    host_session_id: String,
+}
+
+impl DaemonClient {
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    pub fn host_session_id(&self) -> &str {
+        &self.host_session_id
+    }
+
+    pub fn pair_url(&self, token: &str) -> String {
+        format!("http://127.0.0.1:{}/pair#token={}", self.port, token)
+    }
+
+    async fn request<T>(&self, build: impl FnOnce(Reply<T>) -> Event) -> Result<T, ErrorObj> {
+        let (tx, rx) = oneshot::channel();
+        if self.tx.send(build(tx)).is_err() {
+            return Err(ErrorObj::new("SYSTEM", "宿主已停止"));
+        }
+        rx.await.map_err(|_| ErrorObj::new("SYSTEM", "宿主已停止"))
+    }
+
+    pub async fn snapshot(&self) -> Result<Snapshot, ErrorObj> {
+        self.request(|reply| Event::Snapshot { reply }).await
+    }
+
+    pub async fn status_values(&self) -> Result<Vec<Value>, ErrorObj> {
+        let snapshot = self.snapshot().await?;
+        Ok(snapshot.executors.iter().map(|e| e.to_value()).collect())
+    }
+
+    async fn query_many(&self, names: &[String], include_disabled: bool) -> Vec<Vec<Value>> {
+        let mut receivers: Vec<Option<oneshot::Receiver<Vec<Value>>>> = Vec::with_capacity(names.len());
+        for name in names {
+            let (tx, rx) = oneshot::channel();
+            if self
+                .tx
+                .send(Event::StartQuery {
+                    executor_name: name.clone(),
+                    include_disabled,
+                    reply: tx,
+                })
+                .is_err()
+            {
+                receivers.push(None);
+                continue;
+            }
+            match rx.await {
+                Ok(Some(inner)) => receivers.push(Some(inner)),
+                _ => receivers.push(None),
+            }
+        }
+        let futures = receivers.into_iter().map(|opt| async move {
+            match opt {
+                Some(rx) => rx.await.unwrap_or_default(),
+                None => Vec::new(),
+            }
+        });
+        futures_util::future::join_all(futures).await
+    }
+
+    fn merge_caps(snapshot: &Snapshot, names: &[String], lists: Vec<Vec<Value>>) -> Vec<Value> {
+        let mut out = Vec::new();
+        for (name, list) in names.iter().zip(lists.into_iter()) {
+            let browser = snapshot
+                .executors
+                .iter()
+                .find(|e| &e.name == name)
+                .map(|e| e.browser.clone())
+                .unwrap_or_default();
+            for cap in list {
+                let mut cap = cap;
+                if let Value::Object(map) = &mut cap {
+                    map.insert("browser".into(), Value::String(browser.clone()));
+                    map.insert("executor".into(), Value::String(name.clone()));
+                }
+                out.push(cap);
+            }
+        }
+        out
+    }
+
+    /// 实时向所有在线执行器查询能力，合并 browser/executor（不去重、不投影）。
+    pub async fn list_capabilities_raw(&self, include_disabled: bool) -> Vec<Value> {
+        let Ok(snapshot) = self.snapshot().await else { return Vec::new() };
+        let names: Vec<String> = snapshot.executors.iter().filter(|e| e.online).map(|e| e.name.clone()).collect();
+        let lists = self.query_many(&names, include_disabled).await;
+        Self::merge_caps(&snapshot, &names, lists)
+    }
+
+    pub async fn capability_list(&self, full: bool, keywords: Vec<String>) -> Result<Value, ErrorObj> {
+        let snapshot = self.snapshot().await?;
+        let any_online = snapshot.executors.iter().any(|e| e.online);
+        let incompatible: Vec<&ExecutorStatus> =
+            snapshot.executors.iter().filter(|e| e.compatible == Some(false)).collect();
+        if !any_online {
+            if let Some(first) = incompatible.first() {
+                return Err(incompatible_error(first));
+            }
+        }
+        let names: Vec<String> = snapshot.executors.iter().filter(|e| e.online).map(|e| e.name.clone()).collect();
+        let lists = self.query_many(&names, false).await;
+        let caps = dedupe_by_id(Self::merge_caps(&snapshot, &names, lists));
+        let filtered = filter_capabilities(caps, &keywords);
+        let out: Vec<Value> = filtered
+            .iter()
+            .map(|c| if full { full_view(c) } else { brief_view(c) })
+            .collect();
+        Ok(Value::Array(out))
+    }
+
+    pub async fn describe_capabilities(&self, queries: Vec<String>) -> Result<Vec<Value>, ErrorObj> {
+        let snapshot1 = self.snapshot().await?;
+        let names: Vec<String> =
+            snapshot1.executors.iter().filter(|e| e.online).map(|e| e.name.clone()).collect();
+        let lists = self.query_many(&names, true).await;
+        let all = dedupe_by_id(Self::merge_caps(&snapshot1, &names, lists));
+        let snapshot2 = self.snapshot().await?;
+        let executors = &snapshot2.executors;
+        let active_caps: Vec<&Value> =
+            all.iter().filter(|c| c.get("enabled") != Some(&Value::Bool(false))).collect();
+        let any_offline = executors.iter().any(|e| !e.online);
+        let has_online = executors.iter().any(|e| e.online);
+        let incompatible = if has_online {
+            None
+        } else {
+            executors.iter().find(|e| e.compatible == Some(false)).map(incompatible_error)
+        };
+        Ok(queries
+            .iter()
+            .map(|q| describe_one(q, &active_caps, &all, any_offline, incompatible.clone()))
+            .collect())
+    }
+
+    async fn resolve_executor(
+        &self,
+        query: &Value,
+        browser: Option<&str>,
+    ) -> Result<(String, Value), ErrorObj> {
+        let snapshot = self.snapshot().await?;
+        let all = &snapshot.executors;
+        let online: Vec<&ExecutorStatus> = all.iter().filter(|e| e.online).collect();
+        let targets: Vec<&ExecutorStatus> = match browser {
+            Some(b) => online
+                .iter()
+                .copied()
+                .filter(|e| e.name == b || e.browser == b)
+                .collect(),
+            None => online.clone(),
+        };
+        if let Some(b) = browser {
+            if targets.is_empty() {
+                if let Some(inc) =
+                    all.iter().find(|e| e.compatible == Some(false) && (e.name == b || e.browser == b))
+                {
+                    return Err(incompatible_error(inc));
+                }
+            }
+        } else if online.is_empty() {
+            if let Some(inc) = all.iter().find(|e| e.compatible == Some(false)) {
+                return Err(incompatible_error(inc));
+            }
+        }
+        if let Some(b) = browser {
+            if targets.is_empty() {
+                let known = snapshot.credentials.iter().any(|c| c.name == b || c.browser == b);
+                if !known {
+                    let names: Vec<&str> = snapshot.credentials.iter().map(|c| c.name.as_str()).collect();
+                    let hint = if names.is_empty() {
+                        "尚未配对任何浏览器".to_string()
+                    } else {
+                        format!("可用：{}", names.join(", "))
+                    };
+                    return Err(ErrorObj::new(
+                        "EXECUTOR_NOT_FOUND",
+                        format!("没有名为 {b} 的执行器，{hint}"),
+                    ));
+                }
+                return Err(ErrorObj::new(
+                    "EXECUTOR_OFFLINE",
+                    format!(
+                        "执行器 {b} 未连接。若浏览器开着，扩展可能正在重连或已被挂起：点一下浏览器里的 AgentScript 图标即可立刻唤醒"
+                    ),
+                ));
+            }
+        }
+        let target_names: Vec<String> = targets.iter().map(|e| e.name.clone()).collect();
+        let lists = self.query_many(&target_names, false).await;
+        let match_query = if query.is_null() { String::new() } else { js_string(query) };
+        let display_query = js_string(query);
+        let mut hits: Vec<(String, Value)> = Vec::new();
+        for (i, list) in lists.iter().enumerate() {
+            for cap in list.iter() {
+                if capability_matches_query(cap, &match_query) {
+                    hits.push((target_names[i].clone(), cap.clone()));
+                }
+            }
+        }
+        if hits.is_empty() {
+            let disabled_lists = self.query_many(&target_names, true).await;
+            let mut disabled = Vec::new();
+            for list in disabled_lists.iter() {
+                for cap in list.iter() {
+                    if cap.get("enabled") == Some(&Value::Bool(false))
+                        && capability_matches_query(cap, &match_query)
+                    {
+                        disabled.push(cap.clone());
+                    }
+                }
+            }
+            if !disabled.is_empty() {
+                return Err(disabled_error(&disabled));
+            }
+            let fresh = self.snapshot().await.unwrap_or(snapshot);
+            let any_offline = fresh.executors.iter().any(|e| !e.online);
+            return Err(not_found_error(&display_query, any_offline));
+        }
+        let ids = unique_preserve(&hits.iter().map(|(_, cap)| cap_id_from_value(cap)).collect::<Vec<_>>());
+        if ids.len() > 1 {
+            return Err(ambiguous_error(&display_query, &ids));
+        }
+        let exec_names = unique_preserve(&hits.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>());
+        if exec_names.len() > 1 {
+            return Err(ErrorObj::new(
+                "AMBIGUOUS_CAPABILITY",
+                format!(
+                    "能力 {} 在多个执行器上可用：{}，请用 --browser 指定",
+                    ids[0],
+                    exec_names.join(", ")
+                ),
+            ));
+        }
+        let hit = hits.into_iter().next().unwrap();
+        Ok(hit)
+    }
+
+    pub async fn run_capability_value(
+        &self,
+        query: Value,
+        params: Value,
+        browser: Option<String>,
+    ) -> ApiResult {
+        if self.is_stopping().await? {
+            return Err(ErrorObj::new("HOST_STOPPING", "宿主正在停止，调用未执行，可安全重试"));
+        }
+        let (executor_name, cap) = self.resolve_executor(&query, browser.as_deref()).await?;
+        let capability = cap_id_from_value(&cap);
+        let timeout_seconds = match cap.get("timeoutSeconds") {
+            None | Some(Value::Null) => 30.0,
+            Some(Value::Number(n)) => n.as_f64().unwrap_or(30.0),
+            Some(Value::String(s)) => s.trim().parse::<f64>().unwrap_or(30.0),
+            _ => 30.0,
+        };
+        let (tx, rx) = oneshot::channel();
+        if self
+            .tx
+            .send(Event::EnqueueInvocation {
+                executor_name,
+                capability,
+                params,
+                timeout_seconds,
+                reply: tx,
+            })
+            .is_err()
+        {
+            return Err(ErrorObj::new("SYSTEM", "宿主已停止"));
+        }
+        match rx.await {
+            Ok(result) => result,
+            Err(_) => Err(ErrorObj::new("SYSTEM", "宿主已停止")),
+        }
+    }
+
+    pub async fn run_capability(&self, query: &str, params: Value, browser: Option<&str>) -> ApiResult {
+        self.run_capability_value(Value::String(query.to_string()), params, browser.map(|s| s.to_string()))
+            .await
+    }
+
+    pub async fn tasks(&self, browser: Option<String>) -> Result<Vec<Value>, ErrorObj> {
+        self.request(|reply| Event::Tasks { browser, reply }).await
+    }
+
+    pub async fn cancel_invocations(&self, ids: Vec<String>) -> Result<Vec<Value>, ErrorObj> {
+        let unique = unique_preserve(&ids);
+        let steps = self
+            .request(|reply| Event::CancelPlan { ids: unique.clone(), reply })
+            .await?;
+        let outcomes = resolve_cancel_steps(steps).await;
+        Ok(map_cancel_results(&ids, &unique, &outcomes))
+    }
+
+    pub async fn cancel_queued(&self, browser: Option<String>) -> Result<Value, ErrorObj> {
+        let ids = self.request(|reply| Event::CancelQueued { browser, reply }).await?;
+        Ok(json!({"cancelled": ids.len(), "ids": ids}))
+    }
+
+    pub async fn create_pair_token(&self) -> Result<String, ErrorObj> {
+        self.request(|reply| Event::CreatePairToken { reply }).await
+    }
+
+    pub async fn request_stop(&self) -> Result<Value, ErrorObj> {
+        self.request(|reply| Event::RequestStop { reply }).await
+    }
+
+    pub async fn is_stopping(&self) -> Result<bool, ErrorObj> {
+        self.request(|reply| Event::IsStopping { reply }).await
+    }
+
+    pub async fn pair_status(&self, token: String) -> Result<Option<String>, ErrorObj> {
+        self.request(|reply| Event::PairStatus { token, reply }).await
+    }
+
+    pub async fn unpair(&self, name: String) -> Result<bool, ErrorObj> {
+        self.request(|reply| Event::Unpair { name, reply }).await
+    }
+
+    pub async fn set_concurrency(&self, name: String, value: Value) -> Result<bool, ErrorObj> {
+        self.request(|reply| Event::SetConcurrency { name, value, reply }).await
+    }
+}
+
+fn describe_one(
+    q: &str,
+    caps: &[&Value],
+    all_caps: &[Value],
+    any_offline: bool,
+    incompatible: Option<ErrorObj>,
+) -> Value {
+    let hits: Vec<&&Value> = caps.iter().filter(|c| capability_matches_query(c, q)).collect();
+    if hits.is_empty() {
+        let off: Vec<Value> = all_caps
+            .iter()
+            .filter(|c| {
+                c.get("enabled") == Some(&Value::Bool(false)) && capability_matches_query(c, q)
+            })
+            .cloned()
+            .collect();
+        let err = if !off.is_empty() {
+            disabled_error(&off)
+        } else if let Some(inc) = incompatible {
+            inc
+        } else {
+            not_found_error(q, any_offline)
+        };
+        let mut map = Map::new();
+        map.insert("id".into(), Value::String(q.to_string()));
+        map.insert("ok".into(), Value::Bool(false));
+        map.insert("error".into(), err.to_value());
+        return Value::Object(map);
+    }
+    let ids = unique_preserve(&hits.iter().map(|c| cap_id_from_value(c)).collect::<Vec<_>>());
+    if ids.len() > 1 {
+        let mut map = Map::new();
+        map.insert("id".into(), Value::String(q.to_string()));
+        map.insert("ok".into(), Value::Bool(false));
+        map.insert("error".into(), ambiguous_error(q, &ids).to_value());
+        return Value::Object(map);
+    }
+    let full = full_view(hits[0]);
+    let mut map = Map::new();
+    map.insert("ok".into(), Value::Bool(true));
+    if let Value::Object(fields) = full {
+        for (k, v) in fields {
+            map.insert(k, v);
+        }
+    }
+    Value::Object(map)
+}
+
+#[derive(Clone)]
+pub struct Daemon {
+    client: DaemonClient,
+}
+
+impl Daemon {
+    pub async fn start(options: DaemonOptions) -> Result<Daemon, String> {
+        let DaemonOptions { port, state_dir, stop_grace_ms, cancel_confirm_ms, on_stop } = options;
+        if let Some(dir) = &state_dir {
+            fs::create_dir_all(dir).map_err(|e| format!("创建状态目录失败：{e}"))?;
+        }
+        let ipc_token = match &state_dir {
+            Some(dir) => Some(ensure_ipc_token(dir)?),
+            None => None,
+        };
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+            .await
+            .map_err(|e| e.to_string())?;
+        let actual_port = listener.local_addr().map_err(|e| e.to_string())?.port();
+        let (tx, rx) = mpsc::unbounded_channel::<Event>();
+        let (server_stop, server_stop_rx) = oneshot::channel::<()>();
+        let (server_done_tx, server_done_rx) = oneshot::channel::<()>();
+        let config = StateConfig { state_dir, stop_grace_ms, cancel_confirm_ms, on_stop };
+        let machine = StateMachine::new(config, tx.clone(), server_stop, server_done_rx)?;
+        let host_session_id = machine.host_session_id().to_string();
+        tokio::spawn(machine.run(rx));
+        let client = DaemonClient { tx: tx.clone(), port: actual_port, host_session_id };
+        let app = AppState { client: client.clone(), ipc_token };
+        let router = Router::new()
+            .route("/executor", get(ws_handler))
+            .route("/pair", get(pair_handler))
+            .route("/pair-status", get(pair_status_handler))
+            .route("/ipc/*rest", any(ipc_handler))
+            .fallback(fallback_handler)
+            .with_state(app);
+        tokio::spawn(async move {
+            let server = axum::serve(listener, router).with_graceful_shutdown(async move {
+                let _ = server_stop_rx.await;
+            });
+            let _ = server.await;
+            let _ = server_done_tx.send(());
+        });
+        Ok(Daemon { client })
+    }
+
+    pub fn client(&self) -> DaemonClient {
+        self.client.clone()
+    }
+
+    pub fn port(&self) -> u16 {
+        self.client.port()
+    }
+
+    pub fn host_session_id(&self) -> &str {
+        self.client.host_session_id()
+    }
+
+    pub async fn close(&self) {
+        let (tx, rx) = oneshot::channel();
+        if self.client.tx.send(Event::Close { reply: tx }).is_ok() {
+            if let Ok(Some(done)) = rx.await {
+                let _ = tokio::time::timeout(Duration::from_secs(5), done).await;
+            }
+        }
+    }
+
+    // ---- 测试友好的直达方法（与 JS daemonApi 对齐）----
+
+    pub async fn status(&self) -> Vec<Value> {
+        self.client.status_values().await.unwrap_or_default()
+    }
+
+    pub async fn run_capability(&self, query: &str, params: Value, browser: Option<&str>) -> ApiResult {
+        self.client.run_capability(query, params, browser).await
+    }
+
+    pub async fn list_capabilities(&self, include_disabled: bool) -> Vec<Value> {
+        self.client.list_capabilities_raw(include_disabled).await
+    }
+
+    pub async fn capability_list(&self, full: bool, keywords: Vec<String>) -> ApiResult {
+        self.client.capability_list(full, keywords).await
+    }
+
+    pub async fn describe_capabilities(&self, queries: Vec<String>) -> Result<Vec<Value>, ErrorObj> {
+        self.client.describe_capabilities(queries).await
+    }
+
+    pub async fn tasks(&self, browser: Option<&str>) -> Vec<Value> {
+        self.client.tasks(browser.map(|s| s.to_string())).await.unwrap_or_default()
+    }
+
+    pub async fn cancel_invocations(&self, ids: Vec<String>) -> Vec<Value> {
+        self.client.cancel_invocations(ids).await.unwrap_or_default()
+    }
+
+    pub async fn cancel_queued(&self, browser: Option<&str>) -> Value {
+        self.client
+            .cancel_queued(browser.map(|s| s.to_string()))
+            .await
+            .unwrap_or_else(|_| json!({"cancelled": 0, "ids": []}))
+    }
+
+    pub async fn create_pair_token(&self) -> String {
+        self.client.create_pair_token().await.unwrap_or_default()
+    }
+
+    pub async fn request_stop(&self) -> Value {
+        self.client.request_stop().await.unwrap_or(Value::Null)
+    }
+
+    pub async fn is_stopping(&self) -> bool {
+        self.client.is_stopping().await.unwrap_or(false)
+    }
+
+    pub fn pair_url(&self, token: &str) -> String {
+        self.client.pair_url(token)
+    }
+
+    pub async fn unpair(&self, name: &str) -> bool {
+        self.client.unpair(name.to_string()).await.unwrap_or(false)
+    }
+
+    pub async fn set_concurrency(&self, name: &str, value: Value) -> bool {
+        self.client.set_concurrency(name.to_string(), value).await.unwrap_or(false)
+    }
+
+    pub async fn pair_status(&self, token: &str) -> Option<String> {
+        self.client.pair_status(token.to_string()).await.unwrap_or(None)
+    }
+}
+
+// ---- HTTP / WebSocket 接入 ----
+
+#[derive(Clone)]
+struct AppState {
+    client: DaemonClient,
+    ipc_token: Option<String>,
+}
+
+async fn fallback_handler() -> Response {
+    StatusCode::NOT_FOUND.into_response()
+}
+
+async fn ws_handler(State(app): State<AppState>, headers: HeaderMap, ws: WebSocketUpgrade) -> Response {
+    let origin = headers.get("origin").and_then(|v| v.to_str().ok()).unwrap_or("");
+    if !(is_extension_origin(origin) || is_pair_origin(origin)) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let is_pair_page = is_pair_origin(origin);
+    let tx = app.client.tx.clone();
+    ws.on_upgrade(move |socket| handle_socket(socket, tx, is_pair_page))
+}
+
+async fn handle_socket(socket: WebSocket, tx: mpsc::UnboundedSender<Event>, is_pair_page: bool) {
+    let (mut sink, mut stream) = socket.split();
+    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<OutMsg>();
+    let conn = next_conn_id();
+    if tx.send(Event::WsConnected { conn, out: out_tx.clone(), is_pair_page }).is_err() {
+        return;
+    }
+    loop {
+        tokio::select! {
+            out = out_rx.recv() => {
+                match out {
+                    Some(OutMsg::Text(text)) => {
+                        if sink.send(Message::Text(text)).await.is_err() { break; }
+                    }
+                    Some(OutMsg::Close) => { let _ = sink.close().await; break; }
+                    Some(OutMsg::Terminate) | None => { break; }
+                }
+            }
+            incoming = stream.next() => {
+                match incoming {
+                    Some(Ok(Message::Text(text))) => {
+                        if let Ok(msg) = serde_json::from_str::<Value>(&text) {
+                            let _ = tx.send(Event::WsMessage { conn, msg });
+                        }
+                    }
+                    Some(Ok(Message::Binary(bytes))) => {
+                        if let Ok(text) = std::str::from_utf8(&bytes) {
+                            if let Ok(msg) = serde_json::from_str::<Value>(text) {
+                                let _ = tx.send(Event::WsMessage { conn, msg });
+                            }
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) | None => break,
+                    Some(Ok(_)) => {}
+                    Some(Err(_)) => break,
+                }
+            }
+        }
+    }
+    let _ = sink.close().await;
+    let _ = tx.send(Event::WsClosed { conn });
+}
+
+async fn pair_handler() -> Response {
+    let mut headers = HeaderMap::new();
+    headers.insert("content-type", HeaderValue::from_static("text/html; charset=utf-8"));
+    headers.insert(
+        "content-security-policy",
+        HeaderValue::from_static(
+            "frame-ancestors 'none'; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'",
+        ),
+    );
+    headers.insert("x-frame-options", HeaderValue::from_static("DENY"));
+    (StatusCode::OK, headers, PAIR_PAGE_HTML).into_response()
+}
+
+fn json_response(status: StatusCode, value: &Value) -> Response {
+    let mut res = (status, value.to_string()).into_response();
+    res.headers_mut()
+        .insert("content-type", HeaderValue::from_static("application/json"));
+    res
+}
+
+async fn pair_status_handler(State(app): State<AppState>, headers: HeaderMap) -> Response {
+    let token = headers
+        .get("x-agentscript-pair-token")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let name = app.client.pair_status(token).await.ok().flatten();
+    let body = match name {
+        Some(name) => json!({"paired": true, "name": name}),
+        None => json!({"paired": false}),
+    };
+    json_response(StatusCode::OK, &body)
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok();
+            if let Some(v) = hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        if b == b'+' {
+            out.push(b' ');
+        } else {
+            out.push(b);
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn parse_query(query: &str) -> Vec<(String, String)> {
+    if query.is_empty() {
+        return Vec::new();
+    }
+    query
+        .split('&')
+        .filter(|part| !part.is_empty())
+        .map(|part| match part.split_once('=') {
+            Some((k, v)) => (percent_decode(k), percent_decode(v)),
+            None => (percent_decode(part), String::new()),
+        })
+        .collect()
+}
+
+fn query_get_all(params: &[(String, String)], key: &str) -> Vec<String> {
+    params.iter().filter(|(k, _)| k == key).map(|(_, v)| v.clone()).collect()
+}
+
+fn query_get_first(params: &[(String, String)], key: &str) -> Option<String> {
+    params.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
+}
+
+fn opt_truthy_string(v: Option<&Value>) -> Option<String> {
+    match v {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(false)) => None,
+        Some(Value::Number(n)) if n.as_f64() == Some(0.0) => None,
+        Some(Value::String(s)) if s.is_empty() => None,
+        Some(other) => Some(js_string(other)),
+    }
+}
+
+async fn read_json_body(body: Body) -> Result<Value, String> {
+    let mut stream = body.into_data_stream();
+    let mut buf: Vec<u8> = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        match chunk {
+            Ok(bytes) => {
+                if buf.len() + bytes.len() > MAX_BODY_BYTES {
+                    return Err("请求体过大".to_string());
+                }
+                buf.extend_from_slice(&bytes);
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    let text = String::from_utf8_lossy(&buf);
+    if text.is_empty() {
+        return Ok(Value::Object(Map::new()));
+    }
+    serde_json::from_str::<Value>(&text).map_err(|e| e.to_string())
+}
+
+fn reply_ok(value: Value) -> Response {
+    let mut map = Map::new();
+    map.insert("ok".into(), Value::Bool(true));
+    map.insert("result".into(), value);
+    json_response(StatusCode::OK, &Value::Object(map))
+}
+
+fn reply_error(err: &ErrorObj) -> Response {
+    json_response(StatusCode::OK, &error_value(err))
+}
+
+fn reply_body_error(message: &str) -> Response {
+    json_response(StatusCode::OK, &error_value(&ErrorObj::new("SYSTEM", message)))
+}
+
+async fn ipc_handler(
+    State(app): State<AppState>,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let Some(ipc_token) = app.ipc_token.clone() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let provided = headers
+        .get("x-agentscript-ipc")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if provided != ipc_token {
+        return json_response(
+            StatusCode::FORBIDDEN,
+            &error_value(&ErrorObj::new("SYSTEM", "IPC 令牌无效")),
+        );
+    }
+    let path = uri.path().to_string();
+    let params = parse_query(uri.query().unwrap_or(""));
+    let method_str = method.as_str();
+    let client = &app.client;
+
+    if method_str == "POST" && path == "/ipc/stop" {
+        return match client.request_stop().await {
+            Ok(v) => reply_ok(v),
+            Err(e) => reply_error(&e),
+        };
+    }
+    if method_str == "GET" && path == "/ipc/list" {
+        let full = query_get_first(&params, "full").as_deref() == Some("true");
+        let keywords = query_get_all(&params, "q");
+        return match client.capability_list(full, keywords).await {
+            Ok(v) => reply_ok(v),
+            Err(e) => reply_error(&e),
+        };
+    }
+    if method_str == "POST" && path == "/ipc/describe" {
+        let parsed = read_json_body(body).await;
+        return match parsed {
+            Err(msg) => reply_body_error(&msg),
+            Ok(body) => {
+                let ids: Vec<String> = match body.get("ids") {
+                    Some(Value::Array(items)) => items
+                        .iter()
+                        .map(|v| if v.is_null() { String::new() } else { js_string(v) })
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                match client.describe_capabilities(ids).await {
+                    Ok(v) => reply_ok(Value::Array(v)),
+                    Err(e) => reply_error(&e),
+                }
+            }
+        };
+    }
+    if method_str == "GET" && path == "/ipc/status" {
+        return match client.status_values().await {
+            Ok(v) => reply_ok(Value::Array(v)),
+            Err(e) => reply_error(&e),
+        };
+    }
+    // 任务视图与取消是观察/收尾性质：宿主停止过程中仍可用，故放在 isStopping 拦截之前
+    if method_str == "GET" && path == "/ipc/tasks" {
+        let browser = query_get_first(&params, "browser").filter(|s| !s.is_empty());
+        return match client.tasks(browser).await {
+            Ok(v) => reply_ok(Value::Array(v)),
+            Err(e) => reply_error(&e),
+        };
+    }
+    if method_str == "POST" && path == "/ipc/cancel" {
+        let parsed = read_json_body(body).await;
+        return match parsed {
+            Err(msg) => reply_body_error(&msg),
+            Ok(body) => {
+                if body.get("queued") == Some(&Value::Bool(true)) {
+                    let browser = opt_truthy_string(body.get("browser"));
+                    match client.cancel_queued(browser).await {
+                        Ok(v) => reply_ok(v),
+                        Err(e) => reply_error(&e),
+                    }
+                } else {
+                    let ids: Vec<String> = match body.get("ids") {
+                        Some(Value::Array(items)) => items.iter().map(js_string).collect(),
+                        _ => Vec::new(),
+                    };
+                    match client.cancel_invocations(ids).await {
+                        Ok(v) => reply_ok(Value::Array(v)),
+                        Err(e) => reply_error(&e),
+                    }
+                }
+            }
+        };
+    }
+    // 停止过程中不再接新活：这些调用根本没派发，给一个能安全重试的码（ADR-0008）
+    if client.is_stopping().await.unwrap_or(false) {
+        return json_response(
+            StatusCode::OK,
+            &error_value(&ErrorObj::new(
+                "HOST_STOPPING",
+                "宿主正在停止，调用未执行，可安全重试（下一条实际命令会自动重新拉起）",
+            )),
+        );
+    }
+    if method_str == "POST" && path == "/ipc/pair" {
+        return match client.create_pair_token().await {
+            Ok(token) => reply_ok(json!({
+                "url": client.pair_url(&token),
+                "expiresInMinutes": 5
+            })),
+            Err(e) => reply_error(&e),
+        };
+    }
+    if method_str == "POST" && path == "/ipc/unpair" {
+        let parsed = read_json_body(body).await;
+        return match parsed {
+            Err(msg) => reply_body_error(&msg),
+            Ok(body) => {
+                let name_val = body.get("name");
+                let name_opt = name_val.and_then(|v| v.as_str());
+                let removed = match name_opt {
+                    Some(name) => client.unpair(name.to_string()).await.unwrap_or(false),
+                    None => false,
+                };
+                let snapshot = client.snapshot().await.unwrap_or(Snapshot { executors: Vec::new(), credentials: Vec::new() });
+                let names: Vec<String> = snapshot.executors.iter().map(|e| e.name.clone()).collect();
+                let hint = if names.is_empty() {
+                    "尚未配对任何浏览器".to_string()
+                } else {
+                    format!("可用：{}", names.join(", "))
+                };
+                if removed {
+                    let mut map = Map::new();
+                    map.insert("ok".into(), Value::Bool(true));
+                    let mut result = Map::new();
+                    if let Some(v) = name_val {
+                        result.insert("unpaired".into(), v.clone());
+                    }
+                    map.insert("result".into(), Value::Object(result));
+                    json_response(StatusCode::OK, &Value::Object(map))
+                } else {
+                    let shown = match name_val {
+                        Some(v) => js_string(v),
+                        None => "undefined".to_string(),
+                    };
+                    reply_error(&ErrorObj::new(
+                        "EXECUTOR_NOT_FOUND",
+                        format!("没有名为 {shown} 的配对，{hint}"),
+                    ))
+                }
+            }
+        };
+    }
+    if method_str == "POST" && path == "/ipc/run" {
+        let parsed = read_json_body(body).await;
+        return match parsed {
+            Err(msg) => reply_body_error(&msg),
+            Ok(body) => {
+                let name = body.get("name").cloned().unwrap_or(Value::Null);
+                let params = match body.get("params") {
+                    None | Some(Value::Null) => json!({}),
+                    Some(v) => v.clone(),
+                };
+                let browser = opt_truthy_string(body.get("browser"));
+                match client.run_capability_value(name, params, browser).await {
+                    Ok(v) => reply_ok(v),
+                    Err(e) => reply_error(&e),
+                }
+            }
+        };
+    }
+    if method_str == "POST" && path == "/ipc/concurrency" {
+        let parsed = read_json_body(body).await;
+        return match parsed {
+            Err(msg) => reply_body_error(&msg),
+            Ok(body) => {
+                let value = body.get("concurrency").cloned().unwrap_or(Value::Null);
+                let ok = match body.get("name").and_then(|v| v.as_str()) {
+                    Some(name) => client.set_concurrency(name.to_string(), value).await.unwrap_or(false),
+                    None => false,
+                };
+                if ok {
+                    reply_ok(Value::Bool(true))
+                } else {
+                    reply_error(&ErrorObj::new("SYSTEM", "执行器不存在"))
+                }
+            }
+        };
+    }
+    StatusCode::NOT_FOUND.into_response()
+}
+
+#[allow(dead_code)]
+pub fn default_port() -> u16 {
+    DEFAULT_PORT
+}

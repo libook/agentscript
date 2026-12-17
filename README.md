@@ -8,7 +8,7 @@
 
 AgentScript 让你把常用的网站页面写成小型脚本（`*.agent.js`），经你人工批准后安装进浏览器扩展；Agent 通过本地 CLI 以「能力标识 + JSON 参数」调用这些脚本——在临时标签页里读取或操作页面，随后关闭。代码只经你批准进入系统，Agent 的调用通道里永远没有代码。
 
-> **项目状态：开发预览，尚未正式发布。** 目前没有通过 npm 仓库分发，也没有上架 Chrome/Edge/Firefox 扩展商店；本仓库源码是唯一来源。下文所有 `npm` 命令都在**源码根目录**执行：`npm install` 只安装本仓库的依赖，`npm link -w @agentscript/host` 把本地工作区链接为全局 `agentscript` 命令，并不是从 npm 安装已发布包。
+> **项目状态：开发预览，尚未正式发布。** 目前没有通过 npm 仓库分发宿主，也没有上架 Chrome/Edge/Firefox 扩展商店；本仓库源码是唯一来源。下文所有命令都在**源码根目录**执行：`npm install` 只安装扩展构建所需的依赖；宿主端是 Rust 单二进制（`crates/host`），用 Cargo 构建或 `cargo install --path crates/host` 安装，运行时不需要 Node.js。
 
 ## 安全模型
 
@@ -26,18 +26,19 @@ AgentScript 让你把常用的网站页面写成小型脚本（`*.agent.js`）�
 
 | 组件 | 位置 | 职责 |
 |---|---|---|
-| 宿主端（Host） | `packages/host` | 本地守护进程 + CLI。任何 `agentscript` 命令都会自动拉起宿主（仅监听 `127.0.0.1:19420`）；不保管脚本，不缓存契约。 |
+| 宿主端（Host） | `crates/host` | Rust 实现的本地守护进程 + CLI（单一可执行文件 `agentscript`）。任何 `agentscript` 命令都会自动拉起宿主（仅监听 `127.0.0.1:19420`）；不保管脚本，不缓存契约，运行时不依赖 Node.js。 |
 | 执行器（Executor） | `packages/extension` | 浏览器扩展（Chrome/Edge 135+、Firefox 136+，同一套代码）。脚本的唯一保管者与执行者。 |
 | 核心（Core） | `packages/core` | `.agent.js` 解析、`@match`/`@exclude` 模式校验、参数校验（纯解释执行，兼容扩展 CSP，不用 `eval`）。 |
 
 ## 快速开始（从源码构建）
 
-要求：Node.js 22+，Chrome/Edge 135+ 或 Firefox 136+。在源码根目录执行：
+要求：Rust 工具链（stable）用于构建宿主；Node.js 22+ 用于构建扩展；Chrome/Edge 135+ 或 Firefox 136+。在源码根目录执行：
 
 ```bash
 npm install
-npm link -w @agentscript/host        # 把本地工作区链接为全局 agentscript 命令
 npm run build -w @agentscript/extension
+cargo build --release -p agentscript-host   # 产出 target/release/agentscript（Windows 为 agentscript.exe）
+cargo install --path crates/host             # 可选：安装到 PATH（~/.cargo/bin），直接使用 agentscript
 ```
 
 1. **加载扩展**
@@ -132,18 +133,20 @@ Agent 侧编写与调用规范见 [`skills/agentscript-cli`](skills/agentscript-
 
 - [用户指南](docs/user-guide.md)：安装、脚本格式、批准与批量批准、脚本库、配置包、调用记录、任务页、错误码、排障与已知边界
 - [术语表](GLOSSARY.md)：能力、脚本、批准、调用记录、站点匹配等术语的准确含义
-- [架构决策记录](docs/adr/)：ADR-0001 ～ ADR-0021（代码与调用分离、配对通道、临时页、CSP 安全解析、批准为事件、版本兼容、取消调用、网络权限等）
+- [架构决策记录](docs/adr/)：ADR-0001 ～ ADR-0024（代码与调用分离、配对通道、临时页、CSP 安全解析、批准为事件、版本兼容、取消调用、网络权限、Rust 宿主重写等）
 - [`skills/agentscript-cli`](skills/agentscript-cli/SKILL.md)：给 Agent 的技能说明（调用流程与编写脚本规范）
 - [CHANGELOG](CHANGELOG.md)：版本变更
 
 ## 开发
 
 ```bash
-npm test        # 全部工作区测试（core / extension / host）
-npm run demo    # 启动本地演示站点 127.0.0.1:8787
+npm test                       # Rust 宿主测试 + 全部 JS 工作区测试
+npm run test:host              # 只跑 Rust 宿主：cargo test --workspace
+npm test -w @agentscript/extension   # 只跑扩展测试
+npm run demo                   # 启动本地演示站点 127.0.0.1:8787
 ```
 
-测试与代码放在一起：`packages/*/test/`；可安装的示例脚本在 `examples/`。扩展构建产物 `packages/extension/dist/` 已在 `.gitignore` 中，用 `npm run build -w @agentscript/extension` 重建。
+测试与代码放在一起：Rust 宿主在 `crates/host/src/` 内联单元测试与 `crates/host/tests/` 集成测试；扩展与 core 在 `packages/*/test/`；可安装的示例脚本在 `examples/`。扩展构建产物 `packages/extension/dist/` 与 Rust 构建产物 `target/` 已在 `.gitignore` 中；扩展用 `npm run build -w @agentscript/extension` 重建，宿主用 `cargo build --release -p agentscript-host` 重建。
 
 ## 已知边界
 

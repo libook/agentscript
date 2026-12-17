@@ -1,13 +1,16 @@
 {
   "name": "agentscript",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "private": true,
   "type": "module",
   "workspaces": [
     "packages/*"
   ],
   "scripts": {
-    "test": "npm test --workspaces --if-present",
+    "test": "cargo test --workspace && npm test --workspaces --if-present",
+    "test:host": "cargo test --workspace",
+    "test:extension": "npm test -w @agentscript/extension",
+    "build:host": "cargo build --release",
     "demo": "node examples/demo/server.mjs"
   },
   "devDependencies": {

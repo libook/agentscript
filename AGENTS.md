@@ -14,6 +14,8 @@ Single-context layout: `GLOSSARY.md` at the root and `docs/adr/`. See `docs/agen
 
 ### Testing
 
-Test material sits next to the code: `packages/*/test/` for tests, `packages/*/test/fixtures/`
-for anything read from disk, `examples/` for installable samples. Run `npm test` for all
-workspaces. See `docs/agents/testing.md`.
+Test material sits next to the code: `crates/host/src/` inline unit tests and `crates/host/tests/`
+integration tests for the Rust host, `packages/*/test/` for extension and core tests (with
+`packages/*/test/fixtures/` for anything read from disk), `examples/` for installable samples.
+Run `npm test` for the Rust workspace plus all JS workspaces, or `npm run test:host` for the host
+only. See `docs/agents/testing.md`.

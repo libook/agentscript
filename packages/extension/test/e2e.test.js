@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createDaemon } from '../../host/src/daemon.js';
+import { createFakeDaemon as createDaemon } from './fake-host.js';
 import { ChannelClient, memoryStorage } from '../src/channel.js';
 import { ScriptStore } from '../src/store.js';
 import { ExecutionEngine } from '../src/engine.js';

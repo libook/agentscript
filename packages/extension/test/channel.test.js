@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import { ChannelClient, memoryStorage, RECONNECT_CAP_MS } from '../src/channel.js';
 import { parseVersion, isVersionCompatible, INVOCATION_CANCELLED_RUNNING_MESSAGE } from '../src/protocol.js';
 import { InvocationLog } from '../src/invocation-log.js';
-import { createDaemon } from '../../host/src/daemon.js';
+import { createFakeDaemon as createDaemon } from './fake-host.js';
 import WebSocket from 'ws';
 import net from 'node:net';
 
