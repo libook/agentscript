@@ -15,7 +15,7 @@
 需要 Rust 工具链（stable）。在源码根目录执行：
 
 ```bash
-cargo build --release -p agentscript-host   # 产出 target/release/agentscript（Windows 为 agentscript.exe）
+cargo build --release -p agentscript   # 产出 target/release/agentscript（Windows 为 agentscript.exe）
 cargo install --path crates/host             # 可选：安装到 PATH（~/.cargo/bin），直接使用 agentscript
 ```
 
@@ -37,7 +37,7 @@ npm run build -w @agentscript/extension
 
 - **点工具栏的 AgentScript 图标**（黑色孔径形标志，带极细白描边）。图标被收进「扩展」面板时，右键选「固定到工具栏」；
 - **首次安装会自动弹开一次**选项页；
-- Chrome/Edge：`chrome://extensions` → AgentScript 详情 → 「扩展程序选项」；Firefox：`about:addons` → AgentScript Executor → 「首选项」。
+- Chrome/Edge：`chrome://extensions` → AgentScript 详情 → 「扩展程序选项」；Firefox：`about:addons` → AgentScript → 「首选项」。
 
 ### 3. 配对（一次）
 
@@ -347,7 +347,7 @@ npm run build -w @agentscript/extension
 **选项页显示「扩展与宿主版本不兼容」，或 `agentscript run` 报 `EXECUTOR_INCOMPATIBLE`。**
 宿主端与扩展端的主版本或次版本不一致（或一端太旧、未上报版本）。两侧三段式版本号必须主版本和次版本一致，修订号可以不同；1.0.0 之前不兼容旧版、不做迁移。凭据仍然有效，**不要重新配对、不要反复重试**：
 1. 在终端运行 `agentscript status`，看条目里的 `extensionVersion`、`compatible` 与 `incompatibleReason`。
-2. 更新 CLI（重新构建 `cargo build --release -p agentscript-host` 或 `cargo install --path crates/host`）与扩展（重新构建 `npm run build -w @agentscript/extension` 后在扩展管理页「重新载入」），使两者主/次版本一致。
+2. 更新 CLI（重新构建 `cargo build --release -p agentscript` 或 `cargo install --path crates/host`）与扩展（重新构建 `npm run build -w @agentscript/extension` 后在扩展管理页「重新载入」），使两者主/次版本一致。
 3. 扩展会自动重连恢复「已连接」；也可点选项页状态区的「重新连接」立即重试。
 
 **`agentscript run /hello` 报 `CAPABILITY_NOT_FOUND`，但 message 里的名字变成了 `C:/Program Files/.../hello`。**

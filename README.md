@@ -37,7 +37,7 @@ AgentScript 让你把常用的网站页面写成小型脚本（`*.agent.js`）�
 ```bash
 npm install
 npm run build -w @agentscript/extension
-cargo build --release -p agentscript-host   # 产出 target/release/agentscript（Windows 为 agentscript.exe）
+cargo build --release -p agentscript   # 产出 target/release/agentscript（Windows 为 agentscript.exe）
 cargo install --path crates/host             # 可选：安装到 PATH（~/.cargo/bin），直接使用 agentscript
 ```
 
@@ -110,7 +110,7 @@ curl http://127.0.0.1:8787/api/notes                             # 验证写操�
 - 脚本只能访问当前页同源，且受 `@methods` 约束；返回值必须可 JSON 序列化，上限 1 MiB。
 - 写完先本地校验：`agentscript validate path/to/script.agent.js`（不连宿主、不安装，给出错误码与行号）。
 
-Agent 侧编写与调用规范见 [`skills/agentscript-cli`](skills/agentscript-cli/SKILL.md)。
+Agent 侧编写与调用规范见 [`skills/agentscript`](skills/agentscript/SKILL.md)。
 
 ## CLI 速览
 
@@ -134,7 +134,7 @@ Agent 侧编写与调用规范见 [`skills/agentscript-cli`](skills/agentscript-
 - [用户指南](docs/user-guide.md)：安装、脚本格式、批准与批量批准、脚本库、配置包、调用记录、任务页、错误码、排障与已知边界
 - [术语表](GLOSSARY.md)：能力、脚本、批准、调用记录、站点匹配等术语的准确含义
 - [架构决策记录](docs/adr/)：ADR-0001 ～ ADR-0024（代码与调用分离、配对通道、临时页、CSP 安全解析、批准为事件、版本兼容、取消调用、网络权限、Rust 宿主重写等）
-- [`skills/agentscript-cli`](skills/agentscript-cli/SKILL.md)：给 Agent 的技能说明（调用流程与编写脚本规范）
+- [`skills/agentscript`](skills/agentscript/SKILL.md)：给 Agent 的技能说明（调用流程与编写脚本规范）
 - [CHANGELOG](CHANGELOG.md)：版本变更
 
 ## 开发
@@ -146,7 +146,7 @@ npm test -w @agentscript/extension   # 只跑扩展测试
 npm run demo                   # 启动本地演示站点 127.0.0.1:8787
 ```
 
-测试与代码放在一起：Rust 宿主在 `crates/host/src/` 内联单元测试与 `crates/host/tests/` 集成测试；扩展与 core 在 `packages/*/test/`；可安装的示例脚本在 `examples/`。扩展构建产物 `packages/extension/dist/` 与 Rust 构建产物 `target/` 已在 `.gitignore` 中；扩展用 `npm run build -w @agentscript/extension` 重建，宿主用 `cargo build --release -p agentscript-host` 重建。
+测试与代码放在一起：Rust 宿主在 `crates/host/src/` 内联单元测试与 `crates/host/tests/` 集成测试；扩展与 core 在 `packages/*/test/`；可安装的示例脚本在 `examples/`。扩展构建产物 `packages/extension/dist/` 与 Rust 构建产物 `target/` 已在 `.gitignore` 中；扩展用 `npm run build -w @agentscript/extension` 重建，宿主用 `cargo build --release -p agentscript` 重建。
 
 ## 已知边界
 

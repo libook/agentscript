@@ -1,20 +1,20 @@
 // 由 packages/host/test/daemon.test.js 与 channel.test.js 移植的行为测试（ADR-0022）。
 mod common;
 
-use agentscript_host::protocol::HOST_VERSION;
+use agentscript::protocol::HOST_VERSION;
 use common::*;
 use serde_json::{json, Value};
 
 const EXT_ORIGIN: &str = common::EXT_ORIGIN;
 
-fn err_code(r: &agentscript_host::state::ApiResult) -> &str {
+fn err_code(r: &agentscript::state::ApiResult) -> &str {
     match r {
         Ok(v) => panic!("期望失败，实际成功：{v}"),
         Err(e) => &e.code,
     }
 }
 
-fn err_message(r: &agentscript_host::state::ApiResult) -> &str {
+fn err_message(r: &agentscript::state::ApiResult) -> &str {
     match r {
         Ok(v) => panic!("期望失败，实际成功：{v}"),
         Err(e) => &e.message,
@@ -131,7 +131,7 @@ async fn run_executor_error_and_oversized_result() {
 #[tokio::test]
 async fn paired_executors_listed_offline_after_restart() {
     let dir = temp_dir("agentscript");
-    let now = agentscript_host::util::iso_now();
+    let now = agentscript::util::iso_now();
     std::fs::write(
         dir.join("credentials.json"),
         serde_json::to_string(&json!({

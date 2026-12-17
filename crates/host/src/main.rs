@@ -6,10 +6,10 @@ fn main() {
             .build()
             .expect("创建 tokio runtime 失败");
         runtime.block_on(async {
-            agentscript_host::daemon_main::run().await;
+            agentscript::daemon_main::run().await;
         });
     } else {
-        let code = agentscript_host::cli::run(&args[1..]);
+        let code = agentscript::cli::run(&args[1..]);
         std::process::exit(code);
     }
 }

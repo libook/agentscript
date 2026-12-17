@@ -6,12 +6,12 @@ import { I18n, resolveLang, formatMessage, SUPPORTED_LANGS, DEFAULT_LANG } from 
 
 const DICTS = {
   zh_CN: {
-    app_title: { message: 'AgentScript 执行器' },
+    app_title: { message: 'AgentScript' },
     status_online: { message: '已连接 · {count} 个执行器在线' },
     only_zh: { message: '只有中文' },
   },
   en: {
-    app_title: { message: 'AgentScript Executor' },
+    app_title: { message: 'AgentScript' },
     status_online: { message: 'Connected · {count} executors online' },
   },
 };
@@ -43,7 +43,7 @@ test('占位符替换：只认 {name} 形式，缺参数时原样留着（不静
 test('取文案：命中当前语言；缺失时退到默认语言；都没有则回显键名', async () => {
   const i18n = await I18n.create({ load, pref: 'en', uiLanguage: 'en-US' });
   assert.equal(i18n.lang, 'en');
-  assert.equal(i18n.t('app_title'), 'AgentScript Executor');
+  assert.equal(i18n.t('app_title'), 'AgentScript');
   assert.equal(i18n.t('status_online', { count: 2 }), 'Connected · 2 executors online');
   assert.equal(i18n.t('only_zh'), '只有中文', '英文缺这条时退到默认语言');
   assert.equal(i18n.t('no_such_key'), 'no_such_key', '两边都没有时回显键名，QA 一眼能看见');
@@ -53,10 +53,10 @@ test('切换语言：立即生效并通知订阅者（选项页据此整体重�
   const i18n = await I18n.create({ load, pref: 'zh_CN', uiLanguage: 'zh-CN' });
   const seen = [];
   i18n.onChange(() => seen.push(i18n.lang));
-  assert.equal(i18n.t('app_title'), 'AgentScript 执行器');
+  assert.equal(i18n.t('app_title'), 'AgentScript');
   await i18n.setPref('en');
   assert.equal(i18n.lang, 'en');
-  assert.equal(i18n.t('app_title'), 'AgentScript Executor');
+  assert.equal(i18n.t('app_title'), 'AgentScript');
   assert.deepEqual(seen, ['en']);
   await i18n.setPref('auto');
   assert.equal(i18n.lang, 'zh_CN', 'auto 回到浏览器语言');
@@ -69,7 +69,7 @@ test('语言文件缺失不炸：退到默认语言，界面照常能显示', as
   };
   const i18n = await I18n.create({ load: flaky, pref: 'en', uiLanguage: 'en-US' });
   assert.equal(i18n.lang, 'zh_CN');
-  assert.equal(i18n.t('app_title'), 'AgentScript 执行器');
+  assert.equal(i18n.t('app_title'), 'AgentScript');
 });
 
 test('并发 setPref 不会交错：最终状态与最后一次请求一致', async () => {
@@ -84,5 +84,5 @@ test('并发 setPref 不会交错：最终状态与最后一次请求一致', as
   // 故意让"先发出的 zh_CN"慢完成：它不该盖掉后发出的 en
   await Promise.all([i18n.setPref('zh_CN'), i18n.setPref('en')]);
   assert.equal(i18n.lang, 'en', 'lang 应当是最后一次请求的');
-  assert.equal(i18n.t('app_title'), 'AgentScript Executor', 'dict 也应当是最后一次请求的');
+  assert.equal(i18n.t('app_title'), 'AgentScript', 'dict 也应当是最后一次请求的');
 });

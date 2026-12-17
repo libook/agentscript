@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 // 集成测试共用的 mock 执行器（真实 WebSocket 客户端）与配对辅助。
-use agentscript_host::daemon::{Daemon, DaemonOptions};
-use agentscript_host::protocol::HOST_VERSION;
+use agentscript::daemon::{Daemon, DaemonOptions};
+use agentscript::protocol::HOST_VERSION;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
@@ -254,7 +254,7 @@ pub fn temp_dir(prefix: &str) -> std::path::PathBuf {
 }
 
 pub fn version_with(patch_delta: i64, minor_delta: i64, major_delta: i64) -> String {
-    let v = agentscript_host::protocol::parse_version(HOST_VERSION).unwrap();
+    let v = agentscript::protocol::parse_version(HOST_VERSION).unwrap();
     format!(
         "{}.{}.{}",
         v.major as i64 + major_delta,
@@ -274,7 +274,7 @@ pub fn spawn_run(
     query: &str,
     params: Value,
     browser: Option<&str>,
-) -> JoinHandle<agentscript_host::state::ApiResult> {
+) -> JoinHandle<agentscript::state::ApiResult> {
     let d = daemon.clone();
     let q = query.to_string();
     let b = browser.map(|s| s.to_string());

@@ -1,5 +1,5 @@
 ---
-name: agentscript-cli
+name: agentscript
 label: AgentScript 页面操作
 description: 安全地将任何网站转换成 Agent 可调用的工具：通过 agentscript 命令行让 Agent 以受控方式使用用户浏览器里的页面——发现并调用已安装的能力读取或操作页面，以及把用户的需求写成新的 .agent.js 脚本并校验。
 disable-model-invocation: true

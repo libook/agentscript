@@ -37,7 +37,7 @@ Requirements: Rust toolchain (stable) to build the host; Node.js 22+ to build th
 ```bash
 npm install
 npm run build -w @agentscript/extension
-cargo build --release -p agentscript-host   # produces target/release/agentscript (agentscript.exe on Windows)
+cargo build --release -p agentscript   # produces target/release/agentscript (agentscript.exe on Windows)
 cargo install --path crates/host             # optional: install into PATH (~/.cargo/bin) as `agentscript`
 ```
 
@@ -110,7 +110,7 @@ Metadata tags: `@name` (required), `@namespace` (identity = namespace + name), `
 - Scripts can only reach the current page's origin and are bound by `@methods`; the return value must be JSON-serializable and at most 1 MiB.
 - Validate locally before installing: `agentscript validate path/to/script.agent.js` (no host, no install; reports error code and line).
 
-Agent-facing guidance for authoring and calling scripts lives in [`skills/agentscript-cli`](skills/agentscript-cli/SKILL.md).
+Agent-facing guidance for authoring and calling scripts lives in [`skills/agentscript`](skills/agentscript/SKILL.md).
 
 ## CLI at a glance
 
@@ -134,7 +134,7 @@ Key error codes: `PERMISSION_DENIED` (request outside the origin boundary or und
 - [User guide](docs/user-guide.md) (Chinese): installation, script format, approval and batch approval, script library, config packs, invocation log, tasks page, error codes, troubleshooting, known limits
 - [Glossary](GLOSSARY.md) (Chinese): precise meanings of capability, script, approval, invocation log, site match, and more
 - [Architecture decision records](docs/adr/): ADR-0001 to ADR-0024 (code/call separation, pairing channel, ephemeral pages, CSP-safe parsing, approval as an event, version compatibility, cancellation, network permissions, the Rust host rewrite, and more)
-- [`skills/agentscript-cli`](skills/agentscript-cli/SKILL.md): skill for Agents (calling flow and script authoring rules)
+- [`skills/agentscript`](skills/agentscript/SKILL.md): skill for Agents (calling flow and script authoring rules)
 - [CHANGELOG](CHANGELOG.md): release history
 
 ## Development
@@ -146,7 +146,7 @@ npm test -w @agentscript/extension   # extension only
 npm run demo                   # start the local demo site on 127.0.0.1:8787
 ```
 
-Tests live next to the code: inline unit tests under `crates/host/src/` and integration tests under `crates/host/tests/` for the Rust host, and `packages/*/test/` for the extension and core; installable sample scripts are in `examples/`. Build outputs `packages/extension/dist/` and the Rust `target/` directory are git-ignored; rebuild the extension with `npm run build -w @agentscript/extension` and the host with `cargo build --release -p agentscript-host`.
+Tests live next to the code: inline unit tests under `crates/host/src/` and integration tests under `crates/host/tests/` for the Rust host, and `packages/*/test/` for the extension and core; installable sample scripts are in `examples/`. Build outputs `packages/extension/dist/` and the Rust `target/` directory are git-ignored; rebuild the extension with `npm run build -w @agentscript/extension` and the host with `cargo build --release -p agentscript`.
 
 ## Known limits
 

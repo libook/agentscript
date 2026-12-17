@@ -1,5 +1,5 @@
 {
-  "app_title": { "message": "AgentScript 执行器" },
+  "app_title": { "message": "AgentScript" },
   "ext_name": { "message": "AgentScript" },
   "ext_description": { "message": "安全地将任何网站转换成 Agent 可调用的工具：让 Agent 在你批准的范围与权限内执行脚本访问页面。" },
 

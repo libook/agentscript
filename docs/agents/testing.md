@@ -9,7 +9,7 @@ All test material lives next to the code it tests. Nothing test-related belongs 
 npm test                                # Rust host workspace + all JS workspaces
 npm run test:host                       # Rust host only (cargo test --workspace)
 npm test -w @agentscript/extension      # extension only
-cargo test -p agentscript-host          # host crate directly
+cargo test -p agentscript             # host crate directly
 node --test packages/extension/test/config-pack.test.js   # one JS file
 ```
 

@@ -1,5 +1,5 @@
 {
-  "app_title": { "message": "AgentScript Executor" },
+  "app_title": { "message": "AgentScript" },
   "ext_name": { "message": "AgentScript" },
   "ext_description": { "message": "Safely turn any website into tools an Agent can call: let an Agent run approved scripts on pages, within the scope and permissions you set." },
 

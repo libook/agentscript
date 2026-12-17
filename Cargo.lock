@@ -3,7 +3,7 @@
 version = 4
 
 [[package]]
-name = "agentscript-host"
+name = "agentscript"
 version = "0.7.0"
 dependencies = [
  "axum",

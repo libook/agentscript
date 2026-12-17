@@ -1,12 +1,12 @@
 [package]
-name = "agentscript-host"
+name = "agentscript"
 version = "0.7.0"
 edition = "2021"
 description = "AgentScript host CLI and daemon: controlled page execution for agents"
 license = "MIT"
 
 [lib]
-name = "agentscript_host"
+name = "agentscript"
 path = "src/lib.rs"
 
 [[bin]]

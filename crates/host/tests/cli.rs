@@ -2,7 +2,7 @@
 // 通过真实二进制 + 独立端口/状态目录驱动整条链路，模拟扩展用真实 WebSocket 客户端。
 mod common;
 
-use agentscript_host::protocol::HOST_VERSION;
+use agentscript::protocol::HOST_VERSION;
 use common::{open_ws, sorted_keys, temp_dir, MockWs, EXT_ORIGIN};
 use serde_json::{json, Value};
 use std::fs;
@@ -347,7 +347,7 @@ async fn cli_full_flow_autostart_pair_list_run() {
     let pair2 = cli(&["pair"], &env).await;
     assert_eq!(pair2.code, 0, "{}", pair2.json);
     let token2 = token_from_pair_url(pair2.json["result"]["url"].as_str().unwrap());
-    let v = agentscript_host::protocol::parse_version(HOST_VERSION).unwrap();
+    let v = agentscript::protocol::parse_version(HOST_VERSION).unwrap();
     let bad_version = format!("{}.{}.0", v.major, v.minor + 1);
     let p2 = pair_executor(port, &token2, "firefox", "firefox", vec![cap.clone()], 4, &bad_version).await;
     assert_eq!(p2.hello["type"], "incompatible", "{}", p2.hello);

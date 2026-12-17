@@ -1,6 +1,6 @@
 // 版本同步护栏（ADR-0019 / ADR-0023）：宿主与扩展靠三段式版本号的主/次版本判定兼容，
 // Cargo.toml、扩展 package.json、两份 manifest 与根 package.json 必须一致，否则发布后互拒。
-use agentscript_host::protocol::HOST_VERSION;
+use agentscript::protocol::HOST_VERSION;
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};

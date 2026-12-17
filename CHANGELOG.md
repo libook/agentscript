@@ -4,10 +4,11 @@
 
 ### 变更
 
-- **宿主端改用 Rust 重写**（ADR-0022 / ADR-0023 / ADR-0024）：删除 `packages/host` 的 Node.js CLI 与守护进程，改为 `crates/host` 的单 crate 单二进制 `agentscript`（Cargo 包 `agentscript-host`）；内置 CLI、守护进程、配对页与从 `@agentscript/core` 移植的解析/匹配子集，运行时零 Node.js 依赖。浏览器扩展与 `@agentscript/core` 继续使用现有 JS 实现。
-- **外部契约冻结兼容**：WebSocket 消息与字段语义、`127.0.0.1:19420` 与 Origin 校验、配对页与 `/pair-status`、状态目录布局（`~/.agentscript/` 的 `credentials.json`、`ipc-token`、`daemon.pid`、`daemon.log`）、CLI 子命令与参数、stdout 单行 JSON、退出码、错误码与主要文案保持不变；升级后既有配对凭据继续有效，无需重新配对。仅 CLI 与守护进程之间的内部 IPC 重新设计为同端口 HTTP `/ipc/*`，状态由单 owner 事件循环任务独占（ADR-0024）。
-- **分发与安装方式**：不再提供 `@agentscript/host` npm 包与 `npm link -w @agentscript/host`；宿主改用 Cargo 构建或安装（`cargo build --release -p agentscript-host`、`cargo install --path crates/host`），Windows 以 `DETACHED_PROCESS` / `CREATE_NO_WINDOW` 拉起后台守护进程。
-- **版本统一 0.7.0**：`agentscript-host` Cargo 包、`@agentscript/core`、`@agentscript/extension`、Chrome/Firefox manifest 与根 `package.json` 同步升级。宿主与扩展要求主/次版本一致，0.6.x 扩展需与 0.7.0 宿主一同更新；凭据保留，更新后自动重连恢复，无需重新配对。版本同步护栏改由 `crates/host/tests/version.rs` 校验 Rust crate 与各 JS 版本声明。
+- **宿主端改用 Rust 重写**（ADR-0022 / ADR-0023 / ADR-0024）：删除 `packages/host` 的 Node.js CLI 与守护进程，改为 `crates/host` 的单 crate 单二进制 `agentscript`（Cargo 包名同为 `agentscript`）；内置 CLI、守护进程、配对页与从 `@agentscript/core` 移植的解析/匹配子集，运行时零 Node.js 依赖。浏览器扩展与 `@agentscript/core` 继续使用现有 JS 实现。
+- **三部分统一命名**：Skill 改为 `skills/agentscript/`（`name: agentscript`）、宿主 Cargo 包改为 `agentscript`（二进制仍为 `agentscript`）、浏览器扩展界面名统一为 `AgentScript`（选项页标题去掉「执行器 / Executor」后缀，扩展清单名不变）。未到 1.0.0，不保留旧名称兼容。
+- **外部契约沿用**：WebSocket 消息与字段语义、`127.0.0.1:19420` 与 Origin 校验、配对页与 `/pair-status`、状态目录布局（`~/.agentscript/` 的 `credentials.json`、`ipc-token`、`daemon.pid`、`daemon.log`）、CLI 子命令与参数、stdout 单行 JSON、退出码、错误码与主要文案保持不变；本次升级后已有配对凭据可继续使用，无需重新配对。仅 CLI 与守护进程之间的内部 IPC 重新设计为同端口 HTTP `/ipc/*`，状态由单 owner 事件循环任务独占（ADR-0024）。
+- **分发与安装方式**：不再提供 `@agentscript/host` npm 包与 `npm link -w @agentscript/host`；宿主改用 Cargo 构建或安装（`cargo build --release -p agentscript`、`cargo install --path crates/host`），Windows 以 `DETACHED_PROCESS` / `CREATE_NO_WINDOW` 拉起后台守护进程。
+- **版本统一 0.7.0**：`agentscript` Cargo 包、`@agentscript/core`、`@agentscript/extension`、Chrome/Firefox manifest 与根 `package.json` 同步升级。宿主与扩展要求主/次版本一致，0.6.x 扩展需与 0.7.0 宿主一同更新；凭据保留，更新后自动重连恢复，无需重新配对。版本同步护栏改由 `crates/host/tests/version.rs` 校验 Rust crate 与各 JS 版本声明。
 - **测试与文档**：宿主 43 个行为用例（守护进程、通道、CLI 与版本规则）移植为 `crates/host/tests/` 与内联单元测试，并新增真实 Chrome/Firefox 扩展端到端验证记录；扩展 `channel` / `e2e` 测试改用线协议假宿主 `packages/extension/test/fake-host.js`，不再引用 JS 宿主源码；`error-text` 源码扫描改为检查 Rust 协议码表、解析器与宿主错误码。根 `package.json` 的 `npm test` 先跑 `cargo test --workspace` 再跑 JS 工作区测试（另提供 `test:host`、`test:extension`、`build:host`）；`target/` 加入 `.gitignore`；README、用户指南、术语与开发文档同步改为 Rust 宿主说明。
 
 ## 0.6.1 — 2026-12-16
