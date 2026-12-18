@@ -1,30 +1,32 @@
-# 安全策略
+# Security Policy
 
-## 受支持版本
+English | [简体中文](SECURITY.zh-CN.md)
 
-AgentScript 目前处于开发预览阶段，仅对最新的 **0.7.x** 预发布版本接受安全修复。更早的版本请在复现问题前先升级。
+## Supported versions
 
-## 报告漏洞
+AgentScript is in developer preview. Security fixes are provided only for the latest **0.7.x** pre-release line. Please upgrade before reproducing an issue on an older version.
 
-请通过 GitHub 的私密漏洞报告入口提交，不要开公开 issue，也不要在公开讨论中贴出可被直接利用的细节：
+## Reporting a vulnerability
+
+Report vulnerabilities through GitHub's private vulnerability reporting. Do not open a public issue or post directly exploitable details in public discussions:
 
 <https://github.com/libook/agentscript/security/advisories/new>
 
-报告中请尽量写明：
+Please include as much of the following as you can:
 
-- 受影响的组件与版本（宿主 `agentscript --help` / 扩展选项页版本）、操作系统与浏览器版本；
-- 复现步骤或最小 PoC（`.agent.js` 脚本、命令行参数或扩展操作）；
-- 你认为被突破的安全边界，以及实际影响。
+- Affected component and version (host `agentscript --help` / extension options page), OS and browser versions;
+- Reproduction steps or a minimal PoC (a `.agent.js` script, command-line arguments, or extension actions);
+- The security boundary you believe was bypassed, and the actual impact.
 
-维护者是志愿者，会尽快确认收到并在私密报告中跟进；修复发布前请对细节保密。
+Maintainers are volunteers; we will acknowledge receipt as soon as possible and follow up in the private advisory. Please keep details confidential until a fix is released.
 
-## 安全边界速览
+## Security boundaries at a glance
 
-AgentScript 的威胁模型、信任边界与已知限制以 `README.md`、`docs/user-guide.md` 与 `docs/adr/`（尤其是 ADR-0021）为准。请先确认问题不属于文档中明确声明的边界：
+AgentScript's threat model, trust boundaries, and known limits are documented in `README.md`, `docs/user-guide.md`, and `docs/adr/` (especially ADR-0021). Please confirm the issue falls outside the boundaries explicitly documented there:
 
-- 代码只经用户人工批准进入系统；已批准代码被安全边界约束，但不是防蓄意恶意代码的沙箱。
-- Agent 调用通道只传能力标识与 JSON 参数；`list`/`describe` 不暴露 `@match`/`@exclude`/`@methods`。
-- 站点匹配、方法白名单、同源网络边界与一次性临时页由平台强制。
-- 宿主仅监听本机回环地址，配对链接与本地 IPC 使用随机令牌。
+- Code enters the system only through human approval; approved code is constrained by the security boundaries, but this is not a sandbox against deliberately malicious code.
+- The Agent call channel carries only capability ids and JSON parameters; `list` / `describe` never expose `@match` / `@exclude` / `@methods`.
+- Site matching, the method whitelist, the same-origin network boundary, and disposable tabs are enforced by the platform.
+- The host listens only on the loopback interface; pairing links and local IPC use random tokens.
 
-宿主安装包尚未代码签名（见 `docs/adr/0026-host-install-layout-and-install-upgrade.md`），系统信任提示不属于漏洞；但如果你发现发布资产、校验和或下载链路可被替换，请按上面的入口报告。
+The host installer is not code-signed yet (see `docs/adr/0026-host-install-layout-and-install-upgrade.md`); OS trust prompts are not vulnerabilities by themselves. If you find that release assets, checksums, or the download path can be substituted, report it through the private channel above.

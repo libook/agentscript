@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        提交前请先确认问题不在 [用户指南](https://github.com/libook/agentscript/blob/main/docs/user-guide.md) 的已知边界内；安全问题请走 [SECURITY.md](https://github.com/libook/agentscript/blob/main/SECURITY.md) 的私密入口，不要开公开 issue。
+        提交前请先确认问题不在 [用户指南](https://github.com/libook/agentscript/blob/master/docs/user-guide.md) 的已知边界内；安全问题请走 [SECURITY.md](https://github.com/libook/agentscript/blob/master/SECURITY.zh-CN.md) 的私密入口，不要开公开 issue。
   - type: dropdown
     id: component
     attributes:

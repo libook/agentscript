@@ -2,78 +2,78 @@
 
 <img src="packages/extension/src/icons/icon-128.png" alt="AgentScript icon" width="72" align="right">
 
-简体中文 | [English](README.en.md)
+English | [简体中文](README.zh-CN.md)
 
-**安全地将任何网站转换成 Agent 可调用的工具。**
+**Safely turn any website into tools an Agent can call.**
 
-AgentScript 让你把常用的网站页面写成小型脚本（`*.agent.js`），经你人工批准后安装进浏览器扩展；Agent 通过本地 CLI 以「能力标识 + JSON 参数」调用这些脚本——在临时标签页里读取或操作页面，随后关闭。代码只经你批准进入系统，Agent 的调用通道里永远没有代码。
+AgentScript lets you turn pages of websites you use into small scripts (`*.agent.js`). Once you approve a script, it is installed into the browser extension; an Agent invokes it through a local CLI by capability id plus JSON parameters — the script reads or operates on the page in a temporary tab, then the tab closes. Code enters the system only through your approval, and the Agent's call channel never carries code.
 
-> **项目状态：开发预览，尚未正式发布。** 目前没有通过 npm 仓库分发宿主，也没有上架 Chrome/Edge/Firefox 扩展商店；本仓库源码是唯一来源。正式分发时的安装形态见[分发与安装（正式发布后）](#分发与安装正式发布后)：skill 只含纯文本入口，宿主通过 Windows x64 安装包装到系统标准位置。当前从源码构建请走[快速开始（从源码构建）](#快速开始从源码构建)。`npm install` 只安装扩展构建所需的依赖；宿主端是 Rust 单二进制（`crates/host`），用 Cargo 构建或 `cargo install --path crates/host` 安装，运行时不需要 Node.js。
+> **Project status: developer preview, not yet publicly released.** The host is not distributed through npm, and the extension is not in the Chrome/Edge/Firefox stores yet; this repository is the only source. See [Distribution and installation (after public release)](#distribution-and-installation-after-public-release) for the planned end-user installation flow: a plain-text skill entry and a Windows x64 installer that places the host in the standard OS location. To build from source today, follow [Quick start (from source)](#quick-start-from-source). `npm install` only installs dependencies for building the extension; the host is a single Rust binary under `crates/host`, built with Cargo or installed with `cargo install --path crates/host`, and needs no Node.js at runtime.
 
-## 分发与安装（正式发布后）
+## Distribution and installation (after public release)
 
-面向普通用户的安装不依赖 PATH，也不要求在终端里配置环境；设计见 [ADR-0025](docs/adr/0025-host-last-mile-distribution.md) 与 [ADR-0026](docs/adr/0026-host-install-layout-and-install-upgrade.md)。
+End-user installation does not depend on `PATH` and needs no terminal configuration; see [ADR-0025](docs/adr/0025-host-last-mile-distribution.md) and [ADR-0026](docs/adr/0026-host-install-layout-and-install-upgrade.md).
 
-1. **安装 skill**：首选使用你所用 Agent 界面自带的 skill 安装功能安装 `skills/agentscript`。Windows 安装器也可选把 skill 注册到通用用户目录 `~/.agents/skills/agentscript`（默认勾选，不覆盖已有同名目录）。skill 只含 `SKILL.md` 与 `sh`/`ps1` 解析脚本，不含二进制。
-2. **安装宿主**：从 [GitHub Releases](https://github.com/libook/agentscript/releases/latest) 下载 Windows x64 安装包 `agentscript-windows-x64-setup.exe` 并运行。首期只支持 Windows x64；安装包**尚未代码签名**，SmartScreen 提示时选「更多信息」→「仍要运行」。默认装到 `%LOCALAPPDATA%\Programs\AgentScript\agentscript.exe`（当前用户，无需管理员）。macOS / Linux 在各自安装包落地前可用 Cargo 安装。
-3. **Agent 调用**：skill 的解析脚本按 `AGENTSCRIPT_BIN` → `PATH` 上的 `agentscript` → 各平台标准安装位置（Windows 另查 `%ProgramFiles%\AgentScript\agentscript.exe`；macOS 为 `/usr/local/bin`、`/opt/homebrew/bin`；Linux 为 `~/.local/bin`、`/usr/local/bin`、`/usr/bin`）查找宿主并原样转发命令，不需要改 PATH。找不到宿主时返回 `HOST_NOT_INSTALLED`（退出码 2）；skill 只有在**征得你明确同意后**才会运行自带的 `scripts/install.ps1` 下载官方安装器、按 `SHA256SUMS` 校验并执行，否则把命令交给你自己运行。
+1. **Install the skill**: preferably through the skill-install feature built into your Agent's UI, pointing at `skills/agentscript`. The Windows installer can also register the skill into the shared user directory `~/.agents/skills/agentscript` (checked by default, never overwriting an existing directory). The skill contains only `SKILL.md` and `sh`/`ps1` resolver scripts — no binaries.
+2. **Install the host**: download and run the Windows x64 installer `agentscript-windows-x64-setup.exe` from [GitHub Releases](https://github.com/libook/agentscript/releases/latest). Only Windows x64 ships first; the installer is **not code-signed yet**, so on a SmartScreen warning choose "More info" → "Run anyway". It installs per-user to `%LOCALAPPDATA%\Programs\AgentScript\agentscript.exe` (no admin rights needed). Until macOS / Linux installers ship, users with Rust can install a released version from its GitHub tag: `cargo install --git https://github.com/libook/agentscript --tag vX.Y.Z --locked agentscript` (the binary lands in `~/.cargo/bin/agentscript`, or `%USERPROFILE%\.cargo\bin\agentscript.exe` on Windows).
+3. **Agent invocation**: the skill's resolver looks up the host in this order: `AGENTSCRIPT_BIN` → `agentscript` on `PATH` → platform standard locations (Windows also checks `%ProgramFiles%\AgentScript\agentscript.exe`; macOS `/usr/local/bin`, `/opt/homebrew/bin`; Linux `~/.local/bin`, `/usr/local/bin`, `/usr/bin`; all fall back to Cargo's `~/.cargo/bin/agentscript` or `%USERPROFILE%\.cargo\bin\agentscript.exe`), then forwards arguments unchanged — no `PATH` edits needed. If no host is found it returns `HOST_NOT_INSTALLED` (exit code 2); the skill runs its bundled `scripts/install.ps1` (downloads the official installer, verifies it against `SHA256SUMS`, runs it) **only after explicit user consent**, otherwise it hands the command to the user.
 
-浏览器扩展选项页在宿主不可达时也会按当前系统给出下载入口与三步安装说明；装好后扩展自动重连，无需重新配对。宿主不做后台自动更新，升级由显式执行新安装包完成。
+When the host is unreachable, the extension's options page also shows a download entry for the current OS and a three-step setup note; once installed, the extension reconnects automatically without pairing again. The host does not auto-update in the background; upgrades are explicit installer runs.
 
-## 安全模型
+## Security model
 
-- **代码只经人工批准进入系统。** 本地文件导入、从 URL 直达安装、配置包导入都必须由你在批准卡片或批量批准列表中确认；库里不保存「已批准」状态。你自己在编辑器里写或改的代码保存即视为已授权。
-- **调用通道里只有能力标识与 JSON 参数。** Agent 无法凭空执行任意代码，也不能替你批准安装；它只能调用你已安装并启用的能力。
-- **平台强制的边界**：
-  - **站点匹配 / 站点排除**：`@match` 决定脚本能在哪些页面注入，`@exclude` 在其内再排除；入口渲染结果、注入前实际 URL 与注入后 `location.href` 三道检查都按同一规则校验。
-  - **方法白名单**：`@methods` 控制脚本可用的 HTTP 方法（默认只有 `GET`、`HEAD`，声明即完整白名单）。
-  - **同源网络边界**：脚本自身发出的请求只能指向当前页同源（协议、主机、有效端口一致）；跨域或未声明的方法在发出前就被拒绝（`PERMISSION_DENIED`），脚本无法声明放宽。
-  - **一次性临时页**：每次调用开新标签页执行，结束后关闭；脚本之间不共享状态。
-- **审批可审计**：批准卡片展示站点范围、排除范围、方法与完整代码；覆盖已有脚本时额外给出元数据逐项对比与脚本体行级 diff。`list` / `describe` 不向 Agent 暴露 `@match`/`@exclude`/`@methods`。调用记录由执行器写入，Agent 无法篡改。
-- **不是防蓄意恶意代码的沙箱**：网络边界覆盖常见请求入口，但批准时仍应阅读完整代码；详见 [ADR-0021](docs/adr/0021-script-network-boundary-and-method-whitelist.md)。
+- **Code enters only through human approval.** Local file import, direct install from a URL, and config pack import all require you to confirm in an approval card or batch approval list; no "approved" state is stored. Code you write or edit yourself in the editor is authorized on save.
+- **The call channel carries only a capability id and JSON parameters.** An Agent cannot execute arbitrary code out of thin air and cannot approve installations for you; it can only invoke capabilities you have installed and enabled.
+- **Platform-enforced boundaries**:
+  - **Site match / site exclude**: `@match` decides which pages a script may be injected into, and `@exclude` carves out exceptions. Entry rendering, the actual tab URL before injection, and `location.href` after injection are all checked against the same rules.
+  - **Method whitelist**: `@methods` controls which HTTP methods a script may use (by default only `GET` and `HEAD`; once declared it is the complete whitelist).
+  - **Same-origin network boundary**: requests made by the script itself may only target the current page's origin (matching scheme, host, and effective port). Cross-origin requests or undeclared methods are rejected before being sent (`PERMISSION_DENIED`), and scripts cannot relax this boundary through metadata.
+  - **Disposable tab per invocation**: each call opens a fresh tab, runs, and closes; scripts share no state.
+- **Auditable approval**: the approval card shows the site scope, exclusions, methods, and full code; when overwriting an existing script it additionally shows a field-by-field metadata comparison and a line-level diff of the script body. `list` / `describe` never expose `@match`/`@exclude`/`@methods` to the Agent. The invocation log is written by the executor and cannot be altered by the Agent.
+- **Not a sandbox against deliberately malicious code**: the network boundary covers common request entry points, but you should still read the full code when approving. See [ADR-0021](docs/adr/0021-script-network-boundary-and-method-whitelist.md).
 
-## 组成
+## Components
 
-| 组件 | 位置 | 职责 |
+| Component | Location | Responsibility |
 |---|---|---|
-| 宿主端（Host） | `crates/host` | Rust 实现的本地守护进程 + CLI（单一可执行文件 `agentscript`）。任何 `agentscript` 命令都会自动拉起宿主（仅监听 `127.0.0.1:19420`）；不保管脚本，不缓存契约，运行时不依赖 Node.js。 |
-| 执行器（Executor） | `packages/extension` | 浏览器扩展（Chrome/Edge 135+、Firefox 136+，同一套代码）。脚本的唯一保管者与执行者。 |
-| 核心（Core） | `packages/core` | `.agent.js` 解析、`@match`/`@exclude` 模式校验、参数校验（纯解释执行，兼容扩展 CSP，不用 `eval`）。 |
+| Host | `crates/host` | Local daemon + CLI implemented in Rust (single binary `agentscript`). Any `agentscript` command starts the daemon automatically (bound to `127.0.0.1:19420` only); it stores no scripts and caches no contracts, and needs no Node.js at runtime. |
+| Executor | `packages/extension` | Browser extension (Chrome/Edge 135+, Firefox 136+, one codebase). The sole keeper and runner of scripts. |
+| Core | `packages/core` | `.agent.js` parsing, `@match`/`@exclude` pattern validation, parameter validation (interpreted, CSP-safe, no `eval`). |
 
-## 快速开始（从源码构建）
+## Quick start (from source)
 
-以下命令都在**源码根目录**执行。要求：Rust 工具链（stable）用于构建宿主；Node.js 22+ 用于构建扩展；Chrome/Edge 135+ 或 Firefox 136+。
+All commands below run in the **repository root**. Requirements: Rust toolchain (stable) to build the host; Node.js 22+ to build the extension; Chrome/Edge 135+ or Firefox 136+.
 
 ```bash
 npm install
 npm run build -w @agentscript/extension
-cargo build --release -p agentscript   # 产出 target/release/agentscript（Windows 为 agentscript.exe）
-cargo install --path crates/host             # 可选：安装到 PATH（~/.cargo/bin），直接使用 agentscript
+cargo build --release -p agentscript   # produces target/release/agentscript (agentscript.exe on Windows)
+cargo install --path crates/host             # optional: install into PATH (~/.cargo/bin) as `agentscript`
 ```
 
-1. **加载扩展**
-   - Chrome/Edge：`chrome://extensions` → 开发者模式 →「加载已解压的扩展程序」→ 选 `packages/extension/dist/chrome`。**138+ 还需在扩展详情页开启「允许用户脚本」（Allow User Scripts）**。
-   - Firefox：`about:debugging` →「临时载入附加组件」→ 选 `packages/extension/dist/firefox/manifest.json`，并在权限中允许「用户脚本」。
-2. **配对（一次）**：运行 `agentscript pair`，在已装扩展的浏览器中打开输出的链接（5 分钟有效）并点击「确认连接」。
-3. **装脚本**：打开扩展选项页，选择 `examples/` 下的若干 `.agent.js`（支持多选，走批量批准列表），或直接导入 `examples/config-pack-demo.json` 一次装齐八个演示脚本——批准仍需你手动勾选。
-4. **试跑**（内置演示站点，不依赖外部网站）：
+1. **Load the extension**
+   - Chrome/Edge: `chrome://extensions` → enable Developer mode → "Load unpacked" → select `packages/extension/dist/chrome`. On **138+**, also enable **"Allow User Scripts"** on the extension details page.
+   - Firefox: `about:debugging` → "Load Temporary Add-on" → select `packages/extension/dist/firefox/manifest.json`, and allow "User Scripts" in the extension permissions.
+2. **Pair (once)**: run `agentscript pair`, then open the printed link (valid for 5 minutes) in the browser with the extension and click "Confirm connection".
+3. **Install scripts**: open the extension options page and pick `.agent.js` files from `examples/` (multi-select opens the batch approval list), or import `examples/config-pack-demo.json` to load all eight demo scripts at once — approval is still a manual checkbox.
+4. **Try it** (built-in demo site, no external website needed):
 
 ```bash
-npm run demo                                                     # 监听 http://127.0.0.1:8787
-# 另开终端：
-agentscript list                                                # 能力清单：只有 id 与 description
-agentscript describe agentscript-examples/get-item              # 取契约：参数、返回、入口
+npm run demo                                                     # listens on http://127.0.0.1:8787
+# in another terminal:
+agentscript list                                                # capability list: only id and description
+agentscript describe agentscript-examples/get-item              # fetch contract: params, returns, entry
 agentscript run list-items                                      # {"ok":true,"result":{"ids":["apple","pear","plum"]}}
-agentscript run get-item --params '{"id":"apple"}'               # 读页面
-agentscript run submit-note --params '{"note":"第一条备注"}'      # 写操作
-curl http://127.0.0.1:8787/api/notes                             # 验证写操作已落到站点
+agentscript run get-item --params '{"id":"apple"}'               # read a page
+agentscript run submit-note --params '{"note":"first note"}'     # write operation
+curl http://127.0.0.1:8787/api/notes                             # verify the write reached the site
 ```
 
-完整安装、脚本格式、审批、调用记录、任务页与错误码说明见 [用户指南](docs/user-guide.md)。
+For full installation steps, script format, approval, invocation log, tasks page, and error codes, see the [User guide](docs/user-guide.md) (currently in Chinese).
 
-## 写一个能力
+## Writing a capability
 
-一个能力 = 一个 `.agent.js` 文件：元数据块 → `@schema` 块 → 脚本体。
+One capability = one `.agent.js` file: metadata block → `@schema` block → script body.
 
 ```js
 // ==AgentScript==
@@ -89,7 +89,7 @@ curl http://127.0.0.1:8787/api/notes                             # 验证写操�
 {
   "params": {
     "type": "object",
-    "properties": { "id": { "type": "string", "description": "条目 id，由 list-items 获得" } },
+    "properties": { "id": { "type": "string", "description": "Item id from list-items" } },
     "required": ["id"],
     "additionalProperties": false
   },
@@ -102,8 +102,8 @@ curl http://127.0.0.1:8787/api/notes                             # 验证写操�
 */
 ({
   assertCompatible() {
-    // 每次调用先确认页面结构仍是脚本期待的样子；必须显式 return true
-    if (!document.querySelector('h1.title')) throw new Error('页面没有 h1.title：可能被重定向或条目不存在');
+    // Runs before every call to confirm the page structure still matches; must explicitly return true
+    if (!document.querySelector('h1.title')) throw new Error('No h1.title: possibly redirected or missing item');
     return true;
   },
   async run(params) {
@@ -113,57 +113,57 @@ curl http://127.0.0.1:8787/api/notes                             # 验证写操�
 })
 ```
 
-元数据标签：`@name`（必填）、`@namespace`（身份 = 命名空间 + 名称）、`@description`（`list` 里唯一的判断依据）、`@version`（仅展示）、`@match`（必填，可多条，支持可选端口）、`@exclude`（可多条，语法同 `@match`）、`@methods`（可选，默认 `GET, HEAD`）、`@entry`（必填，带 `{{参数}}` 的 URL 模板）、`@timeout`（秒，默认 30）、`@visible`（`true` 时前台开页）。
+Metadata tags: `@name` (required), `@namespace` (identity = namespace + name), `@description` (the only signal in `list`), `@version` (display only), `@match` (required, repeatable, optional port), `@exclude` (repeatable; same syntax as `@match`), `@methods` (optional; default `GET, HEAD`), `@entry` (required; URL template with `{{param}}` placeholders), `@timeout` (seconds, default 30), `@visible` (foreground tab when `true`).
 
-- 脚本体可写函数表达式 `async (params) => ...`，或对象 `({ assertCompatible?, run })`。
-- 兼容性断言 `assertCompatible` 先于 `run` 执行；只有严格 `await assertCompatible(params) === true` 才继续，否则调用以 `PAGE_INCOMPATIBLE` 结束、主体不执行、页面立即关闭、不自动重试。
-- 脚本只能访问当前页同源，且受 `@methods` 约束；返回值必须可 JSON 序列化，上限 1 MiB。
-- 写完先本地校验：`agentscript validate path/to/script.agent.js`（不连宿主、不安装，给出错误码与行号）。
+- The script body is either a function expression `async (params) => ...` or an object `({ assertCompatible?, run })`.
+- The compatibility assertion `assertCompatible` runs before `run`; only a strict `await assertCompatible(params) === true` lets `run` proceed. Otherwise the call ends with `PAGE_INCOMPATIBLE`, the body does not run, the tab closes immediately, and there is no automatic retry.
+- Scripts can only reach the current page's origin and are bound by `@methods`; the return value must be JSON-serializable and at most 1 MiB.
+- Validate locally before installing: `agentscript validate path/to/script.agent.js` (no host, no install; reports error code and line).
 
-Agent 侧编写与调用规范见 [`skills/agentscript`](skills/agentscript/SKILL.md)。
+Agent-facing guidance for authoring and calling scripts lives in [`skills/agentscript`](skills/agentscript/SKILL.md).
 
-## CLI 速览
+## CLI at a glance
 
-所有命令向 stdout 输出单行 JSON：`{"ok":true,"result":...}` 或 `{"ok":false,"error":{"code","message"}}`；退出码 `0` 成功 / `1` 能力错误 / `2` 系统错误。
+Every command writes a single-line JSON to stdout: `{"ok":true,"result":...}` or `{"ok":false,"error":{"code","message"}}`; exit codes `0` success / `1` capability error / `2` system error.
 
-| 命令 | 作用 |
+| Command | Purpose |
 |---|---|
-| `agentscript list [关键词...] [--full]` | 能力清单（默认只有 `id` 与 `description`） |
-| `agentscript describe <标识...>` | 取能力契约（参数、返回、入口、超时），逐项返回 |
-| `agentscript run <标识> --params '<json>' [--browser <name>]` | 调用能力 |
-| `agentscript validate <file>` | 本地校验 `.agent.js`，不拉起宿主 |
-| `agentscript pair` / `unpair <name>` | 生成配对链接 / 撤销配对 |
-| `agentscript status` | 执行器连接与队列状态（不自动拉起宿主） |
-| `agentscript tasks` / `cancel <id...>` / `cancel --queued` | 查看与取消调用、清空排队项（不自动拉起宿主） |
-| `agentscript stop` | 停止宿主守护进程（下次实际调用会自动拉起） |
+| `agentscript list [keywords...] [--full]` | Capability list (by default only `id` and `description`) |
+| `agentscript describe <id...>` | Fetch capability contracts (params, returns, entry, timeout), item by item |
+| `agentscript run <id> --params '<json>' [--browser <name>]` | Invoke a capability |
+| `agentscript validate <file>` | Validate a `.agent.js` locally without starting the host |
+| `agentscript pair` / `unpair <name>` | Create a pairing link / revoke pairing |
+| `agentscript status` | Executor connections and queue (does not start the host) |
+| `agentscript tasks` / `cancel <id...>` / `cancel --queued` | Inspect/cancel invocations, clear queued items (does not start the host) |
+| `agentscript stop` | Stop the host daemon (the next real call starts it again) |
 
-常用错误码：`HOST_NOT_INSTALLED`（解析脚本找不到宿主）、`PERMISSION_DENIED`（网络请求越界或方法未声明）、`URL_MISMATCH`、`PAGE_NAVIGATED`、`PAGE_INCOMPATIBLE`、`TIMEOUT`、`SCRIPT_ERROR`、`RESULT_TOO_LARGE`、`INVOCATION_CANCELLED`、`EXECUTOR_OFFLINE`、`EXECUTOR_INCOMPATIBLE`、`CAPABILITY_NOT_FOUND`。完整列表与处置见[用户指南 · 错误码](docs/user-guide.md#错误码)。
+Key error codes: `HOST_NOT_INSTALLED` (the resolver could not find the host), `PERMISSION_DENIED` (request outside the origin boundary or undeclared method), `URL_MISMATCH`, `PAGE_NAVIGATED`, `PAGE_INCOMPATIBLE`, `TIMEOUT`, `SCRIPT_ERROR`, `RESULT_TOO_LARGE`, `INVOCATION_CANCELLED`, `EXECUTOR_OFFLINE`, `EXECUTOR_INCOMPATIBLE`, `CAPABILITY_NOT_FOUND`. See [User guide · Error codes](docs/user-guide.md#错误码) for the full table.
 
-## 文档
+## Documentation
 
-- [用户指南](docs/user-guide.md)：安装、脚本格式、批准与批量批准、脚本库、配置包、调用记录、任务页、错误码、排障与已知边界
-- [术语表](GLOSSARY.md)：能力、脚本、批准、调用记录、站点匹配、宿主安装器、解析脚本等术语的准确含义
-- [架构决策记录](docs/adr/)：ADR-0001 ～ ADR-0026（代码与调用分离、配对通道、临时页、CSP 安全解析、批准为事件、版本兼容、取消调用、网络权限、Rust 宿主重写、宿主分发与安装布局等）
-- [开发约定](AGENTS.md) 与 [`docs/agents/`](docs/agents/)：测试规则、发版与版本同步检查清单（[releasing.md](docs/agents/releasing.md)）
-- [`skills/agentscript`](skills/agentscript/SKILL.md)：给 Agent 的技能说明（调用流程、解析脚本与编写脚本规范）
-- [参与贡献](CONTRIBUTING.md)、[安全策略](SECURITY.md)、[维护者](MAINTAINERS.md)、[第三方软件声明](THIRD_PARTY_NOTICES.md)
-- [CHANGELOG](CHANGELOG.md)：版本变更
+- [User guide](docs/user-guide.md) (Chinese): installation, script format, approval and batch approval, script library, config packs, invocation log, tasks page, error codes, troubleshooting, known limits
+- [Glossary](GLOSSARY.md) (Chinese): precise meanings of capability, script, approval, invocation log, site match, host installer, resolver, and more
+- [Architecture decision records](docs/adr/): ADR-0001 to ADR-0026 (code/call separation, pairing channel, ephemeral pages, CSP-safe parsing, approval as an event, version compatibility, cancellation, network permissions, the Rust host rewrite, host distribution and install layout, and more)
+- [Development conventions](AGENTS.md) and [`docs/agents/`](docs/agents/): testing rules and the release/version-sync checklist ([releasing.md](docs/agents/releasing.md))
+- [`skills/agentscript`](skills/agentscript/SKILL.md): skill for Agents (calling flow, resolver scripts and script authoring rules)
+- [Contributing](CONTRIBUTING.md), [Security policy](SECURITY.md), [Maintainers](MAINTAINERS.md), [Third-party notices](THIRD_PARTY_NOTICES.md) — Chinese versions: [参与贡献](CONTRIBUTING.zh-CN.md), [安全策略](SECURITY.zh-CN.md), [简体中文 README](README.zh-CN.md)
+- [CHANGELOG](CHANGELOG.md): release history
 
-## 开发
+## Development
 
 ```bash
-npm test                       # Rust 宿主测试 + 全部 JS 工作区测试
-npm run test:host              # 只跑 Rust 宿主：cargo test --workspace
-npm test -w @agentscript/extension   # 只跑扩展测试
-npm run demo                   # 启动本地演示站点 127.0.0.1:8787
+npm test                       # Rust host tests + all JS workspace tests
+npm run test:host              # Rust host only: cargo test --workspace
+npm test -w @agentscript/extension   # extension only
+npm run demo                   # start the local demo site on 127.0.0.1:8787
 ```
 
-测试与代码放在一起：Rust 宿主在 `crates/host/src/` 内联单元测试与 `crates/host/tests/` 集成测试；扩展与 core 在 `packages/*/test/`；可安装的示例脚本在 `examples/`。扩展构建产物 `packages/extension/dist/` 与 Rust 构建产物 `target/` 已在 `.gitignore` 中；扩展用 `npm run build -w @agentscript/extension` 重建，宿主用 `cargo build --release -p agentscript` 重建。
+Tests live next to the code: inline unit tests under `crates/host/src/` and integration tests under `crates/host/tests/` for the Rust host, and `packages/*/test/` for the extension and core; installable sample scripts are in `examples/`. Build outputs `packages/extension/dist/` and the Rust `target/` directory are git-ignored; rebuild the extension with `npm run build -w @agentscript/extension` and the host with `cargo build --release -p agentscript`.
 
-## 已知边界
+## Known limits
 
-- Safari 暂不支持（v2 计划）；Edge 与 Chrome 同内核，未单独验收。
-- 后台标签页的定时器被浏览器节流到约 1 秒级；时间敏感或依赖页面定时器的脚本应设 `@visible true`。
-- 脚本运行在隔离 world，只能读写 DOM 与同源请求；没有 GM_* API，不能跨域请求，不能读取页面 JS 变量。
-- 单页面能力：执行期间页面发生整页导航会中断脚本；跨页流程由 Agent 串联多个能力完成。
-- 宿主端与扩展要求主版本与次版本一致（修订号可不同）；不一致时扩展保留凭据并进入 `incompatible` 状态，更新任意一端即可恢复。
+- Safari is not supported yet (planned for v2); Edge shares Chromium and has not been verified separately.
+- Background tab timers are throttled by browsers to roughly 1 second; set `@visible true` for scripts that are timing-sensitive or rely on page timers.
+- Scripts run in an isolated world with DOM access and same-origin requests only; there are no GM_* APIs, no cross-origin requests, and no access to page JS variables.
+- Single-page capabilities: a full-page navigation during execution interrupts the script; multi-page flows are chained by the Agent across several capabilities.
+- Host and extension require matching major and minor versions (patch may differ); on mismatch the extension keeps its credentials and enters the `incompatible` state — update either side to recover.

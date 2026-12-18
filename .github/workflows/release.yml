@@ -1,0 +1,101 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build and publish (e.g. v0.7.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build and publish Windows x64 release
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+          fetch-depth: 1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Resolve version and verify tag
+        shell: bash
+        env:
+          REF_NAME: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          tag="$REF_NAME"
+          version="${tag#v}"
+          export VERSION="$version" TAG="$tag"
+          node -e "
+            const fs = require('fs');
+            const { VERSION: version, TAG: tag } = process.env;
+            if (!/^\d+\.\d+\.\d+$/.test(version) || tag !== 'v' + version) {
+              console.error('Tag must look like vX.Y.Z, got ' + tag);
+              process.exit(1);
+            }
+            const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+            if (pkg.version !== version) {
+              console.error('package.json version ' + pkg.version + ' does not match tag ' + tag);
+              process.exit(1);
+            }
+          "
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+
+      - name: Check version declarations
+        run: cargo test -p agentscript --test version --locked
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Build host (release)
+        run: cargo build --release -p agentscript --locked
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: choco install innosetup --no-progress -y
+
+      - name: Build Windows x64 installer
+        shell: pwsh
+        run: |
+          $iscc = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+          if (-not $iscc) { throw 'ISCC.exe not found' }
+          New-Item -ItemType Directory -Force -Path dist\release | Out-Null
+          & $iscc "installer\agentscript.iss" "/DAppVersion=$env:VERSION"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+
+      - name: Generate latest.json and SHA256SUMS
+        shell: bash
+        run: |
+          cp THIRD_PARTY_NOTICES.md dist/release/
+          node scripts/release-assets.mjs --dir dist/release --version "$VERSION" --tag "$TAG"
+          ls -l dist/release
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/release/* --clobber
+          else
+            gh release create "$TAG" dist/release/* --title "$TAG" --generate-notes
+          fi

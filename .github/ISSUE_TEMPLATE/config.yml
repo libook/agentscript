@@ -4,8 +4,8 @@ contact_links:
     url: https://github.com/libook/agentscript/security/advisories/new
     about: 不要开公开 issue 报告漏洞，请通过 GitHub 私密漏洞报告提交。
   - name: 使用指南
-    url: https://github.com/libook/agentscript/blob/main/docs/user-guide.md
+    url: https://github.com/libook/agentscript/blob/master/docs/user-guide.md
     about: 安装、配对、脚本格式、审批与错误码说明。
   - name: 架构决策与术语
-    url: https://github.com/libook/agentscript/tree/main/docs/adr
+    url: https://github.com/libook/agentscript/tree/master/docs/adr
     about: 设计取舍与安全模型；术语见仓库根目录 GLOSSARY.md。

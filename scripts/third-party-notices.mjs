@@ -242,10 +242,17 @@ function main() {
   }
 
   const content = lines.join('\n').replace(/\n+$/, '\n');
+  const checkMode = process.argv.includes('--check');
   const previous = fs.existsSync(outFile) ? fs.readFileSync(outFile, 'utf8') : null;
-  if (previous === content) {
+  // 跨平台比较时忽略行尾差异（Windows 检出可能是 CRLF，生成结果固定 LF）
+  const same = previous !== null && previous.replace(/\r\n?/g, '\n') === content;
+  if (same) {
     console.log(`THIRD_PARTY_NOTICES.md 无变化（Rust ${rust.length} 个依赖，JS ${js.length} 个依赖）`);
     return;
+  }
+  if (checkMode) {
+    console.error('THIRD_PARTY_NOTICES.md 与当前依赖清单不一致；请运行 npm run notices 并提交生成结果。');
+    process.exit(1);
   }
   fs.writeFileSync(outFile, content);
   console.log(`已更新 THIRD_PARTY_NOTICES.md（Rust ${rust.length} 个依赖，JS ${js.length} 个依赖，文本 ${texts.length} 份）`);

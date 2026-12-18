@@ -4,13 +4,15 @@ ADR-0025 定下了「纯文本 skill 作为入口、宿主按系统标准位置�
 
 ## 决定
 
-- **查找顺序**：`AGENTSCRIPT_BIN` → `PATH` 上的 `agentscript` → 各平台标准安装位置（按下列表顺序，命中即用）。除 `AGENTSCRIPT_BIN` 指向无效文件时直接报错外，前一项未命中就继续往后。
+- **查找顺序**：`AGENTSCRIPT_BIN` → `PATH` 上的 `agentscript` → 各平台标准安装位置（按下列表顺序，命中即用；末尾含 Cargo 用户级安装目录，覆盖 Agent 进程未继承 shell `PATH` 的情况）。除 `AGENTSCRIPT_BIN` 指向无效文件时直接报错外，前一项未命中就继续往后。
 - **Windows x64（首发）**：
   - 默认用户级安装到 `%LOCALAPPDATA%\Programs\AgentScript\agentscript.exe`，无需管理员权限；安装器固定目录，不提供自定义安装路径。
-  - 解析脚本同时查找 `%ProgramFiles%\AgentScript\agentscript.exe`，兼容机器级安装。
-  - 解析脚本补充 `%LOCALAPPDATA%\Programs\AgentScript\agentscript.exe` → `%ProgramFiles%\AgentScript\agentscript.exe`。
-- **macOS（后续）**：安装载体是 DMG，内含 `AgentScript.pkg`，由 pkg 安装到 `/usr/local/bin/agentscript`；Homebrew cask 可封装同一个 pkg（或 formula 装到 `/opt/homebrew/bin` 时由 formula 负责）。解析脚本补查 `/usr/local/bin/agentscript` → `/opt/homebrew/bin/agentscript`。
-- **Linux（后续）**：发行版包安装到 `/usr/bin/agentscript`，手动系统级安装到 `/usr/local/bin/agentscript`，XDG 用户级安装到 `~/.local/bin/agentscript`。解析脚本补查 `~/.local/bin/agentscript` → `/usr/local/bin/agentscript` → `/usr/bin/agentscript`。
+  - 解析脚本同时查找 `%ProgramFiles%\AgentScript\agentscript.exe`，兼容机器级安装；最后回退 `%USERPROFILE%\.cargo\bin\agentscript.exe`（经 Cargo 安装的位置）。
+  - 解析脚本顺序：`%LOCALAPPDATA%\Programs\AgentScript\agentscript.exe` → `%ProgramFiles%\AgentScript\agentscript.exe` → `%USERPROFILE%\.cargo\bin\agentscript.exe`。
+- **macOS（后续）**：安装载体是 DMG，内含 `AgentScript.pkg`，由 pkg 安装到 `/usr/local/bin/agentscript`；Homebrew cask 可封装同一个 pkg（或 formula 装到 `/opt/homebrew/bin` 时由 formula 负责）。解析脚本补查 `/usr/local/bin/agentscript` → `/opt/homebrew/bin/agentscript` → `~/.cargo/bin/agentscript`。
+- **Linux（后续）**：发行版包安装到 `/usr/bin/agentscript`，手动系统级安装到 `/usr/local/bin/agentscript`，XDG 用户级安装到 `~/.local/bin/agentscript`。解析脚本补查 `~/.local/bin/agentscript` → `/usr/local/bin/agentscript` → `/usr/bin/agentscript` → `~/.cargo/bin/agentscript`。
+- **Cargo 发布版渠道**：已安装 Rust 的用户（尤其是 macOS/Linux 官方安装包落地前）可从 GitHub release tag 安装发布版：`cargo install --git https://github.com/libook/agentscript --tag vX.Y.Z --locked agentscript`，二进制落在 `~/.cargo/bin/agentscript`（Windows 为 `%USERPROFILE%\.cargo\bin\agentscript.exe`）；解析脚本在 `PATH` 之后回退查找该位置。该渠道面向开发者与过渡期用户，不替代面向普通用户的安装器；当前不发布到 crates.io。
+- **发布流水线**：`.github/workflows/ci.yml` 在 Windows 上跑完整测试、扩展构建与第三方声明漂移校验；`.github/workflows/release.yml` 在 `v*` tag 推送时构建 release 宿主、用 Inno Setup 生成 `agentscript-windows-x64-setup.exe`、生成 `latest.json` 与 `SHA256SUMS`，并创建附带 `THIRD_PARTY_NOTICES.md` 的 GitHub Release。
 - **首次安装不自动，由用户显式执行**：skill 内附 `scripts/install.ps1`（后续补 `install.sh`），只做三件事：从 GitHub Releases 下载官方安装器、按 `SHA256SUMS` 校验、运行安装器；安装位置、卸载项等全部由安装器负责。缺失宿主时解析脚本返回友好 JSON 错误，`error.code` 为 `HOST_NOT_INSTALLED`（退出码 2），message 给出下一步；`SKILL.md` 要求 agent 用用户语言解释并先征得明确同意，才可代为执行安装脚本，否则把命令交给用户自己运行。
 - **不新增 `agentscript install` 子命令**：宿主没装时没有 `agentscript` 可运行，安装由安装器/安装脚本承担；仅新增 `agentscript upgrade`（下一实现阶段随发布校验链落地），由 `SKILL.md` 在遇到 `EXECUTOR_INCOMPATIBLE` 时引导执行。
 - **发布地址与资产名**：默认基地址 `https://github.com/libook/agentscript/releases/latest/download/`；资产名固定为 `agentscript-windows-x64-setup.exe`、`SHA256SUMS`、`latest.json`。所有下载地址集中为一个默认常量，支持 `AGENTSCRIPT_DOWNLOAD_BASE` 覆盖；后续自有域名/镜像只需替换默认基地址。

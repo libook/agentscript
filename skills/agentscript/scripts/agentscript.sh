@@ -1,6 +1,7 @@
 #!/bin/sh
 # AgentScript skill 解析脚本（Resolver）：定位宿主并原样转发参数。
-# 查找顺序（ADR-0026）：AGENTSCRIPT_BIN -> PATH 上的 agentscript -> 各平台标准安装位置。
+# 查找顺序（ADR-0026）：AGENTSCRIPT_BIN -> PATH 上的 agentscript -> 各平台标准安装位置
+# （含 Cargo 用户级安装目录 ~/.cargo/bin、 %USERPROFILE%\.cargo\bin 作为回退）。
 # 只调用本机宿主，不下载、不安装、不升级，也不修改 PATH。
 # 找不到宿主或 AGENTSCRIPT_BIN 无效时，输出与宿主一致的错误契约：
 # stdout 单行 JSON，error.code = HOST_NOT_INSTALLED，退出码 2。
@@ -74,15 +75,21 @@ case "$platform" in
       win_path="$program_files\\AgentScript\\agentscript.exe"
       try_candidate '%ProgramFiles%\AgentScript\agentscript.exe' "$(to_local_path "$win_path")"
     fi
+    if [ -n "${USERPROFILE:-}" ]; then
+      win_path="$USERPROFILE\\.cargo\\bin\\agentscript.exe"
+      try_candidate '%USERPROFILE%\.cargo\bin\agentscript.exe' "$(to_local_path "$win_path")"
+    fi
     ;;
   macos)
     try_candidate '/usr/local/bin/agentscript' '/usr/local/bin/agentscript'
     try_candidate '/opt/homebrew/bin/agentscript' '/opt/homebrew/bin/agentscript'
+    try_candidate '~/.cargo/bin/agentscript' "$HOME/.cargo/bin/agentscript"
     ;;
   linux)
     try_candidate '~/.local/bin/agentscript' "$HOME/.local/bin/agentscript"
     try_candidate '/usr/local/bin/agentscript' '/usr/local/bin/agentscript'
     try_candidate '/usr/bin/agentscript' '/usr/bin/agentscript'
+    try_candidate '~/.cargo/bin/agentscript' "$HOME/.cargo/bin/agentscript"
     ;;
   *)
     try_candidate '(当前平台没有预置标准安装位置)' '/nonexistent'
@@ -104,7 +111,7 @@ case "$platform" in
     next="请先安装宿主：在用户明确同意后运行本技能目录下的 scripts/install.ps1（例如 powershell -ExecutionPolicy Bypass -File <skill目录>/scripts/install.ps1）；也可以让用户从 https://github.com/libook/agentscript/releases/latest 手动下载 Windows x64 安装器。安装完成后重试本命令。"
     ;;
   macos|linux)
-    next="当前平台尚未提供官方安装包；可让用户用 Cargo 安装：cargo install --git https://github.com/libook/agentscript agentscript，或从源码构建后放入标准安装位置。安装完成后重试本命令。"
+    next="当前平台尚未提供官方安装包；可让用户用 Cargo 安装发布版：cargo install --git https://github.com/libook/agentscript --tag <最新发布 tag，如 v0.7.0> --locked agentscript（tag 见 https://github.com/libook/agentscript/releases/latest），或从源码构建后放入标准安装位置。安装完成后重试本命令。"
     ;;
   *)
     next="当前平台不在官方支持范围内，请查看 https://github.com/libook/agentscript 获取支持的平台列表。"

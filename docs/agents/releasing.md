@@ -22,7 +22,7 @@
 不要手改的版本号：
 
 - `packages/extension/dist/**` 里的 manifest：构建产物，不入库；改完 `src/manifest.*.json` 后重新构建即可（见下）。
-- `skills/agentscript/SKILL.md` 的 `metadata.version`（当前 `1.1.0`）：skill 文档自身的版本，独立维护，只在 skill 内容变化时递增，不参与产品版本同步。
+- `skills/agentscript/SKILL.md` 的 `metadata.version`（当前 `1.2.0`）：skill 文档自身的版本，独立维护，只在 skill 内容变化时递增，不参与产品版本同步。
 - `examples/` 脚本里的 `@version`：各示例能力自己的版本，与产品版本无关。
 - `docs/adr/`、`CHANGELOG.md` 历史条目里出现的版本号：历史记录，不改。
 
@@ -39,8 +39,9 @@
 # 1. 同步 package-lock.json（改完各处版本号后执行）
 npm install --package-lock-only --ignore-scripts
 
-# 2. 依赖变化或发版前刷新第三方声明
+# 2. 依赖变化或发版前刷新第三方声明，并确认与锁文件一致
 npm run notices
+npm run notices -- --check
 
 # 3. 跑完整测试（同时刷新 Cargo.lock；version.rs 校验所有版本声明）
 npm test
@@ -48,12 +49,36 @@ npm test
 # 4. 重建扩展产物并上传商店
 npm run build -w @agentscript/extension
 
-# 5. 提交后打标签
+# 5. 提交后打标签（推送 tag 会触发 release 工作流）
 git add -A && git commit -m "chore(release): vX.Y.Z"
 git tag -a vX.Y.Z -m "chore(release): vX.Y.Z"
+git push origin master vX.Y.Z
 ```
 
 - 扩展与宿主的主/次版本必须一致（ADR-0019）；修订号（`Z`）可独立，但发版流程仍统一升级所有文件，避免版本护栏失败。
 - 扩展商店上传用的 `packages/extension/dist/chrome`、`dist/firefox` 必须在改完版本后重建；未重建的旧 `dist` 不会反映新版本号。
-- `THIRD_PARTY_NOTICES.md` 由 `scripts/third-party-notices.mjs` 生成，依赖（Cargo.lock / package-lock）变化或发版前执行 `npm run notices` 并提交差异；随发布资产一并分发（ADR-0025 许可决定）。
+- `THIRD_PARTY_NOTICES.md` 由 `scripts/third-party-notices.mjs` 生成，依赖（Cargo.lock / package-lock）变化或发版前执行 `npm run notices` 并提交差异；随发布资产一并分发（ADR-0025 许可决定）。`npm run notices -- --check` 只比较不写入，与现有文件不一致时以退出码 1 失败；CI 用它防止声明漂移。
 - 发布资产命名与下载基地址见 [ADR-0026](../adr/0026-host-install-layout-and-install-upgrade.md)。
+
+## 发布流水线
+
+`.github/workflows/ci.yml` 在推送到 `master`、Pull Request 与手动触发时运行：`npm ci` → `npm test` → `npm run build -w @agentscript/extension` → `npm run notices -- --check`。
+
+`.github/workflows/release.yml` 在推送 `v*` 标签或手动触发（输入 tag，形如 `vX.Y.Z`）时运行，产物发布为同名的 GitHub Release：
+
+1. 校验 tag 为 `vX.Y.Z` 且与根 `package.json` 的 `version` 一致，并运行 `cargo test -p agentscript --test version --locked` 复核所有版本声明；
+2. `cargo build --release -p agentscript --locked` 构建宿主；
+3. 在 `windows-latest` 上安装 Inno Setup 6，用 `ISCC.exe installer/agentscript.iss /DAppVersion=X.Y.Z` 编译 `installer/agentscript.iss`，产物为 `dist/release/agentscript-windows-x64-setup.exe`（用户级安装到 `%LOCALAPPDATA%\Programs\AgentScript`，可选任务把 `skills/agentscript` 复制到 `~/.agents/skills/agentscript` 且不覆盖已有目录）；
+4. 把 `THIRD_PARTY_NOTICES.md` 复制进 `dist/release/`，运行 `node scripts/release-assets.mjs --dir dist/release --version X.Y.Z --tag vX.Y.Z` 生成 `latest.json`（`schemaVersion`、`version`、`tag`、`assets["windows-x64"].installer/sha256`）与 `SHA256SUMS`（目录内除自身外所有文件的 `<sha256>  <filename>`）；
+5. 用 `gh release create` / `gh release upload --clobber` 上传 `dist/release/*`（安装器、`THIRD_PARTY_NOTICES.md`、`latest.json`、`SHA256SUMS`）。
+
+发布后的分发渠道：
+
+- **安装器**：GitHub Release 资产 `agentscript-windows-x64-setup.exe`，由 `skills/agentscript/scripts/install.ps1` 下载并按 `SHA256SUMS` 校验；解析脚本的下载基地址固定为 `https://github.com/libook/agentscript/releases/latest/download/`（可用 `AGENTSCRIPT_DOWNLOAD_BASE` 覆盖）。
+- **Cargo 发布版**：不发布到 crates.io；已装 Rust 的用户（macOS/Linux 官方安装包落地前的过渡，以及 Windows 的补充渠道）从同一 tag 安装：`cargo install --git https://github.com/libook/agentscript --tag vX.Y.Z --locked agentscript`。标签必须已推送且包含对应版本提交，二进制落在 `~/.cargo/bin/agentscript`（Windows 为 `%USERPROFILE%\.cargo\bin\agentscript.exe`），也在解析脚本的 Cargo 回退查找路径里。
+
+本地验证发布脚本（无 Inno Setup 时也可先准备占位文件验证版本逻辑）：
+
+```bash
+node scripts/release-assets.mjs --dir <含占位 agentscript-windows-x64-setup.exe 的目录> --version X.Y.Z --tag vX.Y.Z
+```
