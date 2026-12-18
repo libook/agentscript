@@ -5,7 +5,7 @@ description: 安全地将任何网站转换成 Agent 可调用的工具：通过
 disable-model-invocation: true
 metadata:
   author: lidyt@dcits.com
-  version: 1.3.1
+  version: 1.3.2
 ---
 
 # AgentScript 页面操作
@@ -40,7 +40,7 @@ metadata:
     `powershell -ExecutionPolicy Bypass -File scripts\install.ps1`
   - 用户没有明确同意，或想自己安装：把这条命令或发布页 `https://github.com/libook/agentscript/releases/latest` 交给用户，等用户装好。
   - 安装器目前**没有代码签名**：提醒用户 Windows SmartScreen 可能提示「Windows 已保护你的电脑」，需点「更多信息」→「仍要运行」。用户拒绝承担该风险时不要继续。
-- **macOS / Linux**：目前没有官方安装包，按 message 引导用户用 Cargo 安装发布版（`cargo install --git https://github.com/libook/agentscript --tag <最新发布 tag，如 v0.7.2> --locked agentscript`，tag 见 `https://github.com/libook/agentscript/releases/latest`）或等待官方安装包；不要自行下载或编译安装。
+- **macOS / Linux**：目前没有官方安装包，按 message 引导用户用 Cargo 安装发布版（`cargo install --git https://github.com/libook/agentscript --tag <最新发布 tag，如 v0.7.3> --locked agentscript`，tag 见 `https://github.com/libook/agentscript/releases/latest`）或等待官方安装包；不要自行下载或编译安装。
 - 安装脚本以退出码 `0` 结束并且用户确认后，再重新执行原命令；不要仅凭脚本输出宣称安装成功。
 
 ### 升级宿主（`agentscript upgrade`）

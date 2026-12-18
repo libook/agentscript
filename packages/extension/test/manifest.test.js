@@ -56,6 +56,20 @@ for (const target of ['chrome', 'firefox']) {
   });
 }
 
+// AMO（Firefox 附加组件商店）自 2025-11-03 起要求新扩展在 gecko 下声明数据收集权限，
+// 缺失会被平台直接阻止提交签名（MISSING_DATA_COLLECTION_PERMISSIONS）。
+// 扩展只与用户本机 127.0.0.1 上的宿主通信、不向外部传输数据，必须声明 required: ["none"]。
+test('firefox：声明不收集/传输数据（data_collection_permissions）', () => {
+  const gecko = read('firefox').browser_specific_settings?.gecko;
+  const consent = gecko?.data_collection_permissions;
+  assert.ok(consent, 'gecko.data_collection_permissions 缺失会被 AMO 拒绝');
+  assert.deepEqual(consent.required, ['none'], '不向外部传输数据只能声明 required: ["none"]');
+  if (consent.optional !== undefined) {
+    assert.ok(Array.isArray(consent.optional), 'optional 必须是数组');
+    assert.ok(!consent.optional.includes('none'), 'optional 不得包含 none');
+  }
+});
+
 test('background 注册了选项页入口', () => {
   const code = fs.readFileSync(path.join(src, 'background.js'), 'utf8');
   assert.match(code, /action\??\.onClicked\??\.addListener/, '点工具栏图标必须能打开选项页');

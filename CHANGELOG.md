@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.3 — 2026-12-18
+
+### 修复
+
+- **Firefox 扩展通过 AMO 新扩展校验**：`packages/extension/src/manifest.firefox.json` 的 `browser_specific_settings.gecko` 新增 `"data_collection_permissions": { "required": ["none"] }`（AMO 自 2025-11-03 起要求所有新提交扩展声明数据收集权限，缺失会被平台阻止提交签名）。扩展不收集、也不向外部服务器传输数据——仅与用户本机 `127.0.0.1` 上的宿主守护进程通信、读取本地扩展资源、脚本经用户批准保存在扩展存储——因此按「不收集任何数据」声明 `none`。`packages/extension/test/manifest.test.js` 新增护栏：断言 Firefox manifest 声明该键、`required` 恰为 `["none"]`、`optional`（如有）不得包含 `none`。`skills/agentscript/SKILL.md` 升至 1.3.2（示例 tag 更新为 `v0.7.3`），ADR-0026 补记该声明。
+
 ## 0.7.2 — 2026-12-18
 
 ### 新增
