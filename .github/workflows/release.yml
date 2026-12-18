@@ -63,6 +63,13 @@ jobs:
       - name: Install npm dependencies
         run: npm ci
 
+      - name: Build extension
+        run: npm run build -w @agentscript/extension
+
+      - name: Package extension release assets
+        shell: bash
+        run: node scripts/extension-assets.mjs --dir dist/release --version "$VERSION"
+
       - name: Build host (release)
         run: cargo build --release -p agentscript --locked
 

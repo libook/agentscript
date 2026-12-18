@@ -67,19 +67,24 @@ git push origin master vX.Y.Z
 `.github/workflows/release.yml` 在推送 `v*` 标签或手动触发（输入 tag，形如 `vX.Y.Z`）时运行，产物发布为同名的 GitHub Release：
 
 1. 校验 tag 为 `vX.Y.Z` 且与根 `package.json` 的 `version` 一致，并运行 `cargo test -p agentscript --test version --locked` 复核所有版本声明；
-2. `cargo build --release -p agentscript --locked` 构建宿主；
-3. 在 `windows-latest` 上安装 Inno Setup 6，用 `ISCC.exe installer/agentscript.iss /DAppVersion=X.Y.Z` 编译 `installer/agentscript.iss`，产物为 `dist/release/agentscript-windows-x64-setup.exe`（用户级安装到 `%LOCALAPPDATA%\Programs\AgentScript`，可选任务把 `skills/agentscript` 复制到 `~/.agents/skills/agentscript` 且不覆盖已有目录）；
-4. 把 `THIRD_PARTY_NOTICES.md` 复制进 `dist/release/`，运行 `node scripts/release-assets.mjs --dir dist/release --version X.Y.Z --tag vX.Y.Z` 生成 `latest.json`（`schemaVersion`、`version`、`tag`、`assets["windows-x64"].installer/sha256`）与 `SHA256SUMS`（目录内除自身外所有文件的 `<sha256>  <filename>`）；
-5. 用 `gh release create` / `gh release upload --clobber` 上传 `dist/release/*`（安装器、`THIRD_PARTY_NOTICES.md`、`latest.json`、`SHA256SUMS`）。
+2. `npm ci` 后执行 `npm run build -w @agentscript/extension`，再运行 `node scripts/extension-assets.mjs --dir dist/release --version X.Y.Z` 生成 `agentscript-extension-chrome-X.Y.Z.zip` 与 `agentscript-extension-firefox-X.Y.Z.xpi`（脚本会核对根 `package.json` 与两份 `dist/*/manifest.json` 的版本一致，并清理旧版扩展产物）；
+3. `cargo build --release -p agentscript --locked` 构建宿主；
+4. 在 `windows-latest` 上安装 Inno Setup 6，用 `ISCC.exe installer/agentscript.iss /DAppVersion=X.Y.Z` 编译 `installer/agentscript.iss`，产物为 `dist/release/agentscript-windows-x64-setup.exe`（用户级安装到 `%LOCALAPPDATA%\Programs\AgentScript`，可选任务把 `skills/agentscript` 复制到 `~/.agents/skills/agentscript` 且不覆盖已有目录）；
+5. 把 `THIRD_PARTY_NOTICES.md` 复制进 `dist/release/`，运行 `node scripts/release-assets.mjs --dir dist/release --version X.Y.Z --tag vX.Y.Z` 生成 `latest.json`（`schemaVersion`、`version`、`tag`、`assets["windows-x64"].installer/sha256`）与 `SHA256SUMS`（目录内除自身外所有文件的 `<sha256>  <filename>`，包含安装器、扩展 zip/xpi、声明与 `latest.json`）；
+6. 用 `gh release create` / `gh release upload --clobber` 上传 `dist/release/*`（安装器、扩展 zip/xpi、`THIRD_PARTY_NOTICES.md`、`latest.json`、`SHA256SUMS`）。
 
 发布后的分发渠道：
 
 - **安装器**：GitHub Release 资产 `agentscript-windows-x64-setup.exe`，由 `skills/agentscript/scripts/install.ps1` 下载并按 `SHA256SUMS` 校验；解析脚本的下载基地址固定为 `https://github.com/libook/agentscript/releases/latest/download/`（可用 `AGENTSCRIPT_DOWNLOAD_BASE` 覆盖）。
 - **自动升级**：`agentscript upgrade` 读取同一基地址的 `latest.json`（版本、tag、安装器名与 SHA-256），下载 `SHA256SUMS` 交叉核对两处安装器校验值并按 SHA-256 验证安装器后启动静默安装；发布完成后可用 `agentscript upgrade --check` 确认返回的 `latestVersion`/`tag` 与刚发的版本一致（当前宿主同版本时应为 `upToDate: true`）。
+- **扩展预构建产物（过渡分发）**：Release 附带 `agentscript-extension-chrome-X.Y.Z.zip` 与 `agentscript-extension-firefox-X.Y.Z.xpi`，不发布 CRX。Chrome/Edge 用户在开发者模式「加载已解压的扩展程序」选解压目录；Firefox 的 XPI 尚未签名，正式版只能用 `about:debugging` 临时加载（重启失效），等接入 AMO unlisted 签名后再提供可持久安装的签名 XPI。扩展与宿主主/次版本必须一致，必须随同一 tag 构建发布。
 - **Cargo 发布版**：不发布到 crates.io；已装 Rust 的用户（macOS/Linux 官方安装包落地前的过渡，以及 Windows 的补充渠道）从同一 tag 安装：`cargo install --git https://github.com/libook/agentscript --tag vX.Y.Z --locked agentscript`。标签必须已推送且包含对应版本提交，二进制落在 `~/.cargo/bin/agentscript`（Windows 为 `%USERPROFILE%\.cargo\bin\agentscript.exe`），也在解析脚本的 Cargo 回退查找路径里。
 
 本地验证发布脚本（无 Inno Setup 时也可先准备占位文件验证版本逻辑）：
 
 ```bash
+node scripts/extension-assets.mjs --dir <输出目录> --version X.Y.Z
 node scripts/release-assets.mjs --dir <含占位 agentscript-windows-x64-setup.exe 的目录> --version X.Y.Z --tag vX.Y.Z
 ```
+
+`extension-assets.mjs` 需要先构建扩展（`packages/extension/dist/{chrome,firefox}` 的 manifest 版本须与 `--version` 一致），输出 `agentscript-extension-chrome-X.Y.Z.zip` 与 `agentscript-extension-firefox-X.Y.Z.xpi`；单元测试 `scripts/extension-assets.test.mjs` 由根 `npm test` 一并执行。

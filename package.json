@@ -16,7 +16,7 @@
     "packages/*"
   ],
   "scripts": {
-    "test": "cargo test --workspace && npm test --workspaces --if-present",
+    "test": "cargo test --workspace && node --test scripts/extension-assets.test.mjs && npm test --workspaces --if-present",
     "test:host": "cargo test --workspace",
     "test:extension": "npm test -w @agentscript/extension",
     "build:host": "cargo build --release",

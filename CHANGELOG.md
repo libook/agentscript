@@ -4,6 +4,7 @@
 
 ### 新增
 
+- **Release 附带扩展预构建产物**（ADR-0026）：新增 `scripts/extension-assets.mjs`（纯 Node `zlib` 生成确定性 ZIP，校验根 `package.json` 与 `dist/{chrome,firefox}/manifest.json` 版本、清理旧扩展产物），产出 `agentscript-extension-chrome-X.Y.Z.zip`（解压后 Chrome/Edge「加载已解压的扩展程序」）与 `agentscript-extension-firefox-X.Y.Z.xpi`（未签名 XPI，正式版 Firefox 仅 `about:debugging` 临时加载，重启失效，等待 AMO 签名）。供非开发用户在无需 Node.js 的情况下加载扩展；产物随发布流程生成并纳入 `SHA256SUMS`，不提供 CRX（Windows/macOS 不允许本地 CRX 直接安装）。`scripts/extension-assets.test.mjs` 覆盖 ZIP 解析与确定性、版本校验、旧产物清理，并接入根 `npm test`。
 - **宿主自升级命令 `agentscript upgrade [--check]`**（ADR-0025 / ADR-0026）：从 GitHub Releases（默认基地址 `https://github.com/libook/agentscript/releases/latest/download/`，可用 `AGENTSCRIPT_DOWNLOAD_BASE` 覆盖）读取 `latest.json` 并按三段式版本比较当前宿主版本；已是最新返回 `upToDate: true`，`--check` 只检查并输出 `latestVersion`/`tag`。有新版本时（自动安装目前仅 Windows x64，其它平台报错并给出对应发布 tag 的 Cargo 安装命令）：下载 `SHA256SUMS` 与 `agentscript-windows-x64-setup.exe`，要求 `latest.json` 与 `SHA256SUMS` 的安装器校验值一致，再按 SHA-256 校验安装器（失败即删除下载文件并停止，不运行安装器）；通过后先优雅停止正在运行的宿主守护进程，再以 `/SILENT /SUPPRESSMSGBOXES /NORESTART` 启动安装器并立即返回 `installerStarted: true`（当前进程就是被替换的 `agentscript.exe`，必须退出后安装器才能覆盖它；下一条命令会自动启动新宿主）。失败按系统错误（`SYSTEM`，退出码 2）返回。
 - **`agentscript --version`**：输出 `{"ok":true,"result":{"version":"X.Y.Z"}}`，用于确认升级结果。
 - **宿主依赖与测试**：新增 `ureq`（rustls + ring，启用 `proxy-from-env` 以支持 `HTTPS_PROXY`/`HTTP_PROXY` 等代理环境变量）与 `sha2`；`crates/host/src/upgrade.rs` 单元测试（`latest.json`/`SHA256SUMS` 解析、版本比较、基地址校验、SHA-256 向量）与 `crates/host/tests/upgrade.rs` 集成测试（本地 mock 下载源驱动真实 CLI 的 `--check`/同版本/校验失败/元数据错误路径、升级前停止宿主、注入式 stop/launch 成功链路）。

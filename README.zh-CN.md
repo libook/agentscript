@@ -8,7 +8,7 @@
 
 AgentScript 让你把常用的网站页面写成小型脚本（`*.agent.js`），经你人工批准后安装进浏览器扩展；Agent 通过本地 CLI 以「能力标识 + JSON 参数」调用这些脚本——在临时标签页里读取或操作页面，随后关闭。代码只经你批准进入系统，Agent 的调用通道里永远没有代码。
 
-> **项目状态：开发预览，尚未正式发布。** 目前没有通过 npm 仓库分发宿主，也没有上架 Chrome/Edge/Firefox 扩展商店；本仓库源码是唯一来源。正式分发时的安装形态见[分发与安装（正式发布后）](#分发与安装正式发布后)：skill 只含纯文本入口，宿主通过 Windows x64 安装包装到系统标准位置。当前从源码构建请走[快速开始（从源码构建）](#快速开始从源码构建)。`npm install` 只安装扩展构建所需的依赖；宿主端是 Rust 单二进制（`crates/host`），用 Cargo 构建或 `cargo install --path crates/host` 安装，运行时不需要 Node.js。
+> **项目状态：开发预览，尚未正式发布。** 目前没有通过 npm 仓库分发宿主，也没有上架 Chrome/Edge/Firefox 扩展商店；本仓库源码与 GitHub Releases 是唯一来源，每个 Release 附带预构建扩展产物（`agentscript-extension-chrome-X.Y.Z.zip`、`agentscript-extension-firefox-X.Y.Z.xpi`）。正式分发时的安装形态见[分发与安装（正式发布后）](#分发与安装正式发布后)：skill 只含纯文本入口，宿主通过 Windows x64 安装包装到系统标准位置。当前从源码构建请走[快速开始（从源码构建）](#快速开始从源码构建)。`npm install` 只安装扩展构建所需的依赖；宿主端是 Rust 单二进制（`crates/host`），用 Cargo 构建或 `cargo install --path crates/host` 安装，运行时不需要 Node.js。
 
 ## 分发与安装（正式发布后）
 
@@ -16,7 +16,8 @@ AgentScript 让你把常用的网站页面写成小型脚本（`*.agent.js`）�
 
 1. **安装 skill**：首选使用你所用 Agent 界面自带的 skill 安装功能安装 `skills/agentscript`。Windows 安装器也可选把 skill 注册到通用用户目录 `~/.agents/skills/agentscript`（默认勾选，不覆盖已有同名目录）。skill 只含 `SKILL.md` 与 `sh`/`ps1` 解析脚本，不含二进制。
 2. **安装宿主**：从 [GitHub Releases](https://github.com/libook/agentscript/releases/latest) 下载 Windows x64 安装包 `agentscript-windows-x64-setup.exe` 并运行。首期只支持 Windows x64；安装包**尚未代码签名**，SmartScreen 提示时选「更多信息」→「仍要运行」。默认装到 `%LOCALAPPDATA%\Programs\AgentScript\agentscript.exe`（当前用户，无需管理员）。macOS / Linux 在各自安装包落地前，已装 Rust 的用户可从发布 tag 用 Cargo 安装发布版：`cargo install --git https://github.com/libook/agentscript --tag vX.Y.Z --locked agentscript`（二进制落在 `~/.cargo/bin/agentscript`，Windows 为 `%USERPROFILE%\.cargo\bin\agentscript.exe`）。
-3. **Agent 调用**：skill 的解析脚本按 `AGENTSCRIPT_BIN` → `PATH` 上的 `agentscript` → 各平台标准安装位置（Windows 另查 `%ProgramFiles%\AgentScript\agentscript.exe`；macOS 为 `/usr/local/bin`、`/opt/homebrew/bin`；Linux 为 `~/.local/bin`、`/usr/local/bin`、`/usr/bin`；末尾都回退查 Cargo 的 `~/.cargo/bin/agentscript` 或 `%USERPROFILE%\.cargo\bin\agentscript.exe`）查找宿主并原样转发命令，不需要改 PATH。找不到宿主时返回 `HOST_NOT_INSTALLED`（退出码 2）；skill 只有在**征得你明确同意后**才会运行自带的 `scripts/install.ps1` 下载官方安装器、按 `SHA256SUMS` 校验并执行，否则把命令交给你自己运行。
+3. **安装浏览器扩展**：每个 GitHub Release 附带预构建产物（扩展尚未上架 Chrome/Edge/Firefox 商店）。Chrome/Edge：下载 `agentscript-extension-chrome-X.Y.Z.zip` 解压，打开 `chrome://extensions` → 开启开发者模式 →「加载已解压的扩展程序」→ 选择解压出的目录（Chrome/Edge 138+ 还需在扩展详情页开启「允许用户脚本」）。Firefox：`agentscript-extension-firefox-X.Y.Z.xpi` **未签名**，正式版 Firefox 只允许通过 `about:debugging` →「临时载入附加组件」选择该 `.xpi`（或解压后选其中的 `manifest.json`）临时加载，重启浏览器即失效，持久安装需等 AMO 签名。扩展与宿主必须主/次版本一致；下载后可按 `SHA256SUMS` 校验。
+4. **Agent 调用**：skill 的解析脚本按 `AGENTSCRIPT_BIN` → `PATH` 上的 `agentscript` → 各平台标准安装位置（Windows 另查 `%ProgramFiles%\AgentScript\agentscript.exe`；macOS 为 `/usr/local/bin`、`/opt/homebrew/bin`；Linux 为 `~/.local/bin`、`/usr/local/bin`、`/usr/bin`；末尾都回退查 Cargo 的 `~/.cargo/bin/agentscript` 或 `%USERPROFILE%\.cargo\bin\agentscript.exe`）查找宿主并原样转发命令，不需要改 PATH。找不到宿主时返回 `HOST_NOT_INSTALLED`（退出码 2）；skill 只有在**征得你明确同意后**才会运行自带的 `scripts/install.ps1` 下载官方安装器、按 `SHA256SUMS` 校验并执行，否则把命令交给你自己运行。
 
 浏览器扩展选项页在宿主不可达时也会按当前系统给出下载入口与三步安装说明；装好后扩展自动重连，无需重新配对。宿主不做后台自动更新，升级由显式运行 `agentscript upgrade`（从 GitHub Releases 下载并校验安装器、停止正在运行的宿主后启动静默安装）或手动运行新安装包完成；`agentscript upgrade --check` 只检查最新版本，`agentscript --version` 输出当前宿主版本。
 

@@ -20,6 +20,7 @@ node --test packages/extension/test/config-pack.test.js   # one JS file
 | `crates/host/src/**` | Inline unit tests (`#[cfg(test)]`) next to the module they test (protocol, script parser, utils, daemon state helpers). |
 | `crates/host/tests/` | Rust integration tests: `daemon.rs` (HTTP IPC, WebSocket executor protocol, state machine), `cli.rs` (real binary, random port + temp state dir), `upgrade.rs` (`agentscript upgrade` against a local mock download server, injected stop/launch hooks), `version.rs` (version sync guard), shared helpers in `tests/common/mod.rs`. |
 | `packages/*/test/*.test.js` | Extension and core tests, one file per unit. |
+| `scripts/extension-assets.test.mjs` | Release tooling test for the extension zip/xpi packager (ZIP structure, determinism, version checks, stale artifact cleanup); run by the root `npm test`. |
 | `packages/extension/test/fake-host.js` | In-memory fake host speaking the wire protocol, used by extension `channel`/`e2e` tests. It is not a second host implementation; real host behavior is covered under `crates/host/tests/`. |
 | `packages/*/test/fixtures/` | Fixtures read from disk (config packs, malformed sources, golden files). |
 | `examples/` | Sample capabilities the user can install directly, plus the demo site on `127.0.0.1:8787`. `examples.test.js` parses every one, so a broken example fails the suite. |
