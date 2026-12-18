@@ -1,7 +1,7 @@
 # Testing
 
 All test material lives next to the code it tests. Nothing test-related belongs in
-`.scratch/` — that directory is for issues and acceptance notes only.
+`.scratch/` — that directory holds historical design notes and acceptance records only.
 
 ## Running
 
@@ -23,7 +23,7 @@ node --test packages/extension/test/config-pack.test.js   # one JS file
 | `packages/extension/test/fake-host.js` | In-memory fake host speaking the wire protocol, used by extension `channel`/`e2e` tests. It is not a second host implementation; real host behavior is covered under `crates/host/tests/`. |
 | `packages/*/test/fixtures/` | Fixtures read from disk (config packs, malformed sources, golden files). |
 | `examples/` | Sample capabilities the user can install directly, plus the demo site on `127.0.0.1:8787`. `examples.test.js` parses every one, so a broken example fails the suite. |
-| `.scratch/` | Issues, specs, acceptance notes. **No fixtures, no scratch scripts.** |
+| `.scratch/` | Historical specs and acceptance notes (archive; new issues live in GitHub Issues). **No fixtures, no scratch scripts.** |
 
 Read a fixture with `new URL('./fixtures/x.json', import.meta.url)` so it works from any
 working directory, and keep each fixture next to the package whose tests use it.

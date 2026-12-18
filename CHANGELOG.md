@@ -17,6 +17,7 @@
 
 - **版本同步护栏扩大**：`crates/host/tests/version.rs` 在原有宿主 crate / `HOST_VERSION` / 根与工作区 `package.json` / 两份扩展 manifest 的基础上，继续校验扩展对 `@agentscript/core` 的 `^X.Y.Z` 依赖范围，以及 `package-lock.json` 的根与工作区版本条目。
 - **双语文档主次调整**：`README.md`、`CONTRIBUTING.md`、`SECURITY.md` 改为英文主版本，中文版另立 `README.zh-CN.md`、`CONTRIBUTING.zh-CN.md`、`SECURITY.zh-CN.md`，各文件顶部互链（`English | [简体中文](...)`）。`MAINTAINERS.md` 与 `.github/ISSUE_TEMPLATE/` 的引用同步调整：默认分支 `master` 的链接改为 `blob/master/`，中文 issue 模板指向 `README.zh-CN.md`、`SECURITY.zh-CN.md`。
+- **议题追踪迁移到 GitHub Issues**：`docs/agents/issue-tracker.md` 从本地 markdown 约定切换为 GitHub Issues（`gh` CLI，PR 不作为请求入口），`AGENTS.md` 的 `## Agent skills` 块同步更新；GitHub 仓库补齐 `needs-triage`、`needs-info`、`ready-for-agent`、`ready-for-human` 标签（`wontfix`/`bug`/`enhancement` 已有）。历史 `.scratch/agentscript/` 保留为归档，`docs/agents/testing.md` 同步调整说明。
 - **文档**：README（中英文）与 `docs/user-guide.md` 补充正式分发后的安装方式、路径表、SmartScreen 提示、skill 安装与扩展侧引导、`HOST_NOT_INSTALLED` 错误码，以及贡献/安全/维护者/第三方声明入口；ADR 索引更新至 0026。
 
 ### 修复
