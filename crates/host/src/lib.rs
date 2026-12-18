@@ -5,4 +5,5 @@ pub mod paths;
 pub mod protocol;
 pub mod script;
 pub mod state;
+pub mod upgrade;
 pub mod util;

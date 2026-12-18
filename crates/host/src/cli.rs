@@ -2,8 +2,9 @@
 // 输出契约：stdout 单 JSON；退出码 0 成功 / 1 能力错误 / 2 系统错误。
 // 完全同步实现（std::net::TcpStream），不启动异步运行时，冷启动更快。
 use crate::paths::{default_state_dir, ensure_ipc_token};
-use crate::protocol::DEFAULT_PORT;
+use crate::protocol::{DEFAULT_PORT, HOST_VERSION};
 use crate::script::parse_script;
+use crate::upgrade;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::fs;
@@ -19,6 +20,8 @@ const HELP: &str = r#"agentscript — Agent 受控页面执行工具
   agentscript describe <name...>             一次取一个或多个能力的完整契约（怎么调）
   agentscript run <name> --params '<json>' [--browser <name>]
   agentscript validate <file>               本地校验 .agent.js（不连宿主、不安装），通过时输出标识与契约
+  agentscript upgrade [--check]             从 GitHub Releases 检查并升级宿主（仅 Windows x64 自动安装；--check 只检查）
+  agentscript --version                     输出宿主版本
   agentscript pair                          生成配对链接（在浏览器打开并确认）
   agentscript status                        查看执行器连接与队列状态（不自动启动宿主）
   agentscript tasks [--browser <name>]      列出排队中与执行中的调用（不自动启动宿主）
@@ -29,14 +32,15 @@ const HELP: &str = r#"agentscript — Agent 受控页面执行工具
 输出: stdout 单 JSON。退出码: 0 成功 / 1 能力错误 / 2 系统错误。
      describe 与 run 的寻址规则相同：完整标识唯一，短名只在全库唯一时可用。
      describe 与 cancel 逐项返回：某项失败不影响其他项，整体仍是"命令成功"（退出码 0）。
+     upgrade 只由用户显式执行（无后台自动更新）：下载并校验安装器后启动静默安装并返回，稍后重跑命令即可。
 注意: EXECUTOR_OFFLINE（执行中掉线）语义为"结果未知"，写操作请勿盲目重试。
-     EXECUTOR_INCOMPATIBLE 表示扩展与宿主主/次版本不一致：请更新扩展或 CLI，勿重试。
+     EXECUTOR_INCOMPATIBLE 表示扩展与宿主主/次版本不一致：请更新扩展或运行 agentscript upgrade 升级宿主，勿重试。
      INVOCATION_CANCELLED：排队中取消＝未执行可重试；执行中取消＝页面已强制关闭、副作用可能已发生。
      PERMISSION_DENIED：脚本请求超出同源边界或 @methods 方法白名单（请求未发出），需改脚本后重新批准。"#;
 
 // 取值型参数吃掉了下一个词之后，`list --full foo` 会变成 full="foo"、搜索词丢了。
 // 所以布尔开关单独列出：它们不消费后面的位置参数。
-const BOOLEAN_FLAGS: [&str; 3] = ["full", "help", "queued"];
+const BOOLEAN_FLAGS: [&str; 5] = ["full", "help", "queued", "check", "version"];
 
 #[derive(Debug, Clone)]
 enum Flag {
@@ -336,6 +340,49 @@ fn ensure_daemon(state_dir: &Path, port: u16) -> Result<(bool, bool), String> {
     Ok((false, true))
 }
 
+// 升级前优雅停止宿主：安装器需要替换正在运行的 agentscript.exe，且升级后应由新宿主接管。
+fn stop_daemon_for_upgrade(state_dir: &Path, port: u16) -> Result<(), String> {
+    if !daemon_alive(state_dir, port) {
+        return Ok(());
+    }
+    let response = ipc(state_dir, port, "POST", "/ipc/stop", None)?;
+    if response.get("ok") != Some(&Value::Bool(true)) {
+        return Err("宿主未能停止（可能仍有调用在执行），已取消升级；请稍后重试或先运行 agentscript stop。".to_string());
+    }
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < deadline {
+        if !daemon_pid_alive(state_dir) {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Err("宿主未能在 15 秒内停止，已取消升级；请稍后重试或先运行 agentscript stop。".to_string())
+}
+
+// 启动安装器后立即返回：当前进程本身就是被替换的 agentscript.exe，
+// 必须退出后安装器才能覆盖它（Inno Setup 会用 Restart Manager 关闭占用文件的进程）。
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn launch_installer(installer: &Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    Command::new(installer)
+        .args(["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("启动安装器失败（{}）：{e}", installer.display()))
+}
+
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+fn launch_installer(_installer: &Path) -> Result<(), String> {
+    Err("当前平台不支持自动安装；请用 Cargo 安装发布版".to_string())
+}
+
 // 冷启动补偿（ADR-0008）：宿主刚被本次命令拉起时，执行器可能还在退避窗口里。
 // 不等这一下，"stop 之后的第一次 run" 会撞上假离线，而它看起来和真离线一模一样。
 fn wait_for_executor(state_dir: &Path, port: u16, browser: Option<&str>, timeout_ms: u64) {
@@ -427,6 +474,9 @@ fn run_validate(args: &ParsedArgs) -> i32 {
 pub fn run(argv: &[String]) -> i32 {
     let args = parse_args(argv);
     let cmd = args.positional.first().cloned();
+    if args.flag_is_true("version") {
+        return emit(&json!({"ok": true, "result": {"version": HOST_VERSION}}), 0);
+    }
     let help_flag = args.flag_is_true("help");
     if cmd.is_none() || help_flag {
         let mut out = std::io::stdout().lock();
@@ -521,6 +571,22 @@ pub fn run(argv: &[String]) -> i32 {
     // 本地校验：不拉起宿主、不碰状态目录。
     if cmd == "validate" {
         return run_validate(&args);
+    }
+
+    // 升级：不拉起宿主；仅在下载校验通过后停止正在运行的守护进程，再启动安装器。
+    if cmd == "upgrade" {
+        if args.positional.len() > 1 {
+            return fail("用法: agentscript upgrade [--check]");
+        }
+        let opts = match upgrade::Options::from_env(args.flag_is_true("check")) {
+            Ok(opts) => opts,
+            Err(message) => return fail(&message),
+        };
+        let stop_host = || stop_daemon_for_upgrade(&state_dir, port);
+        return match upgrade::execute(&opts, &stop_host, &launch_installer) {
+            Ok(result) => emit(&json!({"ok": true, "result": result}), 0),
+            Err(message) => fail(&message),
+        };
     }
 
     let (alive, spawned) = match ensure_daemon(&state_dir, port) {

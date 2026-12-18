@@ -75,6 +75,7 @@ git push origin master vX.Y.Z
 发布后的分发渠道：
 
 - **安装器**：GitHub Release 资产 `agentscript-windows-x64-setup.exe`，由 `skills/agentscript/scripts/install.ps1` 下载并按 `SHA256SUMS` 校验；解析脚本的下载基地址固定为 `https://github.com/libook/agentscript/releases/latest/download/`（可用 `AGENTSCRIPT_DOWNLOAD_BASE` 覆盖）。
+- **自动升级**：`agentscript upgrade` 读取同一基地址的 `latest.json`（版本、tag、安装器名与 SHA-256），下载 `SHA256SUMS` 交叉核对两处安装器校验值并按 SHA-256 验证安装器后启动静默安装；发布完成后可用 `agentscript upgrade --check` 确认返回的 `latestVersion`/`tag` 与刚发的版本一致（当前宿主同版本时应为 `upToDate: true`）。
 - **Cargo 发布版**：不发布到 crates.io；已装 Rust 的用户（macOS/Linux 官方安装包落地前的过渡，以及 Windows 的补充渠道）从同一 tag 安装：`cargo install --git https://github.com/libook/agentscript --tag vX.Y.Z --locked agentscript`。标签必须已推送且包含对应版本提交，二进制落在 `~/.cargo/bin/agentscript`（Windows 为 `%USERPROFILE%\.cargo\bin\agentscript.exe`），也在解析脚本的 Cargo 回退查找路径里。
 
 本地验证发布脚本（无 Inno Setup 时也可先准备占位文件验证版本逻辑）：

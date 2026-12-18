@@ -18,7 +18,7 @@
 - **宿主（Windows x64）**：从 [GitHub Releases](https://github.com/libook/agentscript/releases/latest) 下载 `agentscript-windows-x64-setup.exe` 并运行。默认装到 `%LOCALAPPDATA%\Programs\AgentScript\agentscript.exe`，当前用户、无需管理员权限；不提供自定义安装路径（需要其它位置时手动设置 `AGENTSCRIPT_BIN`）。安装包**尚未代码签名**：SmartScreen 提示「Windows 已保护你的电脑」时点「更多信息」→「仍要运行」。卸载项由安装器管理。
 - **macOS / Linux**：官方安装包尚未提供；已装 Rust 的用户可从发布 tag 用 Cargo 安装发布版：`cargo install --git https://github.com/libook/agentscript --tag vX.Y.Z --locked agentscript`（tag 取发布页最新版本；二进制落在 `~/.cargo/bin/agentscript`，Windows 为 `%USERPROFILE%\.cargo\bin\agentscript.exe`），或等对应平台的安装包发布。
 - **解析脚本**：Agent 通过 skill 内的 `scripts/agentscript.ps1`（Windows PowerShell）或 `scripts/agentscript.sh`（macOS / Linux）调用宿主。查找顺序固定为 `AGENTSCRIPT_BIN` → `PATH` 上的 `agentscript` → 标准安装位置（Windows：`%LOCALAPPDATA%\Programs\AgentScript\agentscript.exe`、`%ProgramFiles%\AgentScript\agentscript.exe`；macOS：`/usr/local/bin`、`/opt/homebrew/bin`；Linux：`~/.local/bin`、`/usr/local/bin`、`/usr/bin`；末尾都回退查 Cargo 的 `~/.cargo/bin/agentscript` 或 `%USERPROFILE%\.cargo\bin\agentscript.exe`，覆盖 Agent 进程未继承 shell PATH 的情况）。找不到宿主时返回 `HOST_NOT_INSTALLED`（退出码 2）和安装指引，不会自动下载。Agent 只有在向你说明并取得明确同意后才会运行 `scripts/install.ps1`（下载官方安装器、按 `SHA256SUMS` 校验、运行安装器）；你不同意时它应把命令交给你自己执行。
-- **升级**：宿主不做后台自动更新，升级需显式运行新安装包（`agentscript upgrade` 将在后续版本提供）。
+- **升级**：宿主不做后台自动更新。显式运行 `agentscript upgrade`（先 `agentscript upgrade --check` 可只查看当前/最新版本，`agentscript --version` 输出当前版本）：它从 [GitHub Releases](https://github.com/libook/agentscript/releases/latest) 读取 `latest.json` 比较版本；有新版本（自动安装目前仅 Windows x64）时下载 `SHA256SUMS` 与安装器，核对两处校验值并按 SHA-256 校验安装器，通过后停止正在运行的宿主、以静默方式启动安装器并立即返回（`installerStarted: true`）。等几秒安装完成后重新运行任意命令即可，新宿主会在下次调用时自动启动。安装器固定安装到官方用户级位置 `%LOCALAPPDATA%\Programs\AgentScript`（即使当前宿主来自 Cargo 安装，之后解析脚本也会优先使用新位置）。macOS / Linux 暂不能自动安装，会返回对应发布 tag 的 Cargo 安装命令；也可以直接从发布页下载新安装包手动运行。下载基地址可用 `AGENTSCRIPT_DOWNLOAD_BASE` 覆盖（镜像或本地测试）。
 - **扩展侧提示**：宿主不可达时，扩展选项页状态区会按当前系统显示下载入口与三步安装说明；装好后扩展自动重连，无需重新配对。扩展本身不下载、不安装宿主。
 
 以下各节是从源码构建的方式（当前开发预览阶段）与配对流程。
@@ -286,6 +286,8 @@ agentscript stop                                    # 结束宿主（下次实�
 
 `validate` 是本地命令：只读取并解析 `.agent.js`，不拉起宿主、不碰状态目录。通过时输出标识与契约（不回显脚本体）；失败时 `error.code` 就是安装阶段的 `PARSE_*` 错误码，`error.line` 给出行号——与选项页安装走的是同一个解析器，所以校验通过就等于能装上。它不检查页面选择器是否真的能选中东西，也不执行脚本体（入口形态、兼容性断言结果只能在调用时验证）。
 
+`upgrade` 不拉起宿主：`agentscript upgrade --check` 只读发布元数据，返回 `{"ok":true,"result":{"currentVersion","latestVersion","tag","upToDate","installerStarted"}}`；`agentscript --version` 返回 `{"ok":true,"result":{"version":"…"}}`。真正升级会联网下载并运行安装器，需由用户显式执行（或由 Agent 在说明并取得明确同意后执行）；成功启动安装器时 `result.installerStarted` 为 `true` 并附 `note`，所有失败按 `SYSTEM` 错误（退出码 2）返回。
+
 `describe` 是**逐项**的：一次点多个标识，某个打错或已停用只影响那一项，其余照常返回；顶层仍是 `{"ok":true,"result":[...]}`、退出码 `0`。所以批量取契约时不必先验证每个名字都存在。
 
 `cancel` 也是**逐项**的：`{"ok":true,"result":[{"id":"…","cancelled":true},{"id":"nope","cancelled":false,"reason":"not_found"},{"id":"…","cancelled":false,"reason":"unconfirmed"}]}`。`not_found` 表示调用已结束或不存在；`unconfirmed` 表示执行器在线但 5 秒内没有确认（调用可能还在跑，别当作已取消）。`tasks` 返回 `[{"id","capability","executor","state":"queued"|"running","queuedAt","startedAt?"}]`，按入队时间排序、不含参数；`cancel --queued` 返回 `{"cancelled":数量,"ids":[...]}`。
@@ -307,7 +309,7 @@ agentscript stop                                    # 结束宿主（下次实�
 | `PERMISSION_DENIED` | 脚本的网络请求超出同源边界，或使用了 `@methods` 未声明的方法（message 写明实际 URL/方法与被拒原因） | 不要原样重试；改脚本（同源访问或补声明 `@methods`）后由用户重新批准 |
 | `RESULT_TOO_LARGE` | 结果超 1 MiB | 让脚本返回更精简的数据 |
 | `EXECUTOR_OFFLINE` | 执行器离线 | **注意**：排队中掉线=未执行，可重试；**执行中掉线（10s 宽限后）=结果未知，副作用可能已发生，写操作勿盲目重试** |
-| `EXECUTOR_INCOMPATIBLE` | 执行器与宿主版本不兼容（主版本或次版本不一致，或版本未上报） | 不要重试；更新扩展或 CLI 使两者主版本和次版本一致（见「断线与重连」） |
+| `EXECUTOR_INCOMPATIBLE` | 执行器与宿主版本不兼容（主版本或次版本不一致，或版本未上报） | 不要重试；更新扩展或宿主使两者主版本和次版本一致（Windows x64 宿主可在用户同意后运行 `agentscript upgrade`，见「断线与重连」） |
 | `INVOCATION_CANCELLED` | 调用被取消（看 message 区分）：排队中取消＝确定未执行；执行中取消＝已强制关闭临时页，副作用可能已发生 | 排队中：可安全重试。执行中：写操作先人工确认，不要直接重试；只读可重试 |
 | `EXECUTOR_NOT_FOUND` | `--browser` 指定的名字从未配对过（区别于掉线） | 重试无用；用 `agentscript status` 看可用名字，或去掉 `--browser` |
 | `HOST_NOT_INSTALLED` | skill 解析脚本没找到宿主（或 `AGENTSCRIPT_BIN` 指向无效文件）；命令没有发给宿主 | 按上方「正式分发包」或 skill 的提示安装宿主：Windows x64 安装包，或由 skill 在你明确同意后运行 `scripts/install.ps1`；装好后重试原命令 |
@@ -361,7 +363,7 @@ npm run build -w @agentscript/extension
 **选项页显示「扩展与宿主版本不兼容」，或 `agentscript run` 报 `EXECUTOR_INCOMPATIBLE`。**
 宿主端与扩展端的主版本或次版本不一致（或一端太旧、未上报版本）。两侧三段式版本号必须主版本和次版本一致，修订号可以不同；1.0.0 之前不兼容旧版、不做迁移。凭据仍然有效，**不要重新配对、不要反复重试**：
 1. 在终端运行 `agentscript status`，看条目里的 `extensionVersion`、`compatible` 与 `incompatibleReason`。
-2. 更新 CLI（重新构建 `cargo build --release -p agentscript` 或 `cargo install --path crates/host`）与扩展（重新构建 `npm run build -w @agentscript/extension` 后在扩展管理页「重新载入」），使两者主/次版本一致。
+2. 更新 CLI（Windows x64 宿主可先 `agentscript upgrade --check` 看是否有新版本，经用户确认后运行 `agentscript upgrade`；或重新构建 `cargo build --release -p agentscript` 或 `cargo install --path crates/host`）与扩展（重新构建 `npm run build -w @agentscript/extension` 后在扩展管理页「重新载入」），使两者主/次版本一致。
 3. 扩展会自动重连恢复「已连接」；也可点选项页状态区的「重新连接」立即重试。
 
 **`agentscript run /hello` 报 `CAPABILITY_NOT_FOUND`，但 message 里的名字变成了 `C:/Program Files/.../hello`。**

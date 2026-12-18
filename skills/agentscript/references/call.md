@@ -96,7 +96,7 @@ agentscript cancel --queued --browser chrome
 | `PERMISSION_DENIED` | 脚本自身发起的网络请求超出当前页同源范围（跨域/跨端口/跨 scheme），或用了 `@methods` 未声明的方法（message 会写明实际 URL/方法与原因，请求未发出） | 不要原样重试；这是脚本或元数据问题，按 message 修改脚本（改为同源请求，或补充 `@methods` 声明）后请用户重新批准安装 |
 | `RESULT_TOO_LARGE` | 返回值超过 1 MiB | 页面数据太大，需改脚本只返回必要字段 |
 | `EXECUTOR_OFFLINE` | 执行器离线。**看 message 区分两种语义** | 见下 |
-| `EXECUTOR_INCOMPATIBLE` | 扩展与宿主版本不兼容（要求主版本和次版本一致）；或 `list` 时没有任何兼容在线执行器但存在不兼容执行器 | 不要重试；请用户更新扩展或 CLI 使两者版本一致（凭据仍有效，无需重新配对），`agentscript status` 可看 `incompatibleReason` |
+| `EXECUTOR_INCOMPATIBLE` | 扩展与宿主版本不兼容（要求主版本和次版本一致）；或 `list` 时没有任何兼容在线执行器但存在不兼容执行器 | 不要重试；请用户更新扩展或宿主使两者版本一致（Windows x64 宿主可在说明并取得同意后运行 `agentscript upgrade`，可先 `agentscript upgrade --check`；凭据仍有效，无需重新配对），`agentscript status` 可看 `incompatibleReason` |
 | `INVOCATION_CANCELLED` | 调用被取消。**看 message 区分两种语义** | 排队中取消（message 说尚未执行）→ 可安全重试；执行中取消（message 说临时页已强制关闭、副作用可能已发生）→ 写操作先请用户人工确认，只读可重试 |
 | `EXECUTOR_NOT_FOUND` | `--browser` 指定的名字从未配对过 | 重试无用；用 `agentscript status` 看可用名字，或去掉 `--browser` |
 | `HOST_NOT_INSTALLED` | 解析脚本没找到宿主二进制（或 `AGENTSCRIPT_BIN` 指向无效文件）；命令没有发给宿主 | 按 [SKILL.md](../SKILL.md) 的「宿主未安装」处理：先用用户语言说明，征得明确同意后才可运行 `scripts/install.ps1`，否则把安装命令或发布页交给用户；装好后重试原命令 |

@@ -18,7 +18,7 @@ AgentScript 让你把常用的网站页面写成小型脚本（`*.agent.js`）�
 2. **安装宿主**：从 [GitHub Releases](https://github.com/libook/agentscript/releases/latest) 下载 Windows x64 安装包 `agentscript-windows-x64-setup.exe` 并运行。首期只支持 Windows x64；安装包**尚未代码签名**，SmartScreen 提示时选「更多信息」→「仍要运行」。默认装到 `%LOCALAPPDATA%\Programs\AgentScript\agentscript.exe`（当前用户，无需管理员）。macOS / Linux 在各自安装包落地前，已装 Rust 的用户可从发布 tag 用 Cargo 安装发布版：`cargo install --git https://github.com/libook/agentscript --tag vX.Y.Z --locked agentscript`（二进制落在 `~/.cargo/bin/agentscript`，Windows 为 `%USERPROFILE%\.cargo\bin\agentscript.exe`）。
 3. **Agent 调用**：skill 的解析脚本按 `AGENTSCRIPT_BIN` → `PATH` 上的 `agentscript` → 各平台标准安装位置（Windows 另查 `%ProgramFiles%\AgentScript\agentscript.exe`；macOS 为 `/usr/local/bin`、`/opt/homebrew/bin`；Linux 为 `~/.local/bin`、`/usr/local/bin`、`/usr/bin`；末尾都回退查 Cargo 的 `~/.cargo/bin/agentscript` 或 `%USERPROFILE%\.cargo\bin\agentscript.exe`）查找宿主并原样转发命令，不需要改 PATH。找不到宿主时返回 `HOST_NOT_INSTALLED`（退出码 2）；skill 只有在**征得你明确同意后**才会运行自带的 `scripts/install.ps1` 下载官方安装器、按 `SHA256SUMS` 校验并执行，否则把命令交给你自己运行。
 
-浏览器扩展选项页在宿主不可达时也会按当前系统给出下载入口与三步安装说明；装好后扩展自动重连，无需重新配对。宿主不做后台自动更新，升级由显式执行新安装包完成。
+浏览器扩展选项页在宿主不可达时也会按当前系统给出下载入口与三步安装说明；装好后扩展自动重连，无需重新配对。宿主不做后台自动更新，升级由显式运行 `agentscript upgrade`（从 GitHub Releases 下载并校验安装器、停止正在运行的宿主后启动静默安装）或手动运行新安装包完成；`agentscript upgrade --check` 只检查最新版本，`agentscript --version` 输出当前宿主版本。
 
 ## 安全模型
 

@@ -14,7 +14,8 @@ ADR-0025 定下了「纯文本 skill 作为入口、宿主按系统标准位置�
 - **Cargo 发布版渠道**：已安装 Rust 的用户（尤其是 macOS/Linux 官方安装包落地前）可从 GitHub release tag 安装发布版：`cargo install --git https://github.com/libook/agentscript --tag vX.Y.Z --locked agentscript`，二进制落在 `~/.cargo/bin/agentscript`（Windows 为 `%USERPROFILE%\.cargo\bin\agentscript.exe`）；解析脚本在 `PATH` 之后回退查找该位置。该渠道面向开发者与过渡期用户，不替代面向普通用户的安装器；当前不发布到 crates.io。
 - **发布流水线**：`.github/workflows/ci.yml` 在 Windows 上跑完整测试、扩展构建与第三方声明漂移校验；`.github/workflows/release.yml` 在 `v*` tag 推送时构建 release 宿主、用 Inno Setup 生成 `agentscript-windows-x64-setup.exe`、生成 `latest.json` 与 `SHA256SUMS`，并创建附带 `THIRD_PARTY_NOTICES.md` 的 GitHub Release。
 - **首次安装不自动，由用户显式执行**：skill 内附 `scripts/install.ps1`（后续补 `install.sh`），只做三件事：从 GitHub Releases 下载官方安装器、按 `SHA256SUMS` 校验、运行安装器；安装位置、卸载项等全部由安装器负责。缺失宿主时解析脚本返回友好 JSON 错误，`error.code` 为 `HOST_NOT_INSTALLED`（退出码 2），message 给出下一步；`SKILL.md` 要求 agent 用用户语言解释并先征得明确同意，才可代为执行安装脚本，否则把命令交给用户自己运行。
-- **不新增 `agentscript install` 子命令**：宿主没装时没有 `agentscript` 可运行，安装由安装器/安装脚本承担；仅新增 `agentscript upgrade`（下一实现阶段随发布校验链落地），由 `SKILL.md` 在遇到 `EXECUTOR_INCOMPATIBLE` 时引导执行。
+- **不新增 `agentscript install` 子命令**：宿主没装时没有 `agentscript` 可运行，安装由安装器/安装脚本承担；仅新增 `agentscript upgrade`（随发布校验链落地），由 `SKILL.md` 在遇到 `EXECUTOR_INCOMPATIBLE` 时引导执行。
+- **`agentscript upgrade [--check]`**：读取 `<基地址>latest.json`，校验 `schemaVersion: 1`、`tag == "v" + version`、安装器名固定为 `agentscript-windows-x64-setup.exe` 与 64 位十六进制校验值，并按三段式版本比较当前宿主版本（`HOST_VERSION`）；已是最新返回 `upToDate: true`，`--check` 只返回当前/最新版本与 `upToDate`。有新版本时，目前只有 Windows x64 支持自动安装（其它平台返回错误并给出对应发布 tag 的 Cargo 命令）：下载 `SHA256SUMS` 与安装器，要求 `latest.json` 与 `SHA256SUMS` 的安装器校验值一致，再按 SHA-256 校验安装器；校验失败即删除下载文件并停止。通过后先优雅停止正在运行的守护进程（最多等 15 秒），再以 `/SILENT /SUPPRESSMSGBOXES /NORESTART` 启动安装器并立即返回 `installerStarted: true`：当前进程本身就是要被替换的 `agentscript.exe`，安装器（Inno Setup Restart Manager）必须等 CLI 退出后才能覆盖它；下一条任意命令会启动新宿主。安装器暂存于 `%TEMP%\agentscript-upgrade\`，下次升级下载时覆盖。成功时 `result` 含 `currentVersion`、`latestVersion`、`tag`、`upToDate`、`installerStarted`（启动安装器时附 `note`）；所有失败按系统错误 `SYSTEM`（退出码 2）返回。另提供 `agentscript --version` 输出当前版本，便于确认升级结果。
 - **发布地址与资产名**：默认基地址 `https://github.com/libook/agentscript/releases/latest/download/`；资产名固定为 `agentscript-windows-x64-setup.exe`、`SHA256SUMS`、`latest.json`。所有下载地址集中为一个默认常量，支持 `AGENTSCRIPT_DOWNLOAD_BASE` 覆盖；后续自有域名/镜像只需替换默认基地址。
 - **skill 安装**：首选使用各 Agent 界面自带的 skill 安装功能，其他 Agent 的安装方式只写文档；安装器的自动注册仅写通用用户目录 `~/.agents/skills/agentscript`（默认勾选，不覆盖已有同名目录），不维护多 Agent 目录表、不调用需要额外运行时的第三方 CLI。
 - **扩展侧引导**：浏览器扩展选项页的「状态区」在宿主未安装/未运行时，按当前系统显示下载安装包入口与三步说明（安装后自动重连、无需重新配对）。扩展本身不下载或安装宿主。
@@ -31,4 +32,5 @@ ADR-0025 定下了「纯文本 skill 作为入口、宿主按系统标准位置�
 
 - Windows 首发无签名：安装脚本与文档需要说明 SmartScreen「更多信息 → 仍要运行」；后续申请证书再补签名。
 - Windows 安装器不提供改路径，极少数需要自定义目录的用户只能手动设置 `AGENTSCRIPT_BIN`。
-- macOS/Linux 在各自安装器落地前，解析脚本只能提示缺失，不能自动完成安装；`agentscript upgrade` 需等发布校验链一起实现。
+- macOS/Linux 在各自安装器落地前，解析脚本只能提示缺失，不能自动完成安装；`agentscript upgrade` 在这些平台也只能给出 Cargo 命令指引，不能自动升级。
+- Windows 上 `agentscript upgrade` 启动安装器后即返回（不等安装结束）：运行中的可执行文件无法自我覆盖，用户/Agent 需等待数秒后重新运行命令确认版本；安装器临时文件留在 `%TEMP%\agentscript-upgrade\`，下次升级覆盖。

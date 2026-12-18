@@ -1,0 +1,450 @@
+// agentscript upgrade：读取发布元数据、比较版本、下载并校验安装器、启动安装（ADR-0026）。
+//
+// 发布源默认 https://github.com/libook/agentscript/releases/latest/download/，可用
+// AGENTSCRIPT_DOWNLOAD_BASE 覆盖；资产名固定为 latest.json、SHA256SUMS、
+// agentscript-windows-x64-setup.exe。升级只由用户显式执行，不做后台自动更新。
+use crate::protocol::{parse_version, Version, HOST_VERSION};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::cmp::Ordering;
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+pub const DEFAULT_DOWNLOAD_BASE: &str =
+    "https://github.com/libook/agentscript/releases/latest/download/";
+pub const LATEST_FILE: &str = "latest.json";
+pub const SUMS_FILE: &str = "SHA256SUMS";
+pub const INSTALLER_NAME: &str = "agentscript-windows-x64-setup.exe";
+
+const META_LIMIT: u64 = 256 * 1024;
+const INSTALLER_LIMIT: u64 = 256 * 1024 * 1024;
+
+#[derive(Debug, Clone)]
+pub struct Options {
+    pub download_base: String,
+    pub check_only: bool,
+    pub work_dir: PathBuf,
+}
+
+impl Options {
+    pub fn from_env(check_only: bool) -> Result<Self, String> {
+        let base = std::env::var("AGENTSCRIPT_DOWNLOAD_BASE")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| DEFAULT_DOWNLOAD_BASE.to_string());
+        let download_base = normalize_base(&base)?;
+        Ok(Self {
+            download_base,
+            check_only,
+            work_dir: std::env::temp_dir().join("agentscript-upgrade"),
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleaseInfo {
+    pub version: String,
+    pub tag: String,
+    pub installer: String,
+    pub sha256: String,
+}
+
+/// 自动安装目前只覆盖 Windows x64（ADR-0026）。
+pub fn auto_install_supported() -> bool {
+    cfg!(all(windows, target_arch = "x86_64"))
+}
+
+fn normalize_base(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+        return Err(format!(
+            "下载基地址必须是 http:// 或 https:// 地址：{raw}（可通过 AGENTSCRIPT_DOWNLOAD_BASE 配置）"
+        ));
+    }
+    Ok(format!("{}/", trimmed.trim_end_matches('/')))
+}
+
+fn is_hex_sha256(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+pub fn parse_latest(text: &str) -> Result<ReleaseInfo, String> {
+    let value: Value =
+        serde_json::from_str(text).map_err(|e| format!("latest.json 不是合法 JSON：{e}"))?;
+    if value.get("schemaVersion").and_then(Value::as_u64) != Some(1) {
+        return Err("latest.json 的 schemaVersion 不受支持（期望 1）".to_string());
+    }
+    let version = value
+        .get("version")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "latest.json 缺少 version".to_string())?
+        .to_string();
+    if parse_version(&version).is_none() {
+        return Err(format!("latest.json 的 version 不是三段式版本：{version}"));
+    }
+    let tag = value
+        .get("tag")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "latest.json 缺少 tag".to_string())?
+        .to_string();
+    if tag != format!("v{version}") {
+        return Err(format!("latest.json 的 tag {tag} 与 version {version} 不一致"));
+    }
+    let asset = value
+        .pointer("/assets/windows-x64")
+        .ok_or_else(|| "latest.json 缺少 assets[\"windows-x64\"]".to_string())?;
+    let installer = asset
+        .get("installer")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "latest.json 缺少 assets[\"windows-x64\"].installer".to_string())?
+        .to_string();
+    if installer != INSTALLER_NAME {
+        return Err(format!(
+            "latest.json 的安装器名称不受支持：{installer}（期望 {INSTALLER_NAME}）"
+        ));
+    }
+    let sha256 = asset
+        .get("sha256")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "latest.json 缺少 assets[\"windows-x64\"].sha256".to_string())?
+        .to_ascii_lowercase();
+    if !is_hex_sha256(&sha256) {
+        return Err(format!("latest.json 的安装器 sha256 不是 64 位十六进制：{sha256}"));
+    }
+    Ok(ReleaseInfo {
+        version,
+        tag,
+        installer,
+        sha256,
+    })
+}
+
+/// 从 `SHA256SUMS`（`<sha256>  <filename>` 每行一条）取指定文件的校验值（小写）。
+pub fn parse_sums(text: &str, filename: &str) -> Option<String> {
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Some((hash, rest)) = line.split_once(|c: char| c.is_ascii_whitespace()) else {
+            continue;
+        };
+        if !is_hex_sha256(hash) {
+            continue;
+        }
+        let name = rest.trim_start().strip_prefix('*').unwrap_or(rest.trim_start()).trim();
+        if name == filename {
+            return Some(hash.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+pub fn compare_versions(a: &Version, b: &Version) -> Ordering {
+    (a.major, a.minor, a.patch).cmp(&(b.major, b.minor, b.patch))
+}
+
+fn build_agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(15))
+        .timeout_read(Duration::from_secs(60))
+        .timeout_write(Duration::from_secs(30))
+        .build()
+}
+
+fn get_limited(agent: &ureq::Agent, url: &str, limit: u64) -> Result<Vec<u8>, String> {
+    let response = agent
+        .get(url)
+        .call()
+        .map_err(|e| format!("下载失败（{url}）：{e}"))?;
+    let mut buf = Vec::new();
+    response
+        .into_reader()
+        .take(limit + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("读取响应失败（{url}）：{e}"))?;
+    if buf.len() as u64 > limit {
+        return Err(format!("响应超过大小上限（{url}）"));
+    }
+    Ok(buf)
+}
+
+fn download_to_file(
+    agent: &ureq::Agent,
+    url: &str,
+    dest: &Path,
+    limit: u64,
+) -> Result<(), String> {
+    let response = agent
+        .get(url)
+        .call()
+        .map_err(|e| format!("下载失败（{url}）：{e}"))?;
+    let mut reader = response.into_reader().take(limit + 1);
+    let mut file = fs::File::create(dest)
+        .map_err(|e| format!("无法写入临时文件（{}）：{e}", dest.display()))?;
+    let mut buf = [0u8; 64 * 1024];
+    let mut total: u64 = 0;
+    loop {
+        let n = reader
+            .read(&mut buf)
+            .map_err(|e| format!("读取响应失败（{url}）：{e}"))?;
+        if n == 0 {
+            break;
+        }
+        total += n as u64;
+        if total > limit {
+            drop(file);
+            let _ = fs::remove_file(dest);
+            return Err(format!("安装器超过大小上限（{url}）"));
+        }
+        file.write_all(&buf[..n])
+            .map_err(|e| format!("写入临时文件失败（{}）：{e}", dest.display()))?;
+    }
+    file.flush()
+        .map_err(|e| format!("写入临时文件失败（{}）：{e}", dest.display()))?;
+    Ok(())
+}
+
+fn hex_lower(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        out.push_str(&format!("{b:02x}"));
+    }
+    out
+}
+
+pub fn sha256_file(path: &Path) -> Result<String, String> {
+    let mut file = fs::File::open(path)
+        .map_err(|e| format!("读取文件失败（{}）：{e}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| format!("读取文件失败（{}）：{e}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hex_lower(&hasher.finalize()))
+}
+
+fn result_value(
+    current: &str,
+    release: &ReleaseInfo,
+    up_to_date: bool,
+    installer_started: bool,
+    note: Option<&str>,
+) -> Value {
+    let mut result = json!({
+        "currentVersion": current,
+        "latestVersion": release.version,
+        "tag": release.tag,
+        "upToDate": up_to_date,
+        "installerStarted": installer_started,
+    });
+    if let Some(note) = note {
+        result["note"] = Value::String(note.to_string());
+    }
+    result
+}
+
+/// 执行升级流程，返回 `result` 对象；错误以面向用户的中文消息返回（CLI 包成 SYSTEM 错误）。
+/// `stop_host` 与 `launch` 由 CLI 注入：前者停止正在运行的守护进程，后者在 Windows 上启动静默安装器。
+pub fn execute(
+    opts: &Options,
+    stop_host: &dyn Fn() -> Result<(), String>,
+    launch: &dyn Fn(&Path) -> Result<(), String>,
+) -> Result<Value, String> {
+    let base = normalize_base(&opts.download_base)?;
+    let agent = build_agent();
+    let latest_bytes = get_limited(&agent, &format!("{base}{LATEST_FILE}"), META_LIMIT)?;
+    let latest_text = String::from_utf8(latest_bytes)
+        .map_err(|_| format!("{LATEST_FILE} 不是 UTF-8 文本"))?;
+    let release = parse_latest(&latest_text)?;
+    let current = parse_version(HOST_VERSION)
+        .ok_or_else(|| format!("当前宿主版本号格式异常：{HOST_VERSION}"))?;
+    let latest = parse_version(&release.version)
+        .ok_or_else(|| format!("latest.json 的 version 不是三段式版本：{}", release.version))?;
+    let newer = compare_versions(&latest, &current) == Ordering::Greater;
+    if !newer {
+        return Ok(result_value(HOST_VERSION, &release, true, false, None));
+    }
+    if opts.check_only {
+        return Ok(result_value(HOST_VERSION, &release, false, false, None));
+    }
+    if !auto_install_supported() {
+        return Err(format!(
+            "当前平台没有自动安装包（仅支持 Windows x64）。请用 Cargo 安装发布版：cargo install --git https://github.com/libook/agentscript --tag {} --locked agentscript",
+            release.tag
+        ));
+    }
+
+    let sums_bytes = get_limited(&agent, &format!("{base}{SUMS_FILE}"), META_LIMIT)?;
+    let sums_text = String::from_utf8(sums_bytes)
+        .map_err(|_| format!("{SUMS_FILE} 不是 UTF-8 文本"))?;
+    let installer_url = format!("{base}{}", release.installer);
+    let installer_path = opts.work_dir.join(&release.installer);
+    if let Some(parent) = installer_path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("创建临时目录失败（{}）：{e}", parent.display()))?;
+    }
+    let downloaded = download_to_file(&agent, &installer_url, &installer_path, INSTALLER_LIMIT)
+        .map_err(|e| {
+            let _ = fs::remove_file(&installer_path);
+            e
+        })?;
+    let _ = downloaded;
+
+    let verified = (|| -> Result<(), String> {
+        let listed = parse_sums(&sums_text, &release.installer).ok_or_else(|| {
+            format!(
+                "SHA256SUMS 中找不到 {} 的校验值，已停止，未运行安装器",
+                release.installer
+            )
+        })?;
+        if listed != release.sha256 {
+            return Err(format!(
+                "latest.json 与 SHA256SUMS 的 {} 校验值不一致（{} vs {}），已停止，未运行安装器",
+                release.installer, release.sha256, listed
+            ));
+        }
+        let actual = sha256_file(&installer_path)?;
+        if actual != listed {
+            return Err(format!(
+                "安装器 SHA-256 校验失败：期望 {listed}，实际 {actual}。已删除下载文件，未运行安装器。"
+            ));
+        }
+        Ok(())
+    })();
+    if let Err(err) = verified {
+        let _ = fs::remove_file(&installer_path);
+        return Err(err);
+    }
+
+    if let Err(err) = stop_host() {
+        let _ = fs::remove_file(&installer_path);
+        return Err(err);
+    }
+    if let Err(err) = launch(&installer_path) {
+        let _ = fs::remove_file(&installer_path);
+        return Err(err);
+    }
+    Ok(result_value(
+        HOST_VERSION,
+        &release,
+        false,
+        true,
+        Some("安装器已在后台启动（无需交互）。请等待数秒安装完成后重新运行命令；新宿主会在下次调用时自动启动。"),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn valid_latest(version: &str) -> String {
+        let hash = "a".repeat(64);
+        format!(
+            r#"{{"schemaVersion":1,"version":"{version}","tag":"v{version}","assets":{{"windows-x64":{{"installer":"{INSTALLER_NAME}","sha256":"{hash}"}}}}}}"#
+        )
+    }
+
+    #[test]
+    fn parses_valid_latest_metadata() {
+        let info = parse_latest(&valid_latest("0.7.2")).unwrap();
+        assert_eq!(info.version, "0.7.2");
+        assert_eq!(info.tag, "v0.7.2");
+        assert_eq!(info.installer, INSTALLER_NAME);
+        assert_eq!(info.sha256, "a".repeat(64));
+    }
+
+    #[test]
+    fn rejects_malformed_latest_metadata() {
+        let cases: Vec<(String, &str)> = vec![
+            ("not json".to_string(), "不是合法 JSON"),
+            (
+                r#"{"schemaVersion":2,"version":"0.7.2","tag":"v0.7.2","assets":{"windows-x64":{"installer":"agentscript-windows-x64-setup.exe","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}}"#.to_string(),
+                "schemaVersion",
+            ),
+            (
+                valid_latest("0.7").to_string(),
+                "三段式",
+            ),
+            (
+                valid_latest("0.7.2").replace("\"version\":\"0.7.2\"", "\"version\":\"0.7.3\""),
+                "tag",
+            ),
+            (
+                valid_latest("0.7.2").replace(INSTALLER_NAME, "other.exe"),
+                "安装器名称",
+            ),
+            (
+                valid_latest("0.7.2").replace(&"a".repeat(64), "zz"),
+                "sha256",
+            ),
+            (
+                r#"{"schemaVersion":1,"version":"0.7.2","tag":"v0.7.2"}"#.to_string(),
+                "assets",
+            ),
+        ];
+        for (text, expected) in cases {
+            let err = parse_latest(&text).unwrap_err();
+            assert!(err.contains(expected), "错误信息应包含 {expected}，实际：{err}");
+        }
+    }
+
+    #[test]
+    fn parses_sha256sums_lines() {
+        let hash = "0123456789abcdef".repeat(4);
+        let text = format!(
+            "# comment\r\n{hash}  {INSTALLER_NAME}\r\n{} *latest.json\r\nshort  {INSTALLER_NAME}\r\n",
+            "f".repeat(64)
+        );
+        assert_eq!(parse_sums(&text, INSTALLER_NAME), Some(hash.clone()));
+        assert_eq!(parse_sums(&text, "latest.json"), Some("f".repeat(64)));
+        assert_eq!(parse_sums(&text, "missing.exe"), None);
+        assert_eq!(parse_sums("", INSTALLER_NAME), None);
+    }
+
+    #[test]
+    fn compares_semver_three_parts() {
+        let v = |s| parse_version(s).unwrap();
+        assert_eq!(compare_versions(&v("0.7.2"), &v("0.7.1")), Ordering::Greater);
+        assert_eq!(compare_versions(&v("0.7.1"), &v("0.7.1")), Ordering::Equal);
+        assert_eq!(compare_versions(&v("0.7.1"), &v("0.10.0")), Ordering::Less);
+        assert_eq!(compare_versions(&v("1.0.0"), &v("0.99.99")), Ordering::Greater);
+    }
+
+    #[test]
+    fn normalizes_download_base_and_rejects_bad_scheme() {
+        assert_eq!(
+            normalize_base("https://example.com/releases/").unwrap(),
+            "https://example.com/releases/"
+        );
+        assert_eq!(
+            normalize_base("http://127.0.0.1:8080/dl").unwrap(),
+            "http://127.0.0.1:8080/dl/"
+        );
+        assert!(normalize_base("ftp://example.com/dl").is_err());
+        assert!(normalize_base("example.com").is_err());
+    }
+
+    #[test]
+    fn sha256_file_matches_known_vector() {
+        let dir = std::env::temp_dir().join(format!("agentscript-sha-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("abc.txt");
+        fs::write(&file, b"abc").unwrap();
+        let hash = sha256_file(&file).unwrap();
+        assert_eq!(
+            hash,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
