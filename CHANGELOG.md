@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.2 — 2026-12-18
 
 ### 新增
 
@@ -11,7 +11,7 @@
 
 ### 变更
 
-- **文档**：ADR-0026 补记 `agentscript upgrade` 实现与「启动安装器后立即返回」的自锁原因；README（中英文）、`docs/user-guide.md`、`skills/agentscript/SKILL.md`（升至 1.3.0，新增升级同意与操作指引，`EXECUTOR_INCOMPATIBLE` 引导 `agentscript upgrade`）与 `references/call.md`、`GLOSSARY.md`、`docs/agents/releasing.md`、`docs/agents/testing.md` 同步更新。
+- **文档**：ADR-0026 补记 `agentscript upgrade` 实现与「启动安装器后立即返回」的自锁原因；README（中英文）、`docs/user-guide.md`、`skills/agentscript/SKILL.md`（升至 1.3.1，新增升级同意与操作指引，`EXECUTOR_INCOMPATIBLE` 引导 `agentscript upgrade`，Cargo 示例 tag 更新为 `v0.7.2`）与 `references/call.md`、`GLOSSARY.md`、`docs/agents/releasing.md`、`docs/agents/testing.md` 同步更新。
 
 ## 0.7.1 — 2026-12-18
 
