@@ -49,10 +49,10 @@ Name: "registerskill"; Description: "Register the AgentScript skill for the curr
 
 [Files]
 Source: "..\target\release\agentscript.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\skills\agentscript\*"; DestDir: "{userprofile}\.agents\skills\agentscript"; Flags: ignoreversion recursesubdirs createallsubdirs; Tasks: registerskill; Check: SkillDirAbsent
+Source: "..\skills\agentscript\*"; DestDir: "{%USERPROFILE}\.agents\skills\agentscript"; Flags: ignoreversion recursesubdirs createallsubdirs; Tasks: registerskill; Check: SkillDirAbsent
 
 [Code]
 function SkillDirAbsent(): Boolean;
 begin
-  Result := not DirExists(ExpandConstant('{userprofile}\.agents\skills\agentscript'));
+  Result := not DirExists(ExpandConstant('{%USERPROFILE}\.agents\skills\agentscript'));
 end;
