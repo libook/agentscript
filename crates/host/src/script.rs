@@ -162,7 +162,9 @@ fn parse_metadata(block_text: &str, block_start_line: usize) -> Result<MetaInfo,
     let mut exclude_lines = Vec::new();
     let mut line_of = std::collections::HashMap::new();
     let re = meta_line_re();
-    for (i, line) in block_text.split('\n').enumerate() {
+    for (i, raw_line) in block_text.split('\n').enumerate() {
+        // Windows 上编辑的脚本常是 CRLF：去掉行尾 \r，行内容才与 LF 文件一致。
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
         let Some(caps) = re.captures(line) else { continue };
         let key = caps.get(1).map(|m| m.as_str()).unwrap_or("");
         let raw_value = caps.get(2).map(|m| m.as_str()).unwrap_or("");
@@ -952,6 +954,23 @@ mod tests {
         let err = parse_script(&src).unwrap_err();
         assert_eq!(err.code, "PARSE_BAD_MATCH_PORT");
         assert_eq!(err.line, Some(3));
+    }
+
+    #[test]
+    fn parses_crlf_script_like_lf() {
+        let lf = parse_script(GOOD).unwrap();
+        let crlf = GOOD.replace('\n', "\r\n");
+        let parsed = parse_script(&crlf).unwrap();
+        assert_eq!(parsed.to_capability_json(), lf.to_capability_json());
+
+        // 报错行号不因 CRLF 偏移（GOOD 的 @match 在第 6 行）
+        let bad = crlf.replace(
+            "// @match       http://127.0.0.1/*",
+            "// @match       http://127.0.0.1:99999/*",
+        );
+        let err = parse_script(&bad).unwrap_err();
+        assert_eq!(err.code, "PARSE_BAD_MATCH_PORT");
+        assert_eq!(err.line, Some(6));
     }
 
     #[test]

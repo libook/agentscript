@@ -1,0 +1,6 @@
+# Keep the repository line endings consistent across Windows and POSIX checkouts.
+* text=auto eol=lf
+
+*.png binary
+*.ico binary
+*.exe binary

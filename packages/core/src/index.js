@@ -26,7 +26,9 @@ function parseMetadata(blockText, blockStartLine) {
   const lineOf = {};
   const lines = blockText.split('\n');
   for (let i = 0; i < lines.length; i++) {
-    const m = lines[i].match(/^\s*\/\/\s*@(\w+)\s*(.*)$/);
+    // Windows 上编辑的脚本常是 CRLF：去掉行尾 \r，否则 `.` 不匹配 \r 会让整行失配。
+    const line = lines[i].endsWith('\r') ? lines[i].slice(0, -1) : lines[i];
+    const m = line.match(/^\s*\/\/\s*@(\w+)\s*(.*)$/);
     if (!m) continue;
     const [, key, rawValue] = m;
     const value = rawValue.trim();

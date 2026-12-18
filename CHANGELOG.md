@@ -19,6 +19,10 @@
 - **双语文档主次调整**：`README.md`、`CONTRIBUTING.md`、`SECURITY.md` 改为英文主版本，中文版另立 `README.zh-CN.md`、`CONTRIBUTING.zh-CN.md`、`SECURITY.zh-CN.md`，各文件顶部互链（`English | [简体中文](...)`）。`MAINTAINERS.md` 与 `.github/ISSUE_TEMPLATE/` 的引用同步调整：默认分支 `master` 的链接改为 `blob/master/`，中文 issue 模板指向 `README.zh-CN.md`、`SECURITY.zh-CN.md`。
 - **文档**：README（中英文）与 `docs/user-guide.md` 补充正式分发后的安装方式、路径表、SmartScreen 提示、skill 安装与扩展侧引导、`HOST_NOT_INSTALLED` 错误码，以及贡献/安全/维护者/第三方声明入口；ADR 索引更新至 0026。
 
+### 修复
+
+- **CRLF 脚本解析**：Windows 行尾的 `.agent.js` 在 Rust 宿主与 `@agentscript/core` 中会因元数据行末尾的 `\r` 无法匹配而行解析失败（`PARSE_MISSING_NAME`）；现在两处解析器在匹配元数据标签前先去掉行尾 `\r`，并新增 LF/CRLF 一致性及行号回归测试。新增 `.gitattributes`（`* text=auto eol=lf`）确保文本文件跨平台检出为 LF。
+
 ## 0.7.0 — 2026-12-17
 
 ### 变更

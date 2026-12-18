@@ -33,6 +33,23 @@ test('能力标识：命名空间参与身份，缺省时前缀留空', () => {
   assert.equal(withNs.namespace, 'alice');
 });
 
+test('CRLF 行尾的脚本与 LF 解析结果一致（Windows 文件）', () => {
+  const lf = minimal();
+  const crlf = lf.replace(/\n/g, '\r\n');
+  const a = parseScript(lf);
+  const b = parseScript(crlf);
+  assert.equal(b.id, a.id);
+  assert.deepEqual(b.matches, a.matches);
+  assert.equal(b.entry, a.entry);
+  assert.deepEqual(b.contract, a.contract);
+  // 报错行号不因 CRLF 偏移
+  const bad = crlf.replace('// @match   https://example.com/items/*', '// @match   https://example.com:99999/*');
+  assert.throws(
+    () => parseScript(bad),
+    (err) => err.code === 'PARSE_BAD_MATCH_PORT' && err.line === 3,
+  );
+});
+
 test('寻址：全名精确匹配，短名只在唯一时降级', () => {
   const bare = parseScript(minimal());
   const alice = parseScript(minimal().replace('// @match', '// @namespace alice\n// @match'));
