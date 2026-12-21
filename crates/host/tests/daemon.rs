@@ -746,14 +746,24 @@ async fn cancel_queued_only_clears_unstarted_calls() {
     let inv1 = paired.ws.next().await;
     let p2 = spawn_run(&daemon, "get-item", json!({"id": "b"}), None);
     let p3 = spawn_run(&daemon, "get-item", json!({"id": "c"}), None);
-    sleep_ms(60).await;
-    let before = daemon.tasks(None).await;
-    let queued_ids: Vec<String> = before
-        .iter()
-        .filter(|t| t["state"] == "queued")
-        .map(|t| t["id"].as_str().unwrap().to_string())
-        .collect();
-    assert_eq!(queued_ids.len(), 2);
+    // 轮询等待三次调用都已进入守护进程的队列（CI 慢机器上固定 sleep 可能不够）。
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let queued_ids = loop {
+        let before = daemon.tasks(None).await;
+        let queued_ids: Vec<String> = before
+            .iter()
+            .filter(|t| t["state"] == "queued")
+            .map(|t| t["id"].as_str().unwrap().to_string())
+            .collect();
+        if before.len() == 3 && queued_ids.len() == 2 {
+            break queued_ids;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "等待排队任务超时：{before:?}"
+        );
+        sleep_ms(10).await;
+    };
 
     assert_eq!(daemon.cancel_queued(Some("firefox")).await, json!({"cancelled": 0, "ids": []}));
     assert_eq!(

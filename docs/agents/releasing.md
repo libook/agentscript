@@ -65,13 +65,13 @@ git push origin master vX.Y.Z
 
 ## 发布流水线
 
-`.github/workflows/ci.yml` 在推送到 `master`、Pull Request 与手动触发时，在 **Windows x64（`windows-latest`）、macOS arm64（`macos-14`）、Linux x64（`ubuntu-22.04`）** 上并行运行：`npm ci` → 检查 `install.sh`/`agentscript.sh` 语法与 `install.sh --help` → `npm test`（含 Rust 宿主测试、`scripts/*.test.mjs` 与全部 JS 工作区测试）→ `npm run build -w @agentscript/extension` → `npm run notices -- --check`。
+`.github/workflows/ci.yml` 在推送到 `master`、Pull Request 与手动触发时，在 **Windows x64（`windows-latest`）、macOS arm64（`macos-15`）、Linux x64（`ubuntu-22.04`）** 上并行运行：`npm ci` → 检查 `install.sh`/`agentscript.sh` 语法与 `install.sh --help` → `npm test`（含 Rust 宿主测试、`scripts/*.test.mjs` 与全部 JS 工作区测试）→ `npm run build -w @agentscript/extension` → `npm run notices -- --check`。
 
 `.github/workflows/release.yml` 在推送 `v*` 标签或手动触发（输入 tag，形如 `vX.Y.Z`）时运行，产物汇总后发布为同名的 GitHub Release：
 
 1. **meta**：校验 tag 为 `vX.Y.Z` 且与根 `package.json` 的 `version` 一致，输出 `VERSION`/`TAG` 供后续 job 使用。
 2. **windows**（`windows-latest`）：`cargo test -p agentscript --test version --locked` 复核所有版本声明；`npm ci`、构建扩展并用 `node scripts/extension-assets.mjs --dir dist/release --version X.Y.Z` 生成 `agentscript-extension-chrome-X.Y.Z.zip` 与 `agentscript-extension-firefox-X.Y.Z.xpi`；`cargo build --release -p agentscript --locked` 构建宿主；安装 Inno Setup 6 并执行 `ISCC.exe installer/agentscript.iss /DAppVersion=X.Y.Z` 产出 `agentscript-windows-x64-setup.exe`（用户级安装到 `%LOCALAPPDATA%\Programs\AgentScript`；可选任务执行 `agentscript skill install` 注册/更新 skill，不覆盖无关目录）；复制 `THIRD_PARTY_NOTICES.md`。
-3. **macos**（`macos-14`，Apple Silicon）：`cargo build --release -p agentscript --locked --target aarch64-apple-darwin`；`codesign --force --sign -` 做 ad-hoc 签名并 `codesign --verify --strict`；把 `agentscript` 与 `LICENSE` 打包为 **`agentscript-macos-arm64.tar.gz`**（文件名固定不带版本号，包内只有这两个文件）。
+3. **macos**（`macos-15`，Apple Silicon）：`cargo build --release -p agentscript --locked --target aarch64-apple-darwin`；`codesign --force --sign -` 做 ad-hoc 签名并 `codesign --verify --strict`；把 `agentscript` 与 `LICENSE` 打包为 **`agentscript-macos-arm64.tar.gz`**（文件名固定不带版本号，包内只有这两个文件）。
 4. **linux**（`ubuntu-22.04`）：`cargo install cross --locked` 后用 `cross build --release -p agentscript --locked --target <target>` 构建四个目标：`x86_64-unknown-linux-gnu`、`x86_64-unknown-linux-musl`、`aarch64-unknown-linux-gnu`、`aarch64-unknown-linux-musl`，各自把 `agentscript` 与 `LICENSE` 打包为 `agentscript-linux-{x64,arm64}-{gnu,musl}.tar.gz`；用 `dpkg-deb --build --root-owner-group` 为两个 GNU 目标生成 **`agentscript_<version>_amd64.deb` / `agentscript_<version>_arm64.deb`**（仅装 `/usr/bin/agentscript` 与版权文件，不附 skill、不装服务、不改 PATH，`Depends: libc6 (>= 2.31)`）。
 5. **package**（`ubuntu-22.04`）：把 `skills/agentscript/` 打包为 `agentscript-skill.tar.gz`（解压得到 `agentscript/` 目录），并把 `skills/agentscript/scripts/install.sh` 原样复制为 Release 资产 `install.sh`（`chmod 755` 并 `sh -n` 检查）。
 6. **publish**（`ubuntu-22.04`）：下载全部 job 的 artifact 到 `dist/release/`，运行 `node scripts/release-assets.mjs --dir dist/release --version X.Y.Z --tag vX.Y.Z` 生成 **`latest.json`（`schemaVersion: 2`）** 与 `SHA256SUMS`，再用 `gh release create` / `gh release upload --clobber` 上传 `dist/release/*`。
