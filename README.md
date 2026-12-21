@@ -147,7 +147,7 @@ Key error codes: `HOST_NOT_INSTALLED` (the resolver could not find the host), `P
 - [Architecture decision records](docs/adr/): ADR-0001 to ADR-0026 (code/call separation, pairing channel, ephemeral pages, CSP-safe parsing, approval as an event, version compatibility, cancellation, network permissions, the Rust host rewrite, host distribution and install layout, and more)
 - [Development conventions](AGENTS.md) and [`docs/agents/`](docs/agents/): testing rules and the release/version-sync checklist ([releasing.md](docs/agents/releasing.md))
 - [`skills/agentscript`](skills/agentscript/SKILL.md): skill for Agents (calling flow, resolver scripts and script authoring rules)
-- [Contributing](CONTRIBUTING.md), [Security policy](SECURITY.md), [Maintainers](MAINTAINERS.md), [Third-party notices](THIRD_PARTY_NOTICES.md) — Chinese versions: [参与贡献](CONTRIBUTING.zh-CN.md), [安全策略](SECURITY.zh-CN.md), [简体中文 README](README.zh-CN.md)
+- [Contributing](CONTRIBUTING.md), [Security policy](SECURITY.md), [Privacy policy](PRIVACY.md), [Maintainers](MAINTAINERS.md), [Third-party notices](THIRD_PARTY_NOTICES.md) — Chinese versions: [参与贡献](CONTRIBUTING.zh-CN.md), [安全策略](SECURITY.zh-CN.md), [隐私政策](PRIVACY.zh-CN.md), [简体中文 README](README.zh-CN.md)
 - [CHANGELOG](CHANGELOG.md): release history
 
 ## Development

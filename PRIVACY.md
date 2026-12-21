@@ -1,0 +1,100 @@
+# Privacy Policy
+
+English | [简体中文](PRIVACY.zh-CN.md)
+
+**Last updated:** December 21, 2026
+
+**Applies to:** the AgentScript browser extension (Chrome, Edge, Firefox) and the AgentScript host CLI/daemon (`agentscript`), distributed through the [libook/agentscript](https://github.com/libook/agentscript) repository and its GitHub Releases (current 0.7.x release line and later).
+
+## 1. Overview
+
+AgentScript is an open-source project (MIT License). It is a local tool made of two parts: a browser extension that stores and runs page scripts you have reviewed and approved, and a host CLI/daemon (`agentscript`) that lets an Agent running on the same computer invoke those scripts.
+
+**We (the project maintainers) do not operate any backend server and do not receive, collect, sell, or share your data.** All data described in this policy is handled locally on your own device under your control. This policy explains what the software handles locally, why, how long it is kept, and how you can review, export, or delete it.
+
+## 2. Data handled locally on your device
+
+| Data | Source | Purpose | Storage and retention |
+|---|---|---|---|
+| **Approved scripts and metadata** (script source, `@match` / `@exclude` / `@methods`, name, description, version) | Entered, imported, or confirmed by you in the extension options page | Run a script when your local Agent invokes it by capability id | `storage.local` of the extension (never synced to a cloud); kept until you delete the script or remove the extension |
+| **Website content** (page DOM, text, and values returned by an approved script) | Read by an approved script in a temporary tab, restricted to that script's approved site scope and HTTP methods | Return the script's result to your local AgentScript host on `127.0.0.1`, which passes it to the local Agent that requested it; the temporary tab is then closed | Processed in memory during the invocation and delivered to the local host; not retained by the extension as page content. A temporary local queue may hold undelivered messages until the host reconnects |
+| **Direct-install page content** (content type and rendered text of a page whose URL path ends in `.agent.js`) | Opened by you in a browser tab | Let the extension tell you whether the page contains an installable script and offer to open the install flow | Only if you proceed, the candidate script source is held temporarily in `storage.local` until you install or dismiss it |
+| **Tab URLs and load status** (including `pendingUrl` while a tab is loading) | Tabs opened for an invocation, and tab navigation events | Verify that a page is within the script's approved `@match` scope and not in `@exclude` before and after execution; detect `.agent.js` pages; wait for a tab to finish loading; close the temporary tab | Processed in memory. Tab URLs are not recorded as a browsing-history list, and are only stored as part of a pending direct-install item if you choose to install from a URL |
+| **Invocation log** (capability id, name, version, timestamp, status, duration, executor name, executor-reported parameters when enabled, result size) | Calls received by the extension from your local host | Provide the "Invocation log" tab for auditing and troubleshooting; you can clear or export it | `storage.local`; at most 1,000 records or 30 days, whichever comes first. Parameter recording is on by default, can be turned off in Settings, and is truncated at 2,048 characters per call |
+| **Extension settings** (interface language, concurrency, parameter-logging toggle, log export preferences) | Configured by you | Remember your preferences | `storage.local`; kept until you change them or remove the extension |
+| **Pairing credential** (a random token issued by your local host during pairing) | Local pairing flow (`agentscript pair`, `http://127.0.0.1:19420/pair`) | Authenticate the WebSocket connection between the extension and your local host at `127.0.0.1:19420` | `storage.local` of the extension and `~/.agentscript/credentials.json` on the host; kept until you unpair or remove the extension / delete the state directory |
+| **Host state files** (`~/.agentscript/`: `credentials.json`, `ipc-token`, `daemon.pid`, `daemon.log`) | Created by the local host CLI/daemon | Keep pairing credentials, the local IPC token, the daemon process id, and an operational log for troubleshooting (event names, executor names, timestamps, and error details) | Local file system only, never uploaded; kept until you unpair, stop using the host, or delete `~/.agentscript/` |
+
+The extension and the host communicate only over the loopback interface (`127.0.0.1:19420`), using `ws://127.0.0.1:19420/executor` and the local pairing page `http://127.0.0.1:19420/*`. Scripts themselves can only make same-origin HTTP requests using the methods declared in their metadata and approved by you.
+
+## 3. What we do not do
+
+- We do not run any developer server, cloud service, user account system, or remote configuration.
+- We do not collect telemetry, analytics, crash reports, advertising identifiers, or location data.
+- We do not use remote code: all extension code is packaged in the extension, and the page scripts that run are scripts you edited, imported, or explicitly approved and that are stored locally.
+- We do not sell, rent, or share personal data, and we do not use data for advertising, profiling, automated decision-making, or creditworthiness/lending purposes.
+- We do not have access to your scripts, page content, invocation log, settings, or pairing credential.
+
+The extension's only network endpoints are the local loopback addresses above. Clicking the "Releases page" / "Download installer" links opens `https://github.com/libook/agentscript/releases/latest` in a new tab; no data is sent by the extension to that site, and GitHub processes the visit under its own privacy policy.
+
+Separately, when you run `agentscript upgrade` or install the host from source with Cargo, the host contacts GitHub Releases (or `AGENTSCRIPT_DOWNLOAD_BASE` if you configure a mirror) to check for or download updates and verify their SHA-256 checksums. Those standard HTTPS requests necessarily share your IP address and usual HTTP request details with GitHub; no scripts, page content, or logs are included.
+
+## 4. Your choices and control
+
+- **Review before running:** scripts can enter the extension only through your own editing, import, or explicit approval; the approval card shows the script's site scope, exclusions, allowed methods, and full code.
+- **Scripts and settings:** delete or disable scripts in the options page; change language, concurrency, and parameter logging in Settings.
+- **Invocation log:** clear all records, or export them to a local file.
+- **Pairing and host data:** run `agentscript unpair <name>` or clear the credential in the extension; delete `~/.agentscript/` to remove all host state files.
+- **Uninstall:** removing the extension deletes its `storage.local` data; removing the host deletes the installed binaries, and you can delete `%LOCALAPPDATA%\Programs\AgentScript` (Windows) or the Cargo install directory if applicable.
+
+## 5. Security
+
+- All script execution and data processing happen locally on your device. The host listens only on `127.0.0.1` and validates the WebSocket origin; pairing uses random tokens.
+- The extension's Content Security Policy restricts connections to the loopback host, and the extension does not load or execute remote code.
+- Approved scripts are limited to their declared sites (`@match` / `@exclude`), declared HTTP methods, and same-origin requests. This is a runtime guardrail for scripts you approve, not a sandbox against deliberately malicious code — read a script before approving it.
+- Because the extension and the host run on the same computer, their loopback connection is not encrypted with TLS; it relies on the loopback interface boundary and token authentication.
+
+## 6. Children's privacy
+
+AgentScript is a developer/power-user tool and is not directed to children. We do not knowingly collect personal information from children under 13 (United States), below the applicable age of digital consent in the EU/UK (13–16 depending on jurisdiction), or under 14 (mainland China). The software does not transmit data to us, so we hold no personal information about any user, including children. If you are below the age required in your jurisdiction, use the software only with the involvement and consent of your parent or guardian.
+
+## 7. Regional disclosures
+
+### European Economic Area, United Kingdom and Switzerland (GDPR / UK GDPR / FADP)
+
+- **Controller status:** The project maintainers do not receive or have access to any personal data processed by the software. The software processes data locally on your device under your control; we do not operate a service that processes personal data on our behalf, and no data is transmitted to us.
+- **Legal bases (to the extent applicable law treats any local operation as processing requiring a basis):** providing the feature you request (Art. 6(1)(b) GDPR), your consent when you approve a script or enable optional features (Art. 6(1)(a) GDPR), and the legitimate interest of maintaining a secure and reliable local tool (Art. 6(1)(f) GDPR). We do not use personal data for profiling or advertising.
+- **Your rights:** you have the rights to access, rectify, erase, restrict, object to, and port personal data, and to withdraw consent at any time. Because all data remains on your device, you can exercise these rights directly: view and export the invocation log, edit or delete scripts and settings, clear the invocation log, unpair the host, uninstall the extension, or delete `~/.agentscript/`. If you believe we hold data about you, you may contact us using the details below; we hold no user data.
+- **Complaints:** you have the right to lodge a complaint with your local data protection supervisory authority (in the UK, the ICO; in Switzerland, the FDPO).
+- **International transfers and automated decisions:** we do not transfer personal data internationally and do not carry out automated decision-making or profiling.
+- **Representative and DPO:** we have not appointed an EU/UK representative or a Data Protection Officer because we do not process personal data on our own systems.
+
+### United States (California and other state privacy laws)
+
+- We do not collect, sell, or share "personal information" as defined by the California Consumer Privacy Act as amended by the CPRA (CCPA/CPRA), nor do we collect "sensitive personal information" to infer characteristics. In the preceding 12 months, we have not collected personal information from consumers for our business purposes, sold it, or shared it for cross-context behavioral advertising.
+- We have no actual knowledge of selling or sharing the personal information of consumers under 16, and the extension is not directed to children under 13 (COPPA).
+- We do not offer financial incentives for data and we do not use dark patterns. Rights to know, delete, correct, or opt out of sale/sharing can be directed to us via the contact below; since we hold no personal information, there is nothing for us to disclose, delete, or opt out of. You can delete local data as described in Section 4.
+- Because the extension and host perform no tracking, there is no cross-site behavioral advertising and Global Privacy Control (GPC) / "Do Not Track" signals are respected by default (no data is collected or sold regardless of signal).
+- Other state laws (e.g., Virginia, Colorado, Connecticut, Utah, Texas, Oregon) grant similar rights; we do not sell personal data, do not target advertising, and do not conduct profiling.
+
+### Browser and extension stores
+
+If you install the extension from Chrome Web Store or Firefox Add-ons, those platforms (Google, Mozilla) may collect installation, usage, and diagnostic data under their own privacy policies. We may see aggregate, anonymized statistics (such as install counts) in the developer dashboards, but we receive no individual user data from them.
+
+## 8. Third-party Agents and services
+
+AgentScript is designed to be invoked by an AI Agent of your choice. If you connect a third-party Agent, cloud AI service, or automation platform, that provider may receive data you or the Agent choose to pass to it (for example, script results). That transmission is initiated by you or your Agent outside AgentScript, and is governed by that provider's privacy policy. AgentScript itself sends data only to your local host on `127.0.0.1`.
+
+## 9. Changes to this policy
+
+We may update this policy to reflect changes to the software or legal requirements. We will change the "Last updated" date at the top and, for material changes, note them in the repository's release notes or `CHANGELOG.md`. The current version is always available at `PRIVACY.md` in the repository; previous versions remain in the repository's git history.
+
+## 10. Contact
+
+Questions about this policy or requests relating to your data can be submitted through GitHub Issues:
+
+<https://github.com/libook/agentscript/issues>
+
+Please do not post sensitive personal information in public issues. For security vulnerabilities, use the private reporting channel described in [SECURITY.md](SECURITY.md).
+
+For Chrome Web Store Limited Use compliance: we certify that user data is not sold or transferred to third parties, is not used or transferred for purposes unrelated to the extension's single purpose, and is not used or transferred to determine creditworthiness or for lending purposes.

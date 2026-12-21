@@ -147,7 +147,7 @@ Agent 侧编写与调用规范见 [`skills/agentscript`](skills/agentscript/SKIL
 - [架构决策记录](docs/adr/)：ADR-0001 ～ ADR-0026（代码与调用分离、配对通道、临时页、CSP 安全解析、批准为事件、版本兼容、取消调用、网络权限、Rust 宿主重写、宿主分发与安装布局等）
 - [开发约定](AGENTS.md) 与 [`docs/agents/`](docs/agents/)：测试规则、发版与版本同步检查清单（[releasing.md](docs/agents/releasing.md)）
 - [`skills/agentscript`](skills/agentscript/SKILL.md)：给 Agent 的技能说明（调用流程、解析脚本与编写脚本规范）
-- [参与贡献](CONTRIBUTING.zh-CN.md)、[安全策略](SECURITY.zh-CN.md)、[维护者](MAINTAINERS.md)、[第三方软件声明](THIRD_PARTY_NOTICES.md)
+- [参与贡献](CONTRIBUTING.zh-CN.md)、[安全策略](SECURITY.zh-CN.md)、[隐私政策](PRIVACY.zh-CN.md)、[维护者](MAINTAINERS.md)、[第三方软件声明](THIRD_PARTY_NOTICES.md)（英文版：[Privacy policy](PRIVACY.md)）
 - [CHANGELOG](CHANGELOG.md)：版本变更
 
 ## 开发
