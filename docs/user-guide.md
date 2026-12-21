@@ -4,19 +4,19 @@
 
 让 Agent 以受控方式在浏览器页面上执行你预先批准的脚本。核心安全模型：**代码只经你人工批准进入系统；Agent 的调用通道里只有"能力名 + JSON 参数"，永远没有代码。** 安全来自人工批准和平台强制的边界：脚本只能在你批准的站点范围（`@match`/`@exclude`）、方法白名单（`@methods`）与当前页同源内工作。
 
-> **项目状态：开发预览，尚未正式发布。** 目前没有通过 npm 仓库分发宿主，也没有上架 Chrome/Edge/Firefox 扩展商店；本指南当前的安装方式都是从源码构建并在浏览器中加载解压扩展。正式发布后的安装方式见「[安装 · 正式分发包（正式发布后）](#正式分发包正式发布后)」。`npm install` 只安装扩展构建所需的依赖；宿主端是 Rust 单二进制（`crates/host`），用 Cargo 构建或安装，运行时不需要 Node.js。
+> **项目状态：开发预览。** 目前没有通过 npm 仓库分发宿主；Firefox 扩展已在 [Firefox Add-ons](https://addons.mozilla.org/addon/agentscript/) 上架，Chrome Web Store 正在审核中（Edge 使用同一份 Chromium 构建）。面向用户的安装方式见「[安装 · 预构建分发包](#预构建分发包)」；本指南其他章节仍以源码构建为主。`npm install` 只安装扩展构建所需的依赖；宿主端是 Rust 单二进制（`crates/host`），用 Cargo 构建或安装，运行时不需要 Node.js。
 
 架构决策见 `docs/adr/`，术语见 `GLOSSARY.md`。
 
 ## 安装
 
-### 正式分发包（正式发布后）
+### 预构建分发包
 
 面向普通用户的安装不需要 Rust、Node.js，也不需要手动配置 `PATH`：
 
 - **skill**：优先使用你所用 Agent 界面自带的 skill 安装功能安装 `skills/agentscript`。Windows 安装器也可选把 skill 注册到通用用户目录 `~/.agents/skills/agentscript`（默认勾选，不覆盖已有同名目录）。skill 只包含 `SKILL.md`、`references/` 与 `scripts/`（解析脚本与 `install.ps1`），不含二进制。
 - **宿主（Windows x64）**：从 [GitHub Releases](https://github.com/libook/agentscript/releases/latest) 下载 `agentscript-windows-x64-setup.exe` 并运行。默认装到 `%LOCALAPPDATA%\Programs\AgentScript\agentscript.exe`，当前用户、无需管理员权限；不提供自定义安装路径（需要其它位置时手动设置 `AGENTSCRIPT_BIN`）。安装包**尚未代码签名**：SmartScreen 提示「Windows 已保护你的电脑」时点「更多信息」→「仍要运行」。卸载项由安装器管理。
-- **浏览器扩展（预构建产物）**：每个 GitHub Release 附带 `agentscript-extension-chrome-X.Y.Z.zip` 与 `agentscript-extension-firefox-X.Y.Z.xpi`（尚未上架 Chrome/Edge/Firefox 商店），下载后按 `SHA256SUMS` 校验。Chrome/Edge：解压 zip，打开 `chrome://extensions` → 开发者模式 →「加载已解压的扩展程序」→ 选解压目录（138+ 还需在扩展详情页开启「允许用户脚本」）。Firefox：XPI **未签名**，正式版只能 `about:debugging` →「临时载入附加组件」选该 `.xpi`（或解压后选 `manifest.json`）临时加载，重启浏览器失效；持久安装等待 AMO 签名或商店上架。一次性配置在不同版本间通用，但扩展与宿主主/次版本必须一致（同一次 Release 的产物即可）。
+- **浏览器扩展**：Firefox 请从 [Firefox Add-ons](https://addons.mozilla.org/addon/agentscript/) 安装已签名版本（按提示允许「用户脚本」；通过 AMO 更新）。Chrome/Edge：Chrome Web Store 正在审核中，上架前可从最新 GitHub Release 下载 `agentscript-extension-chrome-X.Y.Z.zip`（按 `SHA256SUMS` 校验），解压后打开 `chrome://extensions` → 开发者模式 →「加载已解压的扩展程序」→ 选解压目录（138+ 还需在扩展详情页开启「允许用户脚本」）。每个 Release 也附带 `agentscript-extension-firefox-X.Y.Z.xpi`，但该 XPI **未签名**，仅适合 `about:debugging` →「临时载入附加组件」临时加载（重启失效）或离线环境；日常 Firefox 使用请优先安装 AMO 版本。一次性配置在不同版本间通用，但扩展与宿主主/次版本必须一致（同一次 Release 即可）。
 - **macOS / Linux**：官方安装包尚未提供；已装 Rust 的用户可从发布 tag 用 Cargo 安装发布版：`cargo install --git https://github.com/libook/agentscript --tag vX.Y.Z --locked agentscript`（tag 取发布页最新版本；二进制落在 `~/.cargo/bin/agentscript`，Windows 为 `%USERPROFILE%\.cargo\bin\agentscript.exe`），或等对应平台的安装包发布。
 - **解析脚本**：Agent 通过 skill 内的 `scripts/agentscript.ps1`（Windows PowerShell）或 `scripts/agentscript.sh`（macOS / Linux）调用宿主。查找顺序固定为 `AGENTSCRIPT_BIN` → `PATH` 上的 `agentscript` → 标准安装位置（Windows：`%LOCALAPPDATA%\Programs\AgentScript\agentscript.exe`、`%ProgramFiles%\AgentScript\agentscript.exe`；macOS：`/usr/local/bin`、`/opt/homebrew/bin`；Linux：`~/.local/bin`、`/usr/local/bin`、`/usr/bin`；末尾都回退查 Cargo 的 `~/.cargo/bin/agentscript` 或 `%USERPROFILE%\.cargo\bin\agentscript.exe`，覆盖 Agent 进程未继承 shell PATH 的情况）。找不到宿主时返回 `HOST_NOT_INSTALLED`（退出码 2）和安装指引，不会自动下载。Agent 只有在向你说明并取得明确同意后才会运行 `scripts/install.ps1`（下载官方安装器、按 `SHA256SUMS` 校验、运行安装器）；你不同意时它应把命令交给你自己执行。
 - **升级**：宿主不做后台自动更新。显式运行 `agentscript upgrade`（先 `agentscript upgrade --check` 可只查看当前/最新版本，`agentscript --version` 输出当前版本）：它从 [GitHub Releases](https://github.com/libook/agentscript/releases/latest) 读取 `latest.json` 比较版本；有新版本（自动安装目前仅 Windows x64）时下载 `SHA256SUMS` 与安装器，核对两处校验值并按 SHA-256 校验安装器，通过后停止正在运行的宿主、以静默方式启动安装器并立即返回（`installerStarted: true`）。等几秒安装完成后重新运行任意命令即可，新宿主会在下次调用时自动启动。安装器固定安装到官方用户级位置 `%LOCALAPPDATA%\Programs\AgentScript`（即使当前宿主来自 Cargo 安装，之后解析脚本也会优先使用新位置）。macOS / Linux 暂不能自动安装，会返回对应发布 tag 的 Cargo 安装命令；也可以直接从发布页下载新安装包手动运行。下载基地址可用 `AGENTSCRIPT_DOWNLOAD_BASE` 覆盖（镜像或本地测试）。
@@ -45,7 +45,7 @@ npm run build -w @agentscript/extension
 
 - **Chrome / Edge 135+**：`chrome://extensions` → 开发者模式 → 「加载已解压的扩展程序」→ 选 `packages/extension/dist/chrome`。
   - **Chrome/Edge 138+ 必做**：扩展详情页开启 **「允许用户脚本」（Allow User Scripts）**；138 之前版本开启开发者模式即可。
-- **Firefox 136+**：`about:debugging` → 「临时载入附加组件」→ 选 `packages/extension/dist/firefox/manifest.json`；在扩展权限中允许「用户脚本」。
+- **Firefox 136+**：`about:debugging` → 「临时载入附加组件」→ 选 `packages/extension/dist/firefox/manifest.json`；在扩展权限中允许「用户脚本」。（日常使用可直接安装 [Firefox Add-ons](https://addons.mozilla.org/addon/agentscript/) 上的已签名版本，无需从源码加载。）
 
 **打开选项页**（安装脚本、看连接状态、改并发都在这里）——三种方式任选：
 
@@ -347,7 +347,7 @@ npm run build -w @agentscript/extension
 ```
 
 **选项页显示「等待重连（宿主未启动？）」。**
-宿主由 CLI 拉起，跑任意一条实际命令即可：`agentscript list`。之后执行器通常 5 秒内连上（退避封顶 5s）。若浏览器把扩展的后台页挂起了（Firefox 的事件页、Chrome 的 Service Worker 都会），重连定时器随页面一起消失，只剩 `alarms` 心跳能把它叫醒——这条兜底是分钟级的：解包加载约 30 秒一轮，以后上架商店的版本会被钳到 1 分钟以上。嫌慢就点一下工具栏里的 AgentScript 图标，立刻唤醒。
+宿主由 CLI 拉起，跑任意一条实际命令即可：`agentscript list`。之后执行器通常 5 秒内连上（退避封顶 5s）。若浏览器把扩展的后台页挂起了（Firefox 的事件页、Chrome 的 Service Worker 都会），重连定时器随页面一起消失，只剩 `alarms` 心跳能把它叫醒——这条兜底是分钟级的：解包加载约 30 秒一轮，商店签名版本会被钳到 1 分钟以上。嫌慢就点一下工具栏里的 AgentScript 图标，立刻唤醒。
 
 **`agentscript run` 报 `CAPABILITY_NOT_FOUND`。**
 先 `agentscript list` 确认扩展里装了对应脚本、没有被停用；再 `agentscript describe <id>` 看它的入口和参数。脚本是否覆盖目标站点由描述负责说明——`list` 与 `describe` 都不返回 `@match`。宿主不缓存脚本清单，离线执行器不提供任何能力。

@@ -46,7 +46,7 @@ npm run notices -- --check
 # 3. 跑完整测试（同时刷新 Cargo.lock；version.rs 校验所有版本声明）
 npm test
 
-# 4. 重建扩展产物并上传商店
+# 4. 重建扩展产物（上传 Firefox Add-ons / Chrome Web Store 用 dist）
 npm run build -w @agentscript/extension
 
 # 5. 提交后打标签（推送 tag 会触发 release 工作流）
@@ -57,6 +57,7 @@ git push origin master vX.Y.Z
 
 - 扩展与宿主的主/次版本必须一致（ADR-0019）；修订号（`Z`）可独立，但发版流程仍统一升级所有文件，避免版本护栏失败。
 - 扩展商店上传用的 `packages/extension/dist/chrome`、`dist/firefox` 必须在改完版本后重建；未重建的旧 `dist` 不会反映新版本号。
+- 扩展商店渠道：Firefox 版已在 [Firefox Add-ons](https://addons.mozilla.org/addon/agentscript/) 上架，发版后在 AMO 开发者中心上传新版本（`dist/firefox` 或 Release 的 XPI）以获得签名与自动更新；Chrome/Edge 在 Chrome Web Store 开发者后台上传 `dist/chrome`（或 Release 的 chrome zip），每次发版都需同步提交新版本。商店版本必须与宿主主/次版本一致（`0.X.*`）。
 - `THIRD_PARTY_NOTICES.md` 由 `scripts/third-party-notices.mjs` 生成，依赖（Cargo.lock / package-lock）变化或发版前执行 `npm run notices` 并提交差异；随发布资产一并分发（ADR-0025 许可决定）。`npm run notices -- --check` 只比较不写入，与现有文件不一致时以退出码 1 失败；CI 用它防止声明漂移。
 - 发布资产命名与下载基地址见 [ADR-0026](../adr/0026-host-install-layout-and-install-upgrade.md)。
 
@@ -77,7 +78,7 @@ git push origin master vX.Y.Z
 
 - **安装器**：GitHub Release 资产 `agentscript-windows-x64-setup.exe`，由 `skills/agentscript/scripts/install.ps1` 下载并按 `SHA256SUMS` 校验；解析脚本的下载基地址固定为 `https://github.com/libook/agentscript/releases/latest/download/`（可用 `AGENTSCRIPT_DOWNLOAD_BASE` 覆盖）。
 - **自动升级**：`agentscript upgrade` 读取同一基地址的 `latest.json`（版本、tag、安装器名与 SHA-256），下载 `SHA256SUMS` 交叉核对两处安装器校验值并按 SHA-256 验证安装器后启动静默安装；发布完成后可用 `agentscript upgrade --check` 确认返回的 `latestVersion`/`tag` 与刚发的版本一致（当前宿主同版本时应为 `upToDate: true`）。
-- **扩展预构建产物（过渡分发）**：Release 附带 `agentscript-extension-chrome-X.Y.Z.zip` 与 `agentscript-extension-firefox-X.Y.Z.xpi`，不发布 CRX。Chrome/Edge 用户在开发者模式「加载已解压的扩展程序」选解压目录；Firefox 的 XPI 尚未签名，正式版只能用 `about:debugging` 临时加载（重启失效），等接入 AMO unlisted 签名后再提供可持久安装的签名 XPI。扩展与宿主主/次版本必须一致，必须随同一 tag 构建发布。
+- **扩展分发**：Firefox 用户在 [Firefox Add-ons](https://addons.mozilla.org/addon/agentscript/) 安装已签名版本（可持久安装、随 AMO 自动更新）；Chrome/Edge 在 Chrome Web Store 审核期间通过 Release 的 `agentscript-extension-chrome-X.Y.Z.zip` 解压后在开发者模式「加载已解压的扩展程序」。Release 仍附带 `agentscript-extension-chrome-X.Y.Z.zip` 与未签名的 `agentscript-extension-firefox-X.Y.Z.xpi`（仅适合 `about:debugging` 临时加载或离线环境），不发布 CRX。扩展与宿主主/次版本必须一致，必须随同一 tag 构建发布。
 - **Cargo 发布版**：不发布到 crates.io；已装 Rust 的用户（macOS/Linux 官方安装包落地前的过渡，以及 Windows 的补充渠道）从同一 tag 安装：`cargo install --git https://github.com/libook/agentscript --tag vX.Y.Z --locked agentscript`。标签必须已推送且包含对应版本提交，二进制落在 `~/.cargo/bin/agentscript`（Windows 为 `%USERPROFILE%\.cargo\bin\agentscript.exe`），也在解析脚本的 Cargo 回退查找路径里。
 
 本地验证发布脚本（无 Inno Setup 时也可先准备占位文件验证版本逻辑）：

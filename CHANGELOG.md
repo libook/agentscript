@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### 变更
+
+- **扩展选项页「关于」区**：由「开发预览版，尚未正式发布」改为「开源项目 · MIT 许可证」，并新增指向 GitHub 的源码、问题反馈与隐私政策链接（隐私政策按界面语言分别指向 `PRIVACY.zh-CN.md` / `PRIVACY.md`，外链均新标签打开并带 `noopener noreferrer`）。`options-dom.test.js` 增加链接与语言切换护栏。
+- **文档**：Firefox 扩展已在 [Firefox Add-ons](https://addons.mozilla.org/addon/agentscript/) 上架（0.7.3），Chrome Web Store 已提交审核；README（中英文）、`docs/user-guide.md`、`docs/agents/releasing.md` 与 ADR-0026 更新安装/分发说明：Firefox 用户从 AMO 安装已签名版本，Chrome/Edge 上架前继续使用 Release 的预构建 zip，Release 附带的 XPI 仍为未签名包（仅临时加载/离线使用）。
+
 ## 0.7.3 — 2026-12-18
 
 ### 修复

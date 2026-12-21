@@ -8,15 +8,15 @@
 
 AgentScript 让你把常用的网站页面写成小型脚本（`*.agent.js`），经你人工批准后安装进浏览器扩展；Agent 通过本地 CLI 以「能力标识 + JSON 参数」调用这些脚本——在临时标签页里读取或操作页面，随后关闭。代码只经你批准进入系统，Agent 的调用通道里永远没有代码。
 
-> **项目状态：开发预览，尚未正式发布。** 目前没有通过 npm 仓库分发宿主，也没有上架 Chrome/Edge/Firefox 扩展商店；本仓库源码与 GitHub Releases 是唯一来源，每个 Release 附带预构建扩展产物（`agentscript-extension-chrome-X.Y.Z.zip`、`agentscript-extension-firefox-X.Y.Z.xpi`）。正式分发时的安装形态见[分发与安装（正式发布后）](#分发与安装正式发布后)：skill 只含纯文本入口，宿主通过 Windows x64 安装包装到系统标准位置。当前从源码构建请走[快速开始（从源码构建）](#快速开始从源码构建)。`npm install` 只安装扩展构建所需的依赖；宿主端是 Rust 单二进制（`crates/host`），用 Cargo 构建或 `cargo install --path crates/host` 安装，运行时不需要 Node.js。
+> **项目状态：开发预览。** 目前没有通过 npm 仓库分发宿主；Firefox 扩展已在 [Firefox Add-ons](https://addons.mozilla.org/addon/agentscript/) 上架，Chrome Web Store 正在审核中（Edge 使用同一份 Chromium 构建）。本仓库源码与 GitHub Releases 仍是宿主、Chrome/Edge 扩展（预构建 zip）与发布校验和的来源，每个 Release 附带预构建扩展产物（`agentscript-extension-chrome-X.Y.Z.zip`、`agentscript-extension-firefox-X.Y.Z.xpi`）。安装方式见[分发与安装](#分发与安装)：skill 只含纯文本入口，宿主通过 Windows x64 安装包装到系统标准位置，Firefox 扩展从 AMO 安装。当前从源码构建请走[快速开始（从源码构建）](#快速开始从源码构建)。`npm install` 只安装扩展构建所需的依赖；宿主端是 Rust 单二进制（`crates/host`），用 Cargo 构建或 `cargo install --path crates/host` 安装，运行时不需要 Node.js。
 
-## 分发与安装（正式发布后）
+## 分发与安装
 
 面向普通用户的安装不依赖 PATH，也不要求在终端里配置环境；设计见 [ADR-0025](docs/adr/0025-host-last-mile-distribution.md) 与 [ADR-0026](docs/adr/0026-host-install-layout-and-install-upgrade.md)。
 
 1. **安装 skill**：首选使用你所用 Agent 界面自带的 skill 安装功能安装 `skills/agentscript`。Windows 安装器也可选把 skill 注册到通用用户目录 `~/.agents/skills/agentscript`（默认勾选，不覆盖已有同名目录）。skill 只含 `SKILL.md` 与 `sh`/`ps1` 解析脚本，不含二进制。
 2. **安装宿主**：从 [GitHub Releases](https://github.com/libook/agentscript/releases/latest) 下载 Windows x64 安装包 `agentscript-windows-x64-setup.exe` 并运行。首期只支持 Windows x64；安装包**尚未代码签名**，SmartScreen 提示时选「更多信息」→「仍要运行」。默认装到 `%LOCALAPPDATA%\Programs\AgentScript\agentscript.exe`（当前用户，无需管理员）。macOS / Linux 在各自安装包落地前，已装 Rust 的用户可从发布 tag 用 Cargo 安装发布版：`cargo install --git https://github.com/libook/agentscript --tag vX.Y.Z --locked agentscript`（二进制落在 `~/.cargo/bin/agentscript`，Windows 为 `%USERPROFILE%\.cargo\bin\agentscript.exe`）。
-3. **安装浏览器扩展**：每个 GitHub Release 附带预构建产物（扩展尚未上架 Chrome/Edge/Firefox 商店）。Chrome/Edge：下载 `agentscript-extension-chrome-X.Y.Z.zip` 解压，打开 `chrome://extensions` → 开启开发者模式 →「加载已解压的扩展程序」→ 选择解压出的目录（Chrome/Edge 138+ 还需在扩展详情页开启「允许用户脚本」）。Firefox：`agentscript-extension-firefox-X.Y.Z.xpi` **未签名**，正式版 Firefox 只允许通过 `about:debugging` →「临时载入附加组件」选择该 `.xpi`（或解压后选其中的 `manifest.json`）临时加载，重启浏览器即失效，持久安装需等 AMO 签名。扩展与宿主必须主/次版本一致；下载后可按 `SHA256SUMS` 校验。
+3. **安装浏览器扩展**：Firefox 用户直接从 [Firefox Add-ons](https://addons.mozilla.org/addon/agentscript/) 安装已签名扩展（按提示允许用户脚本，更新随 AMO 自动下发）。Chrome/Edge：Chrome Web Store 正在审核中；上架前可从最新 GitHub Release 下载 `agentscript-extension-chrome-X.Y.Z.zip` 解压，打开 `chrome://extensions` → 开启开发者模式 →「加载已解压的扩展程序」→ 选择解压出的目录（Chrome/Edge 138+ 还需在扩展详情页开启「允许用户脚本」）。每个 Release 仍附带 `agentscript-extension-firefox-X.Y.Z.xpi`，它是**未签名**包，只适合通过 `about:debugging`「临时载入附加组件」或离线/源码构建使用——Firefox 日常使用请优先安装 AMO 上架版本。扩展与宿主必须主/次版本一致；GitHub 下载产物可按 `SHA256SUMS` 校验。
 4. **Agent 调用**：skill 的解析脚本按 `AGENTSCRIPT_BIN` → `PATH` 上的 `agentscript` → 各平台标准安装位置（Windows 另查 `%ProgramFiles%\AgentScript\agentscript.exe`；macOS 为 `/usr/local/bin`、`/opt/homebrew/bin`；Linux 为 `~/.local/bin`、`/usr/local/bin`、`/usr/bin`；末尾都回退查 Cargo 的 `~/.cargo/bin/agentscript` 或 `%USERPROFILE%\.cargo\bin\agentscript.exe`）查找宿主并原样转发命令，不需要改 PATH。找不到宿主时返回 `HOST_NOT_INSTALLED`（退出码 2）；skill 只有在**征得你明确同意后**才会运行自带的 `scripts/install.ps1` 下载官方安装器、按 `SHA256SUMS` 校验并执行，否则把命令交给你自己运行。
 
 浏览器扩展选项页在宿主不可达时也会按当前系统给出下载入口与三步安装说明；装好后扩展自动重连，无需重新配对。宿主不做后台自动更新，升级由显式运行 `agentscript upgrade`（从 GitHub Releases 下载并校验安装器、停止正在运行的宿主后启动静默安装）或手动运行新安装包完成；`agentscript upgrade --check` 只检查最新版本，`agentscript --version` 输出当前宿主版本。
@@ -54,7 +54,7 @@ cargo install --path crates/host             # 可选：安装到 PATH（~/.carg
 
 1. **加载扩展**
    - Chrome/Edge：`chrome://extensions` → 开发者模式 →「加载已解压的扩展程序」→ 选 `packages/extension/dist/chrome`。**138+ 还需在扩展详情页开启「允许用户脚本」（Allow User Scripts）**。
-   - Firefox：`about:debugging` →「临时载入附加组件」→ 选 `packages/extension/dist/firefox/manifest.json`，并在权限中允许「用户脚本」。
+   - Firefox：`about:debugging` →「临时载入附加组件」→ 选 `packages/extension/dist/firefox/manifest.json`，并在权限中允许「用户脚本」。（日常使用也可直接安装 [Firefox Add-ons](https://addons.mozilla.org/addon/agentscript/) 上的已签名版本。）
 2. **配对（一次）**：运行 `agentscript pair`，在已装扩展的浏览器中打开输出的链接（5 分钟有效）并点击「确认连接」。
 3. **装脚本**：打开扩展选项页，选择 `examples/` 下的若干 `.agent.js`（支持多选，走批量批准列表），或直接导入 `examples/config-pack-demo.json` 一次装齐八个演示脚本——批准仍需你手动勾选。
 4. **试跑**（内置演示站点，不依赖外部网站）：
@@ -148,6 +148,7 @@ Agent 侧编写与调用规范见 [`skills/agentscript`](skills/agentscript/SKIL
 - [开发约定](AGENTS.md) 与 [`docs/agents/`](docs/agents/)：测试规则、发版与版本同步检查清单（[releasing.md](docs/agents/releasing.md)）
 - [`skills/agentscript`](skills/agentscript/SKILL.md)：给 Agent 的技能说明（调用流程、解析脚本与编写脚本规范）
 - [参与贡献](CONTRIBUTING.zh-CN.md)、[安全策略](SECURITY.zh-CN.md)、[隐私政策](PRIVACY.zh-CN.md)、[维护者](MAINTAINERS.md)、[第三方软件声明](THIRD_PARTY_NOTICES.md)（英文版：[Privacy policy](PRIVACY.md)）
+- [Firefox Add-ons 上架页面](https://addons.mozilla.org/addon/agentscript/)（已签名 Firefox 扩展）
 - [CHANGELOG](CHANGELOG.md)：版本变更
 
 ## 开发
