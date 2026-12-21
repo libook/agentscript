@@ -45,6 +45,23 @@ test('覆盖层是模态：role=dialog + aria-modal + aria-labelledby', () => {
   }
 });
 
+// 选项页会出现在 AMO/商店版本里，关于区的外链是用户找到源码、反馈渠道与隐私政策的入口。
+// 扩展页面里同标签跳走会把选项页顶掉，所以外链必须新标签打开并带 noopener noreferrer。
+test('设置页「关于」区链接到 GitHub 源码、问题反馈与隐私政策', () => {
+  const about = /<h3 data-i18n="settings_about_title"><\/h3>([\s\S]*?)<\/section>/.exec(html);
+  assert.ok(about, '找不到设置页关于区');
+  const block = about[1];
+  for (const url of ['https://github.com/libook/agentscript', 'https://github.com/libook/agentscript/issues']) {
+    assert.ok(block.includes(`href="${url}"`), `关于区缺少链接 ${url}`);
+  }
+  assert.match(block, /id="aboutPrivacy"[^>]*href="https:\/\/github\.com\/libook\/agentscript\/blob\/master\/PRIVACY\.md"/);
+  for (const m of block.matchAll(/<a\b[^>]*>/g)) {
+    assert.match(m[0], /target="_blank"/, `外链 ${m[0]} 必须新标签打开`);
+    assert.match(m[0], /rel="noopener noreferrer"/, `外链 ${m[0]} 必须带 noopener noreferrer`);
+  }
+  assert.match(js, /i18n\.lang === 'zh_CN' \? PRIVACY_ZH_URL : PRIVACY_EN_URL/, '隐私政策链接需随界面语言切换');
+});
+
 test('批准卡片默认聚焦「取消」而不是「批准」（回车误批是这里最贵的错误）', () => {
   assert.match(js, /openOverlay\(\$\('approvalOverlay'\), \{ focus: '#reject'/);
 });

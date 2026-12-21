@@ -228,7 +228,10 @@
   "settings_pack_import": { "message": "导入配置包" },
   "settings_pack_hint": { "message": "配置包不含配对凭据，也不含批准记录——导入方必须在本机重新批准每个脚本，批准不随包传递。" },
   "settings_about_version": { "message": "版本 {version}" },
-  "settings_about_preview": { "message": "开发预览版，尚未正式发布" },
+  "settings_about_license": { "message": "开源项目 · MIT 许可证" },
+  "settings_about_source": { "message": "源码" },
+  "settings_about_issues": { "message": "问题反馈" },
+  "settings_about_privacy": { "message": "隐私政策" },
   "setup_userscripts_unavailable": { "message": "浏览器的用户脚本 API（userScripts）不可用——这是执行器需要的平台能力，与脚本格式无关。Chrome/Edge 138+：扩展详情页开启「允许用户脚本」；旧版本：开启开发者模式。Firefox：在扩展权限中允许用户脚本。" },
 
   "editor_title_edit": { "message": "编辑 {id}" },

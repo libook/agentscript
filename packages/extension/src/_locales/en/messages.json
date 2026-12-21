@@ -228,7 +228,10 @@
   "settings_pack_import": { "message": "Import config pack" },
   "settings_pack_hint": { "message": "A config pack carries no pairing credential and no approvals — whoever imports it must approve each script on their own machine. Approval does not travel with the pack." },
   "settings_about_version": { "message": "Version {version}" },
-  "settings_about_preview": { "message": "Developer preview — not yet publicly released" },
+  "settings_about_license": { "message": "Open source · MIT License" },
+  "settings_about_source": { "message": "Source code" },
+  "settings_about_issues": { "message": "Issues" },
+  "settings_about_privacy": { "message": "Privacy policy" },
   "setup_userscripts_unavailable": { "message": "The browser's userScripts API is unavailable — this is the platform capability the executor needs, unrelated to the script format. Chrome/Edge 138+: enable \"Allow User Scripts\" on the extension details page; older versions: enable developer mode. Firefox: allow user scripts in the extension's permissions." },
 
   "editor_title_edit": { "message": "Edit {id}" },

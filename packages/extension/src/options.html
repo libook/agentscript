@@ -123,6 +123,7 @@ button.danger:disabled { color: var(--text-faint); border-color: var(--border); 
 button.small { padding: var(--pad-sm) var(--pad-lg); font-size: var(--fs-sm); }
 button.ghost { border-color: transparent; background: transparent; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+a { color: var(--accent); }
 input[type=search], input[type=number], select, textarea {
   padding: var(--pad-md) var(--pad-lg);
   border: 1px solid var(--border-strong);
@@ -528,7 +529,12 @@ pre.code { background: var(--surface-2); padding: var(--space-3); overflow: auto
       <p class="faint" data-i18n="settings_pack_hint"></p>
 
       <h3 data-i18n="settings_about_title"></h3>
-      <p class="muted"><span id="aboutVersion"></span> · <span data-i18n="settings_about_preview"></span></p>
+      <p class="muted">
+        <span id="aboutVersion"></span> · <span data-i18n="settings_about_license"></span>
+        · <a href="https://github.com/libook/agentscript" target="_blank" rel="noopener noreferrer" data-i18n="settings_about_source"></a>
+        · <a href="https://github.com/libook/agentscript/issues" target="_blank" rel="noopener noreferrer" data-i18n="settings_about_issues"></a>
+        · <a id="aboutPrivacy" href="https://github.com/libook/agentscript/blob/master/PRIVACY.md" target="_blank" rel="noopener noreferrer" data-i18n="settings_about_privacy"></a>
+      </p>
     </section>  </main>
 </div>
 

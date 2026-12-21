@@ -33,6 +33,9 @@ const PAIR_URL = 'http://127.0.0.1:19420/pair';
 // 其他系统先指向发布页，由发布页说明当前受支持平台与源码安装方式。
 const RELEASES_PAGE = 'https://github.com/libook/agentscript/releases/latest';
 const WINDOWS_INSTALLER = `${RELEASES_PAGE}/download/agentscript-windows-x64-setup.exe`;
+// 设置页底部外链：隐私政策按当前界面语言指向仓库中的对应版本文档
+const PRIVACY_ZH_URL = 'https://github.com/libook/agentscript/blob/master/PRIVACY.zh-CN.md';
+const PRIVACY_EN_URL = 'https://github.com/libook/agentscript/blob/master/PRIVACY.md';
 
 let i18n;
 let lastStatus = null;      // { state, queue, executor }
@@ -80,6 +83,7 @@ function applyStaticText() {
   for (const el of document.querySelectorAll('[data-i18n-placeholder]')) el.placeholder = t(el.dataset.i18nPlaceholder);
   // title 不是可见文本，但读屏与悬停提示都靠它，同样得跟随语言
   for (const el of document.querySelectorAll('[data-i18n-title]')) el.title = t(el.dataset.i18nTitle);
+  $('aboutPrivacy').href = i18n.lang === 'zh_CN' ? PRIVACY_ZH_URL : PRIVACY_EN_URL;
 }
 
 // ---------- 覆盖层与焦点 ----------
