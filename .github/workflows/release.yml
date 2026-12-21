@@ -211,19 +211,19 @@ jobs:
             install -m 755 "target/$target/release/agentscript" "$root/usr/bin/agentscript"
             cp LICENSE "$root/usr/share/doc/agentscript/copyright"
             cat > "$root/DEBIAN/control" <<EOF
-            Package: agentscript
-            Version: $VERSION
-            Section: utils
-            Priority: optional
-            Architecture: $arch
-            Maintainer: AgentScript maintainers <libook@users.noreply.github.com>
-            Depends: libc6 (>= 2.31)
-            Homepage: https://github.com/libook/agentscript
-            Description: Local host for AgentScript browser-extension automation
-             Installs the /usr/bin/agentscript CLI and daemon. The AgentScript skill and
-             pairing credentials are not bundled; run "agentscript skill install" and
-             "agentscript pair" after installing.
-            EOF
+          Package: agentscript
+          Version: $VERSION
+          Section: utils
+          Priority: optional
+          Architecture: $arch
+          Maintainer: AgentScript maintainers <libook@users.noreply.github.com>
+          Depends: libc6 (>= 2.31)
+          Homepage: https://github.com/libook/agentscript
+          Description: Local host for AgentScript browser-extension automation
+           Installs the /usr/bin/agentscript CLI and daemon. The AgentScript skill and
+           pairing credentials are not bundled; run "agentscript skill install" and
+           "agentscript pair" after installing.
+          EOF
             dpkg-deb --build --root-owner-group "$root" "dist/release/agentscript_${VERSION}_${arch}.deb"
             dpkg-deb --info "dist/release/agentscript_${VERSION}_${arch}.deb" | head -20
             dpkg-deb --contents "dist/release/agentscript_${VERSION}_${arch}.deb"
