@@ -27,3 +27,7 @@
 - 宿主不是「装完即被所有 Agent 认识」：Agent 只有在 skill 已安装或已注册时才知道入口；安装器不勾选注册、或用户只下载 exe 时，需要另行安装 skill。
 - 没有代码签名的 Windows 安装器会触发 SmartScreen 或杀软提示，首次安装的信任成本更高，安装引导需要把这一点讲清楚。
 - 首发仅 Windows x64，macOS/Linux 用户需要等待；解析脚本仍需按预留的平台路径表实现。
+
+## 进展
+
+- 2026-12-21（后续）：macOS Apple Silicon 与 Linux x64/arm64（GNU/musl）的制品、`install.sh`（下载 tar.gz 安装到 `~/.local/bin`）、`.deb`、AUR `PKGBUILD`、skill 内嵌与 `agentscript skill install`、`latest.json` v2 以及扩展按平台导流到 README 的规则由 [ADR-0027](0027-multi-platform-host-and-agent-first-onboarding.md) 决定。上文「首发仅 Windows x64」「skill 安装器的可选注册只写通用目录」「解析脚本找不到宿主只返回说明」等早期决定已被其扩展或取代：安装器默认调用 `agentscript skill install`，`install.sh` 与升级成功后的宿主也会刷新已有托管 skill；解析脚本的缺失提示指向 `install.ps1` / `install.sh`。

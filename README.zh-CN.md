@@ -8,40 +8,109 @@
 
 AgentScript 把常用的网站页面变成小型脚本（`*.agent.js`），让 AI Agent 可以像调用工具一样调用它们。你在浏览器扩展中审阅并批准每个脚本；Agent 通过本地 `agentscript` CLI 以「能力标识 + JSON 参数」发起调用。每次调用在临时标签页中运行，受你批准的站点范围与 HTTP 方法限制，把结果交回你的机器后关闭页面。代码只经你批准进入系统，Agent 的调用通道里永远只有能力标识与参数，没有代码。
 
-> **刚从浏览器扩展商店过来？** 扩展需要同一台电脑上的本地 **AgentScript CLI（宿主）** 才能工作。按下面四步操作：安装扩展 → 安装 CLI → 配对一次 → 添加脚本。
-
 ## 快速开始（用户）
 
-### 1. 安装浏览器扩展
+> **按你的入口开始：**
+> - **从浏览器扩展商店来？** 按你的系统看[从浏览器扩展商店来](#从浏览器扩展商店来)：装 CLI 与 skill，再配对一次。
+> - **从 Agent skill 来？** 看[从 Agent skill 来](#从-agent-skill-来)：skill 会引导你的 Agent 完成 CLI 与扩展安装。
+> - **已用包管理器装了 CLI？** 看[已经用包管理器安装了 CLI](#已经用包管理器安装了-cli)。
+> - **没什么偏好？** [从零开始](#从零开始)给出完整四步。
 
-- **Firefox（136+）**：从 [Firefox Add-ons](https://addons.mozilla.org/addon/agentscript/) 安装已签名扩展，更新随 AMO 自动下发；如弹出提示请允许「用户脚本」。
-- **Chrome / Edge（135+）**：Chrome Web Store 正在审核中。上架前可从 [GitHub Releases](https://github.com/libook/agentscript/releases/latest) 下载 `agentscript-extension-chrome-X.Y.Z.zip` 解压，打开 `chrome://extensions` → 开启开发者模式 →「加载已解压的扩展程序」→ 选择解压出的目录。Chrome/Edge 138+ 还需在扩展详情页开启「允许用户脚本」。
-- 每个 Release 也附带 `agentscript-extension-firefox-X.Y.Z.xpi`，它是**未签名**包，只适合 `about:debugging`「临时载入附加组件」或离线构建使用——Firefox 日常使用请优先安装 AMO 版本。
+### 从浏览器扩展商店来
 
-### 2. 安装 AgentScript CLI（宿主）
+扩展只与本机 `127.0.0.1:19420` 上的宿主通信，不内置也不自动安装 CLI。状态区显示宿主不可达时，点**打开安装说明**：扩展会识别当前系统并跳转到下面对应的章节；扩展本身不内置安装命令或下载直链。
 
-扩展只与本机 `127.0.0.1:19420` 上的宿主通信；它不内置也不自动安装宿主。
+#### Windows 安装
 
-- **Windows x64**：从 [GitHub Releases](https://github.com/libook/agentscript/releases/latest) 下载 `agentscript-windows-x64-setup.exe` 并运行。默认安装到当前用户的 `%LOCALAPPDATA%\Programs\AgentScript\agentscript.exe`，无需管理员权限。安装包**尚未代码签名**：SmartScreen 提示时选「更多信息」→「仍要运行」。
-- **macOS / Linux**：暂未提供官方安装包。已安装 Rust 的用户可运行 `cargo install --git https://github.com/libook/agentscript --tag vX.Y.Z --locked agentscript`（`vX.Y.Z` 换成最新发布 tag；二进制落在 `~/.cargo/bin/agentscript`）。
-- 扩展与 CLI 的主/次版本必须一致（当前都是 `0.7.x`），二者随同一版本发布。从 GitHub 下载的产物可按 `SHA256SUMS` 校验。
-- **升级**：宿主不做后台自动更新。先 `agentscript upgrade --check` 检查，再运行 `agentscript upgrade` 升级（Windows x64 自动安装，其他平台返回对应 Cargo 命令），也可以直接运行新安装包；`agentscript --version` 查看当前宿主版本。
+1. 从 [GitHub Releases](https://github.com/libook/agentscript/releases/latest) 下载 `agentscript-windows-x64-setup.exe` 并运行。默认安装到当前用户的 `%LOCALAPPDATA%\Programs\AgentScript\agentscript.exe`，无需管理员权限。安装包**尚未代码签名**：SmartScreen 提示时选「更多信息」→「仍要运行」。
+2. 安装器默认执行 `agentscript skill install`（任务项「注册 AgentScript skill」），把 skill 安装或更新到 `~/.agents/skills/agentscript`，不会动无关目录；只要 CLI 的话取消勾选即可。
+3. 配对一次：
 
-### 3. 配对（一次）
+   ```powershell
+   & "$env:LOCALAPPDATA\Programs\AgentScript\agentscript.exe" pair
+   ```
 
-```bash
-agentscript pair
-```
+   在装有扩展的浏览器中打开输出的链接（5 分钟内有效），点击「确认连接」。
+4. 以后升级：`& "$env:LOCALAPPDATA\Programs\AgentScript\agentscript.exe" upgrade`（或运行更新的安装器）；`agentscript upgrade --check` 只检查不安装。
 
-在装有扩展的浏览器中打开输出的链接（5 分钟内有效），点击「确认连接」。不需要注册账号，凭据只保存在你的电脑上。
+#### macOS 安装
 
-### 4. 添加脚本（能力）
+官方安装包只提供 **Apple Silicon（arm64）**——Intel Mac 见[暂不支持的平台](#暂不支持的平台)。
 
-点击工具栏的 AgentScript 图标打开选项页，选择 `.agent.js` 文件或粘贴源码；也可以直接打开 URL 路径以 `.agent.js` 结尾的页面（或粘贴脚本 URL），通过安装横幅导入。每个脚本都必须由你批准：批准卡片会展示站点范围、排除的站点、允许的 HTTP 方法与完整代码；覆盖已有脚本时还会显示逐行 diff。
+1. 一步安装 CLI 与 skill（不需要 `sudo`、不改 PATH；装到 `~/.local/bin/agentscript` 并刷新托管 skill）：
 
-### 让 Agent 来驱动
+   ```bash
+   curl -fsSL https://github.com/libook/agentscript/releases/latest/download/install.sh | sh
+   ```
 
-要让 Agent 发现并调用能力、甚至编写新脚本，请通过你所用 Agent 的 skill 安装功能安装 [`skills/agentscript`](skills/agentscript/SKILL.md)。Windows 安装器也可选把它注册到 `~/.agents/skills/agentscript`（默认勾选，不覆盖已有同名目录）。该 skill 会教 Agent 使用 `agentscript list` / `describe` / `run`、编写 `.agent.js` 文件，并只在经你批准后安装。任何能运行本地命令的 Agent 都可以使用。
+   也可以手动安装：从 [GitHub Releases](https://github.com/libook/agentscript/releases/latest) 下载 `agentscript-macos-arm64.tar.gz`，解压出 `agentscript` 与 `LICENSE`，把 `agentscript` 放到 `~/.local/bin`，再运行 `~/.local/bin/agentscript skill install`。该二进制是 ad-hoc 签名、未公证：若从浏览器下载后被 Gatekeeper 拦截，清除隔离属性（`xattr -d com.apple.quarantine ~/.local/bin/agentscript`）。
+2. 配对一次，以后升级：
+
+   ```bash
+   ~/.local/bin/agentscript pair
+   ~/.local/bin/agentscript upgrade      # 校验 SHA-256、就地替换二进制并刷新 skill
+   ```
+
+#### Linux 安装
+
+官方安装包覆盖 **x64 与 arm64**，各提供 **GNU 与 musl** 两种变体；`install.sh` 会自动识别架构与 libc。
+
+1. 一步安装 CLI 与 skill（不需要 `sudo`、不改 PATH；装到 `~/.local/bin/agentscript` 并运行 `agentscript skill install`）：
+
+   ```bash
+   curl -fsSL https://github.com/libook/agentscript/releases/latest/download/install.sh | sh
+   ```
+
+   选项：`--version vX.Y.Z`（锁定版本）、`--libc gnu|musl`（强制 libc 类型）、`--no-skill`、`--skill-only`（只对已装宿主执行 `skill install`，适合 `.deb` 或包管理器用户）、`--force-skill`、`-h`。
+
+   也可以从 [GitHub Releases](https://github.com/libook/agentscript/releases/latest) 下载包：
+   - `agentscript-linux-{x64,arm64}-{gnu,musl}.tar.gz`：内含 `agentscript` 与 `LICENSE`；把 `agentscript` 放到 `~/.local/bin`，再运行 `~/.local/bin/agentscript skill install`。
+   - `agentscript_<version>_amd64.deb` / `agentscript_<version>_arm64.deb`（GNU 版）：只安装 `/usr/bin/agentscript`，不带 skill、不装服务、不改 PATH；装完运行一次 `agentscript skill install`。
+   - Arch 系用户可用 [`packaging/aur/PKGBUILD`](packaging/aur/PKGBUILD)（`makepkg -si`）构建安装；安装或升级后运行 `agentscript skill install`。
+2. 配对一次，以后升级：
+
+   ```bash
+   ~/.local/bin/agentscript pair       # .deb 或 AUR 安装：agentscript pair
+   ~/.local/bin/agentscript upgrade    # 目录可写时就地替换；.deb/AUR 用户请用包管理器升级
+   ```
+
+   `upgrade` 按 `SHA256SUMS`/`latest.json` 校验 SHA-256、停止正在运行的守护进程、原子替换二进制并刷新托管 skill；若安装目录不可写（例如 `.deb` 装的 `/usr/bin`），会明确返回包管理器升级指引。
+
+#### 暂不支持的平台
+
+官方包只覆盖 Windows x64、macOS Apple Silicon 与 Linux x64/arm64。其余组合（Intel Mac、Windows on ARM、32 位 x86、ChromeOS、Android、BSD）没有官方安装包：可用 Rust [从源码构建](#从源码构建)（`cargo install --git https://github.com/libook/agentscript --tag vX.Y.Z --locked agentscript`）；扩展的状态区会提示暂无官方安装包并链到项目主页。WSL2 不是单独目标：请在 WSL 发行版内安装 Linux 版；运行在 WSLg 里的浏览器直接连本机，Windows 上的浏览器可经 WSL2 的 localhost 转发连到宿主（扩展按 Windows 显示安装引导，命令与路径以本页为准）。
+
+### 从 Agent skill 来
+
+如果你是从 skill 分发平台或本仓库拿到 [`skills/agentscript`](skills/agentscript/SKILL.md)，直接交给你的 Agent——skill 就是入口，不只是参考资料。`SKILL.md` 会引导 Agent：
+
+1. 发现宿主缺失（`HOST_NOT_INSTALLED`，退出码 2）时，**先征得你同意**，再按平台运行自带的安装脚本：Windows 用 `scripts/install.ps1`，macOS/Linux 用 `sh scripts/install.sh`。
+2. 用 `agentscript status` 检查；若没有已配对的浏览器（`needs_pairing` 或 `list` 为空），引导你安装扩展：Firefox 走 [Firefox Add-ons](https://addons.mozilla.org/addon/agentscript/)；Chrome/Edge 见[从零开始](#从零开始)。
+3. 运行 `agentscript pair` 并把链接交给你，在浏览器里点「确认连接」。
+4. 之后即可调用与编写能力。
+
+Skill 不需要剪贴板或手工复制：CLI 内嵌了 skill。`agentscript skill install` 会写入/更新 `~/.agents/skills/agentscript`（幂等；目标目录若是无关的非空目录会拒绝覆盖，除非显式传 `--force`）。Release 另附 `agentscript-skill.tar.gz`（解压得到 `agentscript/` 目录），供 skill 分发平台或手动安装使用。每次升级 CLI 后重新运行 `agentscript skill install`——`agentscript upgrade` 已会自动刷新已有的托管副本。
+
+### 已经用包管理器安装了 CLI
+
+1. 运行 `agentscript skill install`，安装或更新该 CLI 发布版内嵌的 skill（幂等；`--force` 可覆盖非 AgentScript 内容）。如果包管理器不会自动执行，每次升级 CLI 后跑一次即可；`install.sh --skill-only` 与 `~/.local/bin/agentscript upgrade` 做的是同一件事。
+2. 安装浏览器扩展：Firefox 走 [Firefox Add-ons](https://addons.mozilla.org/addon/agentscript/)（已签名）；Chrome/Edge 从 Releases 取 zip（见[从零开始](#从零开始)）。
+3. 配对一次：运行 `agentscript pair`（或点扩展状态区里复制出的带完整路径的配对命令）。
+
+### 从零开始
+
+按顺序四步；本页其余内容都以此为前提：
+
+1. **安装浏览器扩展**
+   - **Firefox（136+）**：从 [Firefox Add-ons](https://addons.mozilla.org/addon/agentscript/) 安装已签名扩展，更新随 AMO 自动下发；如弹出提示请允许「用户脚本」。
+   - **Chrome / Edge（135+）**：Chrome Web Store 正在审核中。上架前可从 [GitHub Releases](https://github.com/libook/agentscript/releases/latest) 下载 `agentscript-extension-chrome-X.Y.Z.zip` 解压，打开 `chrome://extensions` → 开启开发者模式 →「加载已解压的扩展程序」→ 选择解压出的目录。Chrome/Edge 138+ 还需在扩展详情页开启「允许用户脚本」。
+   - 每个 Release 也附带 `agentscript-extension-firefox-X.Y.Z.xpi`，它是**未签名**包，只适合 `about:debugging`「临时载入附加组件」或离线构建使用——Firefox 日常使用请优先安装 AMO 版本。
+2. **安装 CLI 与 skill**：按系统看 [Windows](#windows-安装) · [macOS](#macos-安装) · [Linux](#linux-安装)，或让[从 Agent skill 来](#从-agent-skill-来)的 Agent 在征得你同意后完成。
+3. **配对（一次）**：用你系统章节里的完整路径运行 `pair` 命令（或直接点扩展状态区里的复制按钮），在装有扩展的浏览器中打开输出的链接（5 分钟内有效）并点「确认连接」。不需要注册账号，凭据只保存在你的电脑上。
+4. **添加脚本（能力）**：点击工具栏的 AgentScript 图标打开选项页，选择 `.agent.js` 文件或粘贴源码；也可以打开 URL 路径以 `.agent.js` 结尾的页面（或粘贴脚本 URL），通过安装横幅导入。每个脚本都必须由你批准：批准卡片会展示站点范围、排除的站点、允许的 HTTP 方法与完整代码；覆盖现有脚本时还会显示逐行 diff。
+
+- **版本兼容**：扩展与 CLI 随同一版本发布，主/次版本必须一致（当前都是 `0.7.x`）；从 GitHub 下载的产物可按 `SHA256SUMS` 校验。
+- **升级**：宿主不做后台自动更新。先 `agentscript upgrade --check`（或带完整路径）检查，再 `agentscript upgrade`：Windows x64 静默运行安装器，macOS/Linux 在安装目录可写时就地替换二进制，`.deb`/AUR 用户请用包管理器升级。`agentscript --version` 查看当前宿主版本。
 
 ## 为什么选择 AgentScript
 
@@ -85,7 +154,8 @@ agentscript pair
 | `agentscript pair` / `unpair <name>` | 生成配对链接 / 撤销配对 |
 | `agentscript status` | 执行器连接与队列状态（不自动拉起宿主） |
 | `agentscript tasks` / `cancel <id...>` / `cancel --queued` | 查看与取消调用、清空排队项（不自动拉起宿主） |
-| `agentscript upgrade [--check]` | 检查或安装宿主更新（Windows x64 自动安装） |
+| `agentscript upgrade [--check]` | 检查或安装宿主更新（Windows x64、macOS 与目录可写的 Linux 就地替换） |
+| `agentscript skill install [--force]` | 把内嵌的 AgentScript skill 安装或更新到 `~/.agents/skills/agentscript` |
 | `agentscript --version` | 输出当前宿主版本 |
 | `agentscript stop` | 停止宿主守护进程（下次实际调用会自动拉起） |
 
@@ -110,12 +180,12 @@ agentscript pair
 
 - 下方[从源码构建](#从源码构建)与[写一个能力](#写一个能力)
 - [参与贡献](CONTRIBUTING.zh-CN.md) · [English](CONTRIBUTING.md)、[维护者](MAINTAINERS.md)、[开发约定](AGENTS.md) 与 [`docs/agents/`](docs/agents/)（测试规则、发版检查清单见 [releasing.md](docs/agents/releasing.md)）
-- [架构决策记录](docs/adr/)：ADR-0001 ～ ADR-0026（代码与调用分离、配对通道、临时页、CSP 安全解析、批准为事件、版本兼容、取消调用、网络权限、Rust 宿主重写、宿主分发与安装布局等）
+- [架构决策记录](docs/adr/)：ADR-0001 ～ ADR-0027（代码与调用分离、配对通道、临时页、CSP 安全解析、批准为事件、版本兼容、取消调用、网络权限、Rust 宿主重写、宿主分发与安装布局等）
 - [第三方软件声明](THIRD_PARTY_NOTICES.md)、[CHANGELOG](CHANGELOG.md)
 
 ## 从源码构建
 
-日常使用请直接按上方步骤从扩展商店与 CLI 安装包安装。以下命令均在**源码根目录**执行（宿主需要 Rust stable，扩展需要 Node.js 22+）：
+日常使用请直接按上方按入口分区的步骤安装。以下命令均在**源码根目录**执行（宿主需要 Rust stable，扩展需要 Node.js 22+）：
 
 ```bash
 npm install

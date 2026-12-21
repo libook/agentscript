@@ -28,14 +28,42 @@ const $ = (id) => document.getElementById(id);
 const t = (key, subs) => i18n.t(key, subs);
 
 const LOG_PAGE = 200;
-const PAIR_URL = 'http://127.0.0.1:19420/pair';
-// ADR-0026：首期只发布 Windows x64 安装包，扩展本身不下载、不安装宿主。
-// 其他系统先指向发布页，由发布页说明当前受支持平台与源码安装方式。
-const RELEASES_PAGE = 'https://github.com/libook/agentscript/releases/latest';
-const WINDOWS_INSTALLER = `${RELEASES_PAGE}/download/agentscript-windows-x64-setup.exe`;
+// ADR-0027：宿主已发布 Windows x64、macOS Apple Silicon 与 Linux x64/arm64。
+// 扩展不下载、不安装宿主，也不内置安装命令；状态区按当前系统把用户带到 README 对应入口章节，
+// 由 README 说明 install.sh/.deb/安装器与 `agentscript skill install`。
+const REPO_URL = 'https://github.com/libook/agentscript';
+const RELEASES_PAGE = `${REPO_URL}/releases/latest`;
+const README_BASE = {
+  zh_CN: `${REPO_URL}/blob/master/README.zh-CN.md`,
+  en: `${REPO_URL}/blob/master/README.md`,
+};
+// README 实际小标题的 GitHub 锚点（小写、空格换连字符）。中文锚点用 \u 转义写出：
+// 界面代码里不允许出现硬编码中文（locales 测试），而 README.zh-CN.md 的标题是中文。
+const README_ANCHORS = {
+  zh_CN: {
+    windows: 'windows-\u5b89\u88c5',
+    macos: 'macos-\u5b89\u88c5',
+    linux: 'linux-\u5b89\u88c5',
+    unsupported: '\u6682\u4e0d\u652f\u6301\u7684\u5e73\u53f0',
+  },
+  en: { windows: 'windows-install', macos: 'macos-install', linux: 'linux-install', unsupported: 'unsupported-platforms' },
+};
 // 设置页底部外链：隐私政策按当前界面语言指向仓库中的对应版本文档
 const PRIVACY_ZH_URL = 'https://github.com/libook/agentscript/blob/master/PRIVACY.zh-CN.md';
 const PRIVACY_EN_URL = 'https://github.com/libook/agentscript/blob/master/PRIVACY.md';
+
+const OS_LABELS = {
+  win: 'Windows',
+  mac: 'macOS',
+  linux: 'Linux',
+  cros: 'ChromeOS',
+  android: 'Android',
+  openbsd: 'OpenBSD',
+  fuchsia: 'Fuchsia',
+};
+const ARCH_LABELS = { 'x86-64': 'x64', 'x86-32': 'x86', arm: 'arm' };
+// 当前系统与对外命令前缀（由 detectHostPlatform 在启动时填好；状态重绘是同步的，因此缓存）。
+let hostPlatform = { key: null, label: 'unknown', prefix: 'agentscript' };
 
 let i18n;
 let lastStatus = null;      // { state, queue, executor }
@@ -156,12 +184,45 @@ for (const name of TABS) {
 
 // ---------- 状态区 ----------
 
-function detectHostPlatform() {
-  const ua = `${navigator.userAgentData?.platform ?? ''} ${navigator.platform ?? ''} ${navigator.userAgent ?? ''}`.toLowerCase();
-  if (ua.includes('win')) return 'windows';
-  if (ua.includes('mac') || ua.includes('iphone') || ua.includes('ipad')) return 'macos';
-  if (ua.includes('linux') || ua.includes('x11')) return 'linux';
-  return 'unknown';
+// 浏览器平台识别（ADR-0027）：优先用 runtime.getPlatformInfo()（Chrome/Firefox 均支持、无需权限），
+// 拿不到时退回 UA 嗅探。只区分能给出安装说明的平台；其余标为不支持。
+function describePlatform(os, arch) {
+  const osLabel = OS_LABELS[os] ?? (os || 'unknown');
+  const archLabel = ARCH_LABELS[arch] ?? arch;
+  const label = archLabel ? `${osLabel} ${archLabel}` : osLabel;
+  const supported = (os === 'win' && arch === 'x86-64')
+    || (os === 'mac' && arch === 'arm64')
+    || (os === 'linux' && (arch === 'x86-64' || arch === 'arm64'));
+  const key = !supported ? null : os === 'win' ? 'windows' : os === 'mac' ? 'macos' : 'linux';
+  // 人工命令给完整路径：用户按 README 安装后 PATH 里通常还没有 host（安装器/install.sh 不改 PATH）。
+  const prefix = key === 'windows'
+    ? '& "$env:LOCALAPPDATA\\Programs\\AgentScript\\agentscript.exe"'
+    : key ? '~/.local/bin/agentscript' : 'agentscript';
+  return { key, label, prefix };
+}
+
+async function detectHostPlatform() {
+  let os = '';
+  let arch = '';
+  try {
+    const info = await api.runtime.getPlatformInfo();
+    os = info?.os ?? '';
+    arch = info?.arch ?? '';
+  } catch { /* 退回 UA 嗅探 */ }
+  if (!os) {
+    const ua = `${navigator.userAgentData?.platform ?? ''} ${navigator.platform ?? ''} ${navigator.userAgent ?? ''}`.toLowerCase();
+    if (ua.includes('win')) os = 'win';
+    else if (ua.includes('mac') || ua.includes('iphone') || ua.includes('ipad')) os = 'mac';
+    else if (ua.includes('cros')) os = 'cros';
+    else if (ua.includes('linux') || ua.includes('x11')) os = 'linux';
+  }
+  return describePlatform(os, arch);
+}
+
+function docsUrl(anchorKey) {
+  const lang = i18n.lang === 'zh_CN' ? 'zh_CN' : 'en';
+  const anchor = README_ANCHORS[lang][anchorKey];
+  return anchor ? `${README_BASE[lang]}#${anchor}` : README_BASE[lang];
 }
 
 async function refreshStatus() {
@@ -197,17 +258,20 @@ function renderStatus() {
   // 按钮是复用的 DOM 节点，重绘时必须把上一轮的禁用态清掉，否则重连过后按钮永久变灰
   primary.disabled = secondary.disabled = false;
 
-  // 宿主不可达（未安装或未运行时扩展无法区分）时展示按当前系统的安装入口与三步说明。
+  // 宿主不可达（未安装或未运行时扩展无法区分）时展示安装引导与三步说明。
+  // 支持平台给 README 对应章节（含该平台的安装步骤）；不支持的平台给项目主页。
   // connecting 也保持显示，否则自动重连每几秒一轮会让引导反复出现、消失。
   const guide = ['idle', 'connecting', 'offline_wait', 'host_stopped'].includes(s.state);
   $('installGuide').hidden = !guide;
   if (guide) {
-    const windows = detectHostPlatform() === 'windows';
-    $('installStep1').textContent = t(windows ? 'status_install_step1_windows' : 'status_install_step1_source');
-    const download = $('statusDownload');
-    download.hidden = false;
-    download.textContent = t(windows ? 'status_install_download_windows' : 'status_install_download_releases');
-    download.onclick = () => api.tabs.create({ url: windows ? WINDOWS_INSTALLER : RELEASES_PAGE });
+    const supported = hostPlatform.key !== null;
+    $('installStep1').textContent = t(supported ? 'status_install_step1' : 'status_install_unsupported', {
+      platform: hostPlatform.label,
+    });
+    const docs = $('statusDownload');
+    docs.hidden = false;
+    docs.textContent = t(supported ? 'status_install_download_guide' : 'status_install_download_project');
+    docs.onclick = () => api.tabs.create({ url: supported ? docsUrl(hostPlatform.key) : REPO_URL });
   }
 
   const reconnect = async (ev) => {
@@ -229,7 +293,6 @@ function renderStatus() {
     renderStatus();                       // 收掉禁用态，并在状态行写一句重试结果
     if (hadFocus && document.activeElement !== btn) btn.focus({ preventScroll: true });
   };
-  const openPair = () => api.tabs.create({ url: PAIR_URL });
   // 「配对管理」是导航型按钮，不是动作型：它把人带到设置页的那一节。
   // 已经在设置页时 selectTab 是空操作，用户会以为按钮坏了——所以要滚过去并聚焦。
   // 光靠滚动不够：页面不长时滚动幅度很小，看不出"页面动过"；而 focus() 在鼠标点击后
@@ -245,13 +308,17 @@ function renderStatus() {
     locatedTimer = setTimeout(() => section.classList.remove('located'), 1400);
     $('openPair')?.focus();
   };
-  const copyCmd = async () => {
-    try { await navigator.clipboard.writeText('agentscript status'); } catch { /* 剪贴板不可用时照样给提示，用户可自行复制 */ }
+  const copyText = async (text) => {
+    try { await navigator.clipboard.writeText(text); } catch { /* 剪贴板不可用时照样给提示，用户可自行复制 */ }
     copiedAt = Date.now();
     renderStatus();
     clearTimeout(copyTimer);
     copyTimer = setTimeout(() => { copiedAt = 0; renderStatus(); }, COPIED_NOTE_MS);
   };
+  const statusCommand = `${hostPlatform.prefix} status`;
+  const pairCommand = `${hostPlatform.prefix} pair`;
+  const copyCmd = () => copyText(statusCommand);
+  const copyPairCmd = () => copyText(pairCommand);
   // 「正在进行一次连接尝试」：自动重连的 connecting、或刚点完重新连接的这几百毫秒。
   // 两者都该让按钮变灰，否则用户会以为"它明明闲着，我再点一下"。
   const busy = reconnecting || s.state === 'connecting';
@@ -274,7 +341,7 @@ function renderStatus() {
     secondary.disabled = busy;
     secondary.onclick = reconnect;
     hint.hidden = false;
-    hint.textContent = t('status_hint_offline');
+    hint.textContent = t('status_hint_offline', { command: statusCommand });
   } else if (s.state === 'incompatible') {
     // 凭据仍有效：不显示配对按钮，只保留手动重试；提示写明双方版本与规则
     primary.hidden = false;
@@ -287,11 +354,13 @@ function renderStatus() {
       hostVersion: s.hostVersion || '—',
     });
   } else if (s.state === 'needs_pairing' || s.state === 'rejected') {
+    // 没有配对令牌时 /pair 页面只会提示「链接中没有配对令牌」——死路。
+    // 改为给出带完整路径的 pair 命令：宿主会生成带令牌的链接，用户打开后点「确认连接」。
     primary.hidden = false;
-    primary.textContent = t('action_open_pair');
-    primary.onclick = openPair;
+    primary.textContent = copiedAt ? t('action_copied') : t('action_copy_pair_cmd');
+    primary.onclick = copyPairCmd;
     hint.hidden = false;
-    hint.textContent = t('status_hint_pairing');
+    hint.textContent = t('status_hint_pairing', { command: pairCommand });
   } else {
     // 只剩 background_unavailable：后台都不可用了，谈不上宿主在不在，不要给误导性的提示
     primary.hidden = false;
@@ -1405,8 +1474,15 @@ $('uiLang').addEventListener('change', async () => {
   api.runtime.sendMessage({ type: 'ui_lang', pref }).catch(() => {});
 });
 
-$('openPair').addEventListener('click', () => api.tabs.create({ url: PAIR_URL }));
-$('emptyPair').addEventListener('click', () => api.tabs.create({ url: PAIR_URL }));
+// 重新配对同样走带完整路径的 pair 命令：/pair 没有令牌时打不开，复制命令由宿主生成带令牌链接。
+for (const [id, restoreKey] of [['openPair', 'settings_pair_copy'], ['emptyPair', 'action_copy_pair_cmd']]) {
+  $(id).addEventListener('click', async () => {
+    const cmd = `${hostPlatform.prefix} pair`;
+    try { await navigator.clipboard.writeText(cmd); } catch { return; }
+    $(id).textContent = t('action_copied');
+    setTimeout(() => { $(id).textContent = t(restoreKey); }, 1500);
+  });
+}
 
 // 空状态第 2 步的"从链接"：直接在新标签页打开脚本地址，扩展会在那一页出安装横幅
 //（ADR-0009）。这里只负责打开——能不能装由横幅说了算，地址不像脚本就是静默。
@@ -1644,6 +1720,9 @@ window.addEventListener('beforeunload', (e) => {
   $('aboutVersion').textContent = t('settings_about_version', { version });
 
   await checkSetup();
+  // 先识别平台再首帧渲染：状态区引导与空状态命令都要按当前系统给完整路径。
+  hostPlatform = await detectHostPlatform();
+  $('emptyCmd').textContent = `${hostPlatform.prefix} list`;
   const legacyResetAt = await store.takeLegacyResetNotice();
   if (legacyResetAt) showNotice(t('install_legacy_reset'));
   // 先拿状态再渲染脚本：空状态第 1 步要不要打勾看的正是状态，反过来的话首帧会闪一下

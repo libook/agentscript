@@ -123,4 +123,20 @@ fn host_and_extension_versions_are_synced_and_three_part() {
     );
 
     assert_lock_versions(first);
+
+    // ADR-0027：AUR 打包模板的 pkgver 与 source 中的 tag 也要随发版同步。
+    let pkgbuild = fs::read_to_string(root().join("packaging/aur/PKGBUILD")).expect("读取 PKGBUILD 失败");
+    assert!(
+        pkgbuild.contains(&format!("pkgver={first}")),
+        "packaging/aur/PKGBUILD 的 pkgver 未同步为 {first}"
+    );
+    assert!(
+        pkgbuild.contains("/tags/v$pkgver.tar.gz"),
+        "packaging/aur/PKGBUILD 的 source tag 应跟随 $pkgver"
+    );
+    let srcinfo = fs::read_to_string(root().join("packaging/aur/.SRCINFO")).expect("读取 .SRCINFO 失败");
+    assert!(
+        srcinfo.contains(&format!("pkgver = {first}")) && srcinfo.contains(&format!("/tags/v{first}.tar.gz")),
+        "packaging/aur/.SRCINFO 未同步为 {first}"
+    );
 }

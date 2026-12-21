@@ -35,7 +35,7 @@ function Invoke-Install {
   if ($PSVersionTable.PSEdition -eq 'Desktop' -or $IsWindows) {
     # Windows
   } else {
-    throw 'scripts/install.ps1 目前只支持 Windows；macOS/Linux 请使用 Cargo 安装或等待官方安装包。'
+    throw 'scripts/install.ps1 只支持 Windows；macOS/Linux 请改用 scripts/install.sh（sh scripts/install.sh）。'
   }
   if (-not [Environment]::Is64BitOperatingSystem) {
     throw '目前只提供 Windows x64 安装器，当前系统不是 64 位 Windows。'
@@ -80,7 +80,7 @@ function Invoke-Install {
 
     Write-Info '即将运行安装器。'
     Write-Info '如果 Windows SmartScreen 提示「Windows 已保护你的电脑」，请点「更多信息」再选「仍要运行」。'
-    Write-Info '安装器会默认安装到当前用户目录（无需管理员权限），并默认勾选把 AgentScript skill 放到 ~/.agents/skills/agentscript（不覆盖已有同名目录）。'
+    Write-Info '安装器会默认安装到当前用户目录（无需管理员权限），并默认执行 agentscript skill install 把 AgentScript skill 安装或更新到 ~/.agents/skills/agentscript（不覆盖无关目录）。'
     $proc = Start-Process -FilePath $installerPath -Wait -PassThru
     if ($proc.ExitCode -ne 0) {
       throw "安装器退出码 $($proc.ExitCode)，安装可能未完成。"

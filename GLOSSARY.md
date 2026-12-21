@@ -59,19 +59,27 @@ _Avoid_: 目标页面, 路径
 _Avoid_: Agent 端, 桌面端, 服务端
 
 **宿主安装器（Host Installer）**:
-把宿主二进制安装到操作系统标准位置，并可选为通用用户技能目录放置 AgentScript skill 的安装程序；它是宿主的正式分发载体。
+把宿主二进制安装到操作系统标准位置的分发载体：Windows x64 是 Inno Setup 安装包（`agentscript-windows-x64-setup.exe`），macOS Apple Silicon 与 Linux x64/arm64 是 `install.sh`（下载对应 `tar.gz` 并安装）以及 Linux GNU 版的 `.deb`；安装器可执行 `agentscript skill install` 刷新内嵌 skill。它是宿主的正式分发载体。
 _Avoid_: 安装脚本, 引导器, 下载器
 
 **标准安装位置（Standard Install Location）**:
-由各平台操作系统或包管理器惯例决定的宿主二进制安装位置（含 Cargo 的 `~/.cargo/bin`、`%USERPROFILE%\.cargo\bin` 回退）。解析脚本按固定表查找这些位置，因此不需要 PATH 或额外配置；它不同于项目自行约定的目录。
+由各平台操作系统或包管理器惯例决定的宿主二进制安装位置：Windows 的 `%LOCALAPPDATA%\Programs\AgentScript`、macOS/Linux 由 `install.sh` 落到的 `~/.local/bin`、Linux `.deb` 的 `/usr/bin`，以及 `/usr/local/bin`、macOS Homebrew 目录和 Cargo 的 `~/.cargo/bin`、`%USERPROFILE%\.cargo\bin` 回退。解析脚本按固定表查找这些位置，因此不需要 PATH 或额外配置；它不同于项目自行约定的目录。
 _Avoid_: 默认安装目录, 自定义安装路径
 
 **解析脚本（Resolver）**:
-skill 目录内用于定位并调用宿主的一段纯文本脚本。它不下载、不安装、不升级宿主；找不到宿主时返回面向用户的安装指引。
+skill 目录内用于定位并调用宿主的一段纯文本脚本。它不下载、不安装、不升级宿主；找不到宿主时返回面向用户的安装指引（Windows 指向 `install.ps1` 与安装器，macOS/Linux 指向 `install.sh` 与发行包）。
 _Avoid_: 启动器, 包装脚本, bootstrap 脚本
 
+**内嵌 skill（Embedded Skill）**:
+编译进宿主二进制的 AgentScript skill 副本（`skills/agentscript/` 的全部文件）。用户或 Agent 用 `agentscript skill install` 把它写入或更新到托管 skill 目录；Windows 安装器、`install.sh` 与升级成功后的宿主都会调用这一命令。Release 另附的 `agentscript-skill.tar.gz` 是同一份内容的独立压缩包，不参与安装链路。
+_Avoid_: 内置插件, 捆绑技能
+
+**托管 skill 目录（Managed Skill Directory）**:
+宿主默认写入 skill 的位置 `~/.agents/skills/agentscript`。宿主只覆盖自己管理的副本（`SKILL.md` 的 `name: agentscript` 或含解析脚本等标志文件）；目标是非 AgentScript 的非空目录时默认拒绝，需显式 `--force`。
+_Avoid_: 技能缓存, 安装副本
+
 **升级子命令（agentscript upgrade）**:
-宿主唯一显式的自升级入口：读取发布元数据比较版本，下载并按 `SHA256SUMS` 校验安装器后停止旧守护进程、启动静默安装并立即返回；不做后台自动更新。
+宿主唯一显式的自升级入口：读取发布元数据（`latest.json` v2）比较版本，按编译目标选择产物并核对 `SHA256SUMS`：Windows 下载安装器后停止旧守护进程、静默启动并立即返回；macOS/Linux 停止旧宿主后原子替换当前二进制。成功后刷新已有的托管 skill；不做后台自动更新。
 _Avoid_: 自动更新, 后台升级
 
 **执行器（Executor）**:

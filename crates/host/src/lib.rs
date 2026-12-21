@@ -4,6 +4,7 @@ pub mod daemon_main;
 pub mod paths;
 pub mod protocol;
 pub mod script;
+pub mod skill;
 pub mod state;
 pub mod upgrade;
 pub mod util;

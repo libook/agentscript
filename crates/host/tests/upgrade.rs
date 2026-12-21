@@ -1,14 +1,14 @@
 // agentscript upgrade 的端到端测试：本地 mock 下载源（AGENTSCRIPT_DOWNLOAD_BASE）驱动真实 CLI，
-// 注入式 stop/launch 覆盖成功路径；所有用例都不真正启动安装器、不拉起宿主。
+// 注入式 stop/launch 覆盖成功路径；所有用例都不真正启动安装器、不替换真实可执行文件、不拉起宿主。
 use agentscript::protocol::HOST_VERSION;
-use agentscript::upgrade::{self, Options, INSTALLER_NAME};
+use agentscript::upgrade::{self, Artifact, Options, ReleaseInfo};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -20,12 +20,29 @@ fn sha256_hex(bytes: &[u8]) -> String {
     hasher.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn latest_json(version: &str, sha256: &str) -> Vec<u8> {
+fn artifact_file() -> String {
+    let key = upgrade::current_artifact_key().expect("测试只应在受支持平台上运行");
+    if key == "windows-x64" {
+        upgrade::WINDOWS_INSTALLER_NAME.to_string()
+    } else {
+        format!("agentscript-{key}.tar.gz")
+    }
+}
+
+fn latest_json_for(version: &str, sha256: &str) -> Vec<u8> {
+    let key = upgrade::current_artifact_key().expect("测试只应在受支持平台上运行");
+    let file = artifact_file();
+    let mut artifacts = BTreeMap::new();
+    artifacts.insert(key.to_string(), json!({"file": file, "sha256": sha256}));
+    if cfg!(target_os = "linux") {
+        let deb_key = if cfg!(target_arch = "aarch64") { "linux-arm64-deb" } else { "linux-x64-deb" };
+        artifacts.insert(deb_key.to_string(), json!({"file": format!("agentscript_{version}_amd64.deb"), "sha256": "b".repeat(64)}));
+    }
     json!({
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "version": version,
         "tag": format!("v{version}"),
-        "assets": {"windows-x64": {"installer": INSTALLER_NAME, "sha256": sha256}},
+        "artifacts": artifacts,
     })
     .to_string()
     .into_bytes()
@@ -76,18 +93,16 @@ fn start_server(routes: HashMap<String, Vec<u8>>) -> String {
     format!("http://127.0.0.1:{port}")
 }
 
-fn routes_for(version: &str, installer_bytes: &[u8]) -> HashMap<String, Vec<u8>> {
-    let hash = sha256_hex(installer_bytes);
+fn routes_for(version: &str, artifact_bytes: &[u8]) -> HashMap<String, Vec<u8>> {
+    let hash = sha256_hex(artifact_bytes);
+    let file = artifact_file();
     let mut routes = HashMap::new();
-    routes.insert("/latest.json".to_string(), latest_json(version, &hash));
+    routes.insert("/latest.json".to_string(), latest_json_for(version, &hash));
     routes.insert(
         "/SHA256SUMS".to_string(),
-        sums_text(&[(INSTALLER_NAME, &hash)]),
+        sums_text(&[(&file, &hash)]),
     );
-    routes.insert(
-        format!("/{INSTALLER_NAME}"),
-        installer_bytes.to_vec(),
-    );
+    routes.insert(format!("/{file}"), artifact_bytes.to_vec());
     routes
 }
 
@@ -114,7 +129,7 @@ struct CliOutcome {
     stderr: String,
 }
 
-fn run_cli(args: &[&str], state_dir: &PathBuf, port: u16, download_base: &str) -> CliOutcome {
+fn run_cli(args: &[&str], state_dir: &Path, port: u16, download_base: &str) -> CliOutcome {
     let mut command = Command::new(env!("CARGO_BIN_EXE_agentscript"));
     command
         .args(args)
@@ -159,7 +174,8 @@ fn run_cli(args: &[&str], state_dir: &PathBuf, port: u16, download_base: &str) -
     }
 }
 
-fn daemon_pid_alive(state_dir: &PathBuf) -> bool {    let Ok(text) = fs::read_to_string(state_dir.join("daemon.pid")) else {
+fn daemon_pid_alive(state_dir: &Path) -> bool {
+    let Ok(text) = fs::read_to_string(state_dir.join("daemon.pid")) else {
         return false;
     };
     let Ok(pid) = text.trim().parse::<u32>() else {
@@ -186,13 +202,12 @@ fn daemon_pid_alive(state_dir: &PathBuf) -> bool {    let Ok(text) = fs::read_to
 }
 
 #[test]
-fn cli_upgrade_check_and_error_paths_do_not_start_host_or_launch_installer() {
+fn invalid_latest_schema_is_rejected() {
     let state_dir = unique_dir("state");
     let port = free_port();
 
     // 同版本：--check 与不带参数都返回 upToDate；不拉起宿主（upgrade 不得自动启动）
-    let same_server = start_server(routes_for(HOST_VERSION, b"same-installer"));
-    // 尾部斜杠不应影响地址拼接
+    let same_server = start_server(routes_for(HOST_VERSION, b"same-artifact"));
     let base = format!("{}/", same_server);
     for args in [vec!["upgrade", "--check"], vec!["upgrade"]] {
         let out = run_cli(&args, &state_dir, port, &base);
@@ -204,12 +219,13 @@ fn cli_upgrade_check_and_error_paths_do_not_start_host_or_launch_installer() {
         assert_eq!(out.json["result"]["tag"], format!("v{HOST_VERSION}"));
         assert_eq!(out.json["result"]["upToDate"], true);
         assert_eq!(out.json["result"]["installerStarted"], false);
+        assert_eq!(out.json["result"]["updated"], false);
         assert!(out.json["result"].get("note").is_none());
         assert!(!state_dir.join("daemon.pid").exists(), "upgrade 不得拉起宿主");
     }
 
-    // 有新版本（9.9.9 保证大于当前版本）：--check 只返回信息，不下载安装器、不启动安装器
-    let newer_server = start_server(routes_for("9.9.9", b"new-installer"));
+    // 有新版本（9.9.9 保证大于当前版本）：--check 只返回信息，不下载升级包、不启动安装器
+    let newer_server = start_server(routes_for("9.9.9", b"new-artifact"));
     let check = run_cli(&["upgrade", "--check"], &state_dir, port, &newer_server);
     assert_eq!(check.code, 0, "{}", check.json);
     assert_eq!(check.json["result"]["currentVersion"], HOST_VERSION);
@@ -217,20 +233,19 @@ fn cli_upgrade_check_and_error_paths_do_not_start_host_or_launch_installer() {
     assert_eq!(check.json["result"]["tag"], "v9.9.9");
     assert_eq!(check.json["result"]["upToDate"], false);
     assert_eq!(check.json["result"]["installerStarted"], false);
+    assert_eq!(check.json["result"]["updated"], false);
     assert!(!state_dir.join("daemon.pid").exists(), "upgrade --check 不得拉起宿主");
 
-    // 校验和不匹配：下载后校验失败，退出码 2（SYSTEM），不启动安装器
-    let expected = sha256_hex(b"expected-installer");
+    // 校验和不匹配：下载后校验失败，退出码 2（SYSTEM），不执行升级
+    let expected = sha256_hex(b"expected-artifact");
+    let file = artifact_file();
     let mut mismatch_routes = HashMap::new();
-    mismatch_routes.insert("/latest.json".to_string(), latest_json("9.9.9", &expected));
+    mismatch_routes.insert("/latest.json".to_string(), latest_json_for("9.9.9", &expected));
     mismatch_routes.insert(
         "/SHA256SUMS".to_string(),
-        sums_text(&[(INSTALLER_NAME, &expected)]),
+        sums_text(&[(&file, &expected)]),
     );
-    mismatch_routes.insert(
-        format!("/{INSTALLER_NAME}"),
-        b"tampered-installer".to_vec(),
-    );
+    mismatch_routes.insert(format!("/{file}"), b"tampered-artifact".to_vec());
     let mismatch_server = start_server(mismatch_routes);
     let mismatch = run_cli(&["upgrade"], &state_dir, port, &mismatch_server);
     assert_eq!(mismatch.code, 2, "{}", mismatch.json);
@@ -239,30 +254,30 @@ fn cli_upgrade_check_and_error_paths_do_not_start_host_or_launch_installer() {
     assert_eq!(mismatch.json["error"]["code"], "SYSTEM");
     let message = mismatch.json["error"]["message"].as_str().unwrap();
     assert!(message.contains("SHA-256 校验失败"), "{message}");
-    assert!(message.contains("未运行安装器"), "{message}");
+    assert!(message.contains("未执行升级"), "{message}");
 
-    // latest.json 与 SHA256SUMS 不一致：同样在启动安装器前拒绝
+    // latest.json 与 SHA256SUMS 不一致：同样在启动升级前拒绝
     let mut disagree_routes = HashMap::new();
-    disagree_routes.insert("/latest.json".to_string(), latest_json("9.9.9", &expected));
+    disagree_routes.insert("/latest.json".to_string(), latest_json_for("9.9.9", &expected));
     disagree_routes.insert(
         "/SHA256SUMS".to_string(),
-        sums_text(&[(INSTALLER_NAME, &sha256_hex(b"other"))]),
+        sums_text(&[(&file, &sha256_hex(b"other"))]),
     );
-    disagree_routes.insert(format!("/{INSTALLER_NAME}"), b"whatever".to_vec());
+    disagree_routes.insert(format!("/{file}"), b"whatever".to_vec());
     let disagree_server = start_server(disagree_routes);
     let disagree = run_cli(&["upgrade"], &state_dir, port, &disagree_server);
     assert_eq!(disagree.code, 2, "{}", disagree.json);
     let message = disagree.json["error"]["message"].as_str().unwrap();
     assert!(message.contains("不一致"), "{message}");
 
-    // SHA256SUMS 缺少安装器条目
+    // SHA256SUMS 缺少升级包条目
     let mut missing_sums_routes = HashMap::new();
-    missing_sums_routes.insert("/latest.json".to_string(), latest_json("9.9.9", &expected));
+    missing_sums_routes.insert("/latest.json".to_string(), latest_json_for("9.9.9", &expected));
     missing_sums_routes.insert(
         "/SHA256SUMS".to_string(),
         sums_text(&[("latest.json", &expected)]),
     );
-    missing_sums_routes.insert(format!("/{INSTALLER_NAME}"), b"whatever".to_vec());
+    missing_sums_routes.insert(format!("/{file}"), b"whatever".to_vec());
     let missing_sums_server = start_server(missing_sums_routes);
     let missing_sums = run_cli(&["upgrade"], &state_dir, port, &missing_sums_server);
     assert_eq!(missing_sums.code, 2, "{}", missing_sums.json);
@@ -277,11 +292,11 @@ fn cli_upgrade_check_and_error_paths_do_not_start_host_or_launch_installer() {
     let message = missing_meta.json["error"]["message"].as_str().unwrap();
     assert!(message.contains("latest.json"), "{message}");
 
-    // 元数据不合法：schemaVersion 不受支持
+    // 元数据不合法：旧 schemaVersion 1 不受支持
     let mut bad_meta_routes = HashMap::new();
     bad_meta_routes.insert(
         "/latest.json".to_string(),
-        br#"{"schemaVersion":2,"version":"9.9.9","tag":"v9.9.9"}"#.to_vec(),
+        br#"{"schemaVersion":1,"version":"9.9.9","tag":"v9.9.9","artifacts":{"windows-x64":{"file":"x.exe","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}}"#.to_vec(),
     );
     let bad_meta_server = start_server(bad_meta_routes);
     let bad_meta = run_cli(&["upgrade", "--check"], &state_dir, port, &bad_meta_server);
@@ -304,10 +319,11 @@ fn cli_upgrade_check_and_error_paths_do_not_start_host_or_launch_installer() {
     let _ = fs::remove_dir_all(&state_dir);
 }
 
+// 仅 Windows 跑真实 CLI 升级失败路径：用非 PE 字节作为安装器，CreateProcess 在替换前失败，
+// 可验证「先停止宿主、再启动安装器失败」；macOS/Linux 的 launch 会尝试替换测试二进制，不能走真实路径。
+#[cfg(windows)]
 #[test]
 fn cli_upgrade_stops_running_daemon_and_reports_launch_failure_for_non_executable() {
-    // 先拉起宿主，再用合法元数据 + 非可执行安装器（文本字节）跑 upgrade：
-    // 流程会先停宿主、再尝试启动安装器；Windows 上 CreateProcess 拒绝非 PE 文件，报「启动安装器失败」。
     let state_dir = unique_dir("state-running");
     let port = free_port();
     let list = run_cli(&["list"], &state_dir, port, "http://127.0.0.1:1/");
@@ -321,7 +337,6 @@ fn cli_upgrade_stops_running_daemon_and_reports_launch_failure_for_non_executabl
     assert_eq!(out.json["error"]["code"], "SYSTEM");
     let message = out.json["error"]["message"].as_str().unwrap();
     assert!(message.contains("启动安装器失败"), "{message}");
-    // 升级失败前宿主已被优雅停止，且不会重新拉起
     let deadline = Instant::now() + Duration::from_secs(3);
     while daemon_pid_alive(&state_dir) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
@@ -333,8 +348,9 @@ fn cli_upgrade_stops_running_daemon_and_reports_launch_failure_for_non_executabl
 #[test]
 fn execute_with_injected_stop_and_launch_runs_full_verification_chain() {
     let work_dir = unique_dir("work");
-    let installer_bytes = b"verified-installer-payload";
-    let server = start_server(routes_for("9.9.9", installer_bytes));
+    let artifact_bytes = b"verified-artifact-payload";
+    let server = start_server(routes_for("9.9.9", artifact_bytes));
+    let file = artifact_file();
 
     let stop_calls = Arc::new(AtomicUsize::new(0));
     let launch_calls = Arc::new(AtomicUsize::new(0));
@@ -355,7 +371,7 @@ fn execute_with_injected_stop_and_launch_runs_full_verification_chain() {
     let launch = {
         let launch_calls = launch_calls.clone();
         let captured = captured.clone();
-        move |path: &std::path::Path| {
+        move |path: &Path| {
             launch_calls.fetch_add(1, Ordering::SeqCst);
             let bytes = fs::read(path).map_err(|e| e.to_string())?;
             *captured.lock().unwrap() = Some((path.to_path_buf(), bytes));
@@ -369,27 +385,42 @@ fn execute_with_injected_stop_and_launch_runs_full_verification_chain() {
     assert_eq!(result["latestVersion"], "9.9.9");
     assert_eq!(result["tag"], "v9.9.9");
     assert_eq!(result["upToDate"], false);
-    assert_eq!(result["installerStarted"], true);
-    assert!(result["note"].as_str().unwrap().contains("安装器"));
-    let (path, bytes) = captured.lock().unwrap().clone().expect("未捕获到安装器路径");
-    assert_eq!(path, work_dir.join(INSTALLER_NAME));
-    assert_eq!(bytes, installer_bytes);
+    if cfg!(windows) {
+        assert_eq!(result["installerStarted"], true);
+        assert_eq!(result["updated"], false);
+        assert!(result["note"].as_str().unwrap().contains("安装器"));
+    } else {
+        assert_eq!(result["installerStarted"], false);
+        assert_eq!(result["updated"], true);
+        assert!(result["note"].as_str().unwrap().contains("已更新"));
+    }
+    let (path, bytes) = captured.lock().unwrap().clone().expect("未捕获到升级包路径");
+    assert_eq!(path, work_dir.join(&file));
+    assert_eq!(bytes, artifact_bytes);
 
-    // check_only：只返回可升级信息，不下载安装器文件、不调用 stop/launch
+    // 非 Windows 升级成功后会清理下载包；Windows 保留给已启动的安装器
+    if cfg!(windows) {
+        assert!(work_dir.join(&file).exists());
+    } else {
+        assert!(!work_dir.join(&file).exists());
+    }
+
+    // check_only：只返回可升级信息，不下载升级包文件、不调用 stop/launch
     let check_work = unique_dir("work-check");
     let opts_check = Options {
         download_base: server.clone(),
         check_only: true,
         work_dir: check_work.clone(),
     };
-    let never = |_p: &std::path::Path| -> Result<(), String> {
+    let never = |_p: &Path| -> Result<(), String> {
         panic!("check 模式不应调用 launch");
     };
     let never_stop = || -> Result<(), String> { panic!("check 模式不应调用 stop") };
     let checked = upgrade::execute(&opts_check, &never_stop, &never).expect("check 应成功");
     assert_eq!(checked["upToDate"], false);
     assert_eq!(checked["installerStarted"], false);
-    assert!(!check_work.join(INSTALLER_NAME).exists(), "check 不应下载安装器");
+    assert_eq!(checked["updated"], false);
+    assert!(!check_work.join(&file).exists(), "check 不应下载升级包");
 
     // 本地版本已是最新：不调用 stop/launch
     let same_work = unique_dir("work-same");
@@ -402,8 +433,9 @@ fn execute_with_injected_stop_and_launch_runs_full_verification_chain() {
     let same = upgrade::execute(&opts_same, &never_stop, &never).expect("同版本应成功");
     assert_eq!(same["upToDate"], true);
     assert_eq!(same["installerStarted"], false);
+    assert_eq!(same["updated"], false);
 
-    // stop_host 失败：流程中止、不启动安装器、清理已下载文件
+    // stop_host 失败：流程中止、不启动升级、清理已下载文件
     let stop_fail_work = unique_dir("work-stop-fail");
     let opts_stop_fail = Options {
         download_base: server.clone(),
@@ -413,9 +445,9 @@ fn execute_with_injected_stop_and_launch_runs_full_verification_chain() {
     let fail_stop = || -> Result<(), String> { Err("模拟停止失败".to_string()) };
     let err = upgrade::execute(&opts_stop_fail, &fail_stop, &never).unwrap_err();
     assert!(err.contains("模拟停止失败"), "{err}");
-    assert!(!stop_fail_work.join(INSTALLER_NAME).exists(), "失败后应清理安装器");
+    assert!(!stop_fail_work.join(&file).exists(), "失败后应清理升级包");
 
-    // 启动安装器失败：返回错误并清理
+    // 启动升级失败：返回错误并清理
     let launch_fail_work = unique_dir("work-launch-fail");
     let opts_launch_fail = Options {
         download_base: server,
@@ -423,10 +455,10 @@ fn execute_with_injected_stop_and_launch_runs_full_verification_chain() {
         work_dir: launch_fail_work.clone(),
     };
     let ok_stop = || -> Result<(), String> { Ok(()) };
-    let fail_launch = |_p: &std::path::Path| -> Result<(), String> { Err("模拟启动失败".to_string()) };
+    let fail_launch = |_p: &Path| -> Result<(), String> { Err("模拟启动失败".to_string()) };
     let err = upgrade::execute(&opts_launch_fail, &ok_stop, &fail_launch).unwrap_err();
     assert!(err.contains("模拟启动失败"), "{err}");
-    assert!(!launch_fail_work.join(INSTALLER_NAME).exists(), "失败后应清理安装器");
+    assert!(!launch_fail_work.join(&file).exists(), "失败后应清理升级包");
 
     // 非 http(s) 下载基地址在 Options 之外还会被 execute 再次校验
     let bad_opts = Options {
@@ -441,4 +473,21 @@ fn execute_with_injected_stop_and_launch_runs_full_verification_chain() {
     let _ = fs::remove_dir_all(&same_work);
     let _ = fs::remove_dir_all(&stop_fail_work);
     let _ = fs::remove_dir_all(&launch_fail_work);
+}
+
+// 占位：让 ReleaseInfo/Artifact 导入被使用，避免未使用告警（也在编译期钉住结构字段）。
+#[test]
+fn release_info_shape() {
+    let info = ReleaseInfo {
+        version: "0.7.4".to_string(),
+        tag: "v0.7.4".to_string(),
+        artifacts: BTreeMap::from([(
+            "windows-x64".to_string(),
+            Artifact {
+                file: "agentscript-windows-x64-setup.exe".to_string(),
+                sha256: "a".repeat(64),
+            },
+        )]),
+    };
+    assert_eq!(info.artifacts.len(), 1);
 }

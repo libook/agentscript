@@ -81,6 +81,7 @@ case "$platform" in
     fi
     ;;
   macos)
+    try_candidate '~/.local/bin/agentscript' "$HOME/.local/bin/agentscript"
     try_candidate '/usr/local/bin/agentscript' '/usr/local/bin/agentscript'
     try_candidate '/opt/homebrew/bin/agentscript' '/opt/homebrew/bin/agentscript'
     try_candidate '~/.cargo/bin/agentscript' "$HOME/.cargo/bin/agentscript"
@@ -111,7 +112,7 @@ case "$platform" in
     next="请先安装宿主：在用户明确同意后运行本技能目录下的 scripts/install.ps1（例如 powershell -ExecutionPolicy Bypass -File <skill目录>/scripts/install.ps1）；也可以让用户从 https://github.com/libook/agentscript/releases/latest 手动下载 Windows x64 安装器。安装完成后重试本命令。"
     ;;
   macos|linux)
-    next="当前平台尚未提供官方安装包；可让用户用 Cargo 安装发布版：cargo install --git https://github.com/libook/agentscript --tag <最新发布 tag，如 v0.7.0> --locked agentscript（tag 见 https://github.com/libook/agentscript/releases/latest），或从源码构建后放入标准安装位置。安装完成后重试本命令。"
+    next="请先安装宿主：在用户明确同意后运行本技能目录下的 scripts/install.sh（例如 sh <skill目录>/scripts/install.sh）；也可以让用户从 https://github.com/libook/agentscript/releases/latest 手动下载对应平台的 tar.gz 或 .deb（详见 https://github.com/libook/agentscript）。安装完成后重试本命令。"
     ;;
   *)
     next="当前平台不在官方支持范围内，请查看 https://github.com/libook/agentscript 获取支持的平台列表。"

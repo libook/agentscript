@@ -4,7 +4,7 @@
 
 让 Agent 以受控方式在浏览器页面上执行你预先批准的脚本。核心安全模型：**代码只经你人工批准进入系统；Agent 的调用通道里只有"能力名 + JSON 参数"，永远没有代码。** 安全来自人工批准和平台强制的边界：脚本只能在你批准的站点范围（`@match`/`@exclude`）、方法白名单（`@methods`）与当前页同源内工作。
 
-> **项目状态：开发预览。** 目前没有通过 npm 仓库分发宿主；Firefox 扩展已在 [Firefox Add-ons](https://addons.mozilla.org/addon/agentscript/) 上架，Chrome Web Store 正在审核中（Edge 使用同一份 Chromium 构建）。面向用户的安装方式见「[安装 · 预构建分发包](#预构建分发包)」；本指南其他章节仍以源码构建为主。`npm install` 只安装扩展构建所需的依赖；宿主端是 Rust 单二进制（`crates/host`），用 Cargo 构建或安装，运行时不需要 Node.js。
+> **项目状态：开发预览。** 目前没有通过 npm 仓库分发宿主；Firefox 扩展已在 [Firefox Add-ons](https://addons.mozilla.org/addon/agentscript/) 上架，Chrome Web Store 正在审核中（Edge 使用同一份 Chromium 构建）。面向用户的安装方式见「[安装 · 预构建分发包](#预构建分发包)」与 README 的按入口分区章节；本指南其他章节仍以源码构建为主。`npm install` 只安装扩展构建所需的依赖；宿主端是 Rust 单二进制（`crates/host`），用 Cargo 构建或安装，运行时不需要 Node.js。
 
 架构决策见 `docs/adr/`，术语见 `GLOSSARY.md`。
 
@@ -14,13 +14,23 @@
 
 面向普通用户的安装不需要 Rust、Node.js，也不需要手动配置 `PATH`：
 
-- **skill**：优先使用你所用 Agent 界面自带的 skill 安装功能安装 `skills/agentscript`。Windows 安装器也可选把 skill 注册到通用用户目录 `~/.agents/skills/agentscript`（默认勾选，不覆盖已有同名目录）。skill 只包含 `SKILL.md`、`references/` 与 `scripts/`（解析脚本与 `install.ps1`），不含二进制。
-- **宿主（Windows x64）**：从 [GitHub Releases](https://github.com/libook/agentscript/releases/latest) 下载 `agentscript-windows-x64-setup.exe` 并运行。默认装到 `%LOCALAPPDATA%\Programs\AgentScript\agentscript.exe`，当前用户、无需管理员权限；不提供自定义安装路径（需要其它位置时手动设置 `AGENTSCRIPT_BIN`）。安装包**尚未代码签名**：SmartScreen 提示「Windows 已保护你的电脑」时点「更多信息」→「仍要运行」。卸载项由安装器管理。
+- **skill**：优先使用你所用 Agent 界面自带的 skill 安装功能安装 `skills/agentscript`，或直接运行 `agentscript skill install`（CLI 内嵌 skill，写入或更新 `~/.agents/skills/agentscript`；幂等，目标目录是无关的非空目录时会拒绝覆盖，`--force` 可强制）。Windows 安装器默认执行这条命令（任务项「注册 AgentScript skill」可取消）；`agentscript upgrade` 升级成功后也会刷新已存在的托管 skill。Release 另附 `agentscript-skill.tar.gz`（解压得到 `agentscript/` 目录），供 skill 分发平台或手动安装。skill 只包含 `SKILL.md`、`references/` 与 `scripts/`（解析脚本、`install.ps1` 与 `install.sh`），不含二进制。
+- **宿主（Windows x64）**：从 [GitHub Releases](https://github.com/libook/agentscript/releases/latest) 下载 `agentscript-windows-x64-setup.exe` 并运行。默认装到 `%LOCALAPPDATA%\Programs\AgentScript\agentscript.exe`，当前用户、无需管理员权限；不提供自定义安装路径（需要其它位置时手动设置 `AGENTSCRIPT_BIN`）。安装包**尚未代码签名**：SmartScreen 提示「Windows 已保护你的电脑」时点「更多信息」→「仍要运行」。安装器默认执行 `agentscript skill install`；卸载项由安装器管理。
+- **宿主（macOS Apple Silicon）**：一行安装（无需 `sudo`、不改 PATH，装到 `~/.local/bin/agentscript` 并刷新 skill）：
+
+  ```bash
+  curl -fsSL https://github.com/libook/agentscript/releases/latest/download/install.sh | sh
+  ```
+
+  也可以从 Releases 下载 `agentscript-macos-arm64.tar.gz`，解压出 `agentscript` 与 `LICENSE`，把 `agentscript` 放到 `~/.local/bin`，再运行 `~/.local/bin/agentscript skill install`。二进制为 ad-hoc 签名、未公证：从浏览器下载后被 Gatekeeper 拦截时清除隔离属性（`xattr -d com.apple.quarantine ~/.local/bin/agentscript`）。Intel Mac 不在支持范围内。
+- **宿主（Linux x64 / arm64，GNU 与 musl）**：同样可一行安装（`install.sh` 自动识别架构与 libc）：`curl -fsSL https://github.com/libook/agentscript/releases/latest/download/install.sh | sh`；也提供 `agentscript-linux-{x64,arm64}-{gnu,musl}.tar.gz`（`agentscript` + `LICENSE`）与 GNU 版 `.deb`（`agentscript_<version>_amd64.deb` / `agentscript_<version>_arm64.deb`，只安装 `/usr/bin/agentscript`，不带 skill、不装服务、不改 PATH；装完运行一次 `agentscript skill install`）。Arch 系用户可用仓库里的 `packaging/aur/PKGBUILD`（`makepkg -si`）。`install.sh` 也支持 `--version vX.Y.Z`、`--libc gnu|musl`、`--no-skill`、`--skill-only`（只对已装宿主执行 `skill install`，适合 `.deb`/AUR 用户）与 `--force-skill`。
 - **浏览器扩展**：Firefox 请从 [Firefox Add-ons](https://addons.mozilla.org/addon/agentscript/) 安装已签名版本（按提示允许「用户脚本」；通过 AMO 更新）。Chrome/Edge：Chrome Web Store 正在审核中，上架前可从最新 GitHub Release 下载 `agentscript-extension-chrome-X.Y.Z.zip`（按 `SHA256SUMS` 校验），解压后打开 `chrome://extensions` → 开发者模式 →「加载已解压的扩展程序」→ 选解压目录（138+ 还需在扩展详情页开启「允许用户脚本」）。每个 Release 也附带 `agentscript-extension-firefox-X.Y.Z.xpi`，但该 XPI **未签名**，仅适合 `about:debugging` →「临时载入附加组件」临时加载（重启失效）或离线环境；日常 Firefox 使用请优先安装 AMO 版本。一次性配置在不同版本间通用，但扩展与宿主主/次版本必须一致（同一次 Release 即可）。
-- **macOS / Linux**：官方安装包尚未提供；已装 Rust 的用户可从发布 tag 用 Cargo 安装发布版：`cargo install --git https://github.com/libook/agentscript --tag vX.Y.Z --locked agentscript`（tag 取发布页最新版本；二进制落在 `~/.cargo/bin/agentscript`，Windows 为 `%USERPROFILE%\.cargo\bin\agentscript.exe`），或等对应平台的安装包发布。
-- **解析脚本**：Agent 通过 skill 内的 `scripts/agentscript.ps1`（Windows PowerShell）或 `scripts/agentscript.sh`（macOS / Linux）调用宿主。查找顺序固定为 `AGENTSCRIPT_BIN` → `PATH` 上的 `agentscript` → 标准安装位置（Windows：`%LOCALAPPDATA%\Programs\AgentScript\agentscript.exe`、`%ProgramFiles%\AgentScript\agentscript.exe`；macOS：`/usr/local/bin`、`/opt/homebrew/bin`；Linux：`~/.local/bin`、`/usr/local/bin`、`/usr/bin`；末尾都回退查 Cargo 的 `~/.cargo/bin/agentscript` 或 `%USERPROFILE%\.cargo\bin\agentscript.exe`，覆盖 Agent 进程未继承 shell PATH 的情况）。找不到宿主时返回 `HOST_NOT_INSTALLED`（退出码 2）和安装指引，不会自动下载。Agent 只有在向你说明并取得明确同意后才会运行 `scripts/install.ps1`（下载官方安装器、按 `SHA256SUMS` 校验、运行安装器）；你不同意时它应把命令交给你自己执行。
-- **升级**：宿主不做后台自动更新。显式运行 `agentscript upgrade`（先 `agentscript upgrade --check` 可只查看当前/最新版本，`agentscript --version` 输出当前版本）：它从 [GitHub Releases](https://github.com/libook/agentscript/releases/latest) 读取 `latest.json` 比较版本；有新版本（自动安装目前仅 Windows x64）时下载 `SHA256SUMS` 与安装器，核对两处校验值并按 SHA-256 校验安装器，通过后停止正在运行的宿主、以静默方式启动安装器并立即返回（`installerStarted: true`）。等几秒安装完成后重新运行任意命令即可，新宿主会在下次调用时自动启动。安装器固定安装到官方用户级位置 `%LOCALAPPDATA%\Programs\AgentScript`（即使当前宿主来自 Cargo 安装，之后解析脚本也会优先使用新位置）。macOS / Linux 暂不能自动安装，会返回对应发布 tag 的 Cargo 安装命令；也可以直接从发布页下载新安装包手动运行。下载基地址可用 `AGENTSCRIPT_DOWNLOAD_BASE` 覆盖（镜像或本地测试）。
-- **扩展侧提示**：宿主不可达时，扩展选项页状态区会按当前系统显示下载入口与三步安装说明；装好后扩展自动重连，无需重新配对。扩展本身不下载、不安装宿主。
+- **解析脚本**：Agent 通过 skill 内的 `scripts/agentscript.ps1`（Windows PowerShell）或 `scripts/agentscript.sh`（macOS / Linux）调用宿主。查找顺序固定为 `AGENTSCRIPT_BIN` → `PATH` 上的 `agentscript` → 标准安装位置（Windows：`%LOCALAPPDATA%\Programs\AgentScript\agentscript.exe`、`%ProgramFiles%\AgentScript\agentscript.exe`；macOS：`~/.local/bin`、`/usr/local/bin`、`/opt/homebrew/bin`；Linux：`~/.local/bin`、`/usr/local/bin`、`/usr/bin`；末尾都回退查 Cargo 的 `~/.cargo/bin/agentscript` 或 `%USERPROFILE%\.cargo\bin\agentscript.exe`，覆盖 Agent 进程未继承 shell PATH 的情况）。找不到宿主时返回 `HOST_NOT_INSTALLED`（退出码 2）和安装指引，不会自动下载。Agent 只有在向你说明并取得明确同意后才会运行 `scripts/install.ps1`（Windows：下载官方安装器、按 `SHA256SUMS` 校验、运行安装器）或 `sh scripts/install.sh`（macOS/Linux：下载对应 tar.gz、校验并安装到 `~/.local/bin`、刷新 skill），并会引导你安装扩展、运行 `agentscript pair` 完成首次连接；你不同意时它应把命令交给你自己执行。
+- **升级**：宿主不做后台自动更新。显式运行 `agentscript upgrade`（先 `agentscript upgrade --check` 可只查看当前/最新版本，`agentscript --version` 输出当前版本）：它从 [GitHub Releases](https://github.com/libook/agentscript/releases/latest) 读取 `latest.json`（`schemaVersion: 2`，列出各平台产物文件名与 SHA-256）比较版本；升级时按编译目标选对应产物，与 `SHA256SUMS` 交叉核对后下载并校验 SHA-256（失败即删除并停止）：
+  - **Windows x64**：下载并静默启动安装器，立即返回（`installerStarted: true`），新宿主固定装到 `%LOCALAPPDATA%\Programs\AgentScript`；等几秒后重新运行任意命令确认版本。
+  - **macOS / Linux**：下载对应 `agentscript-*.tar.gz`，停止旧宿主，把新二进制原子替换到当前可执行文件位置并刷新已存在的托管 skill（`updated: true`、`skillUpdated`）。安装目录不可写时（如 `.deb` 装在 `/usr/bin`）返回 `SYSTEM` 错误与 deb 下载/包管理器升级指引，不会用 `sudo` 或半途覆盖。
+  - 从 0.7.3 及更早版本升级的 Windows 宿主读不懂 `latest.json` v2，会报 `SYSTEM` 错误，需手动运行一次 0.7.4 安装器。也可用更新安装器或包管理器手动升级。下载基地址可用 `AGENTSCRIPT_DOWNLOAD_BASE` 覆盖（镜像或本地测试）。
+- **扩展侧提示**：宿主不可达时，扩展选项页状态区会按当前系统（优先 `runtime.getPlatformInfo()`）识别 Windows x64、macOS Apple Silicon、Linux x64/arm64，并在支持平台给出「打开安装说明」——跳到 `README` / `README.zh-CN.md` 对应系统章节；不支持的平台提示并链到项目主页。扩展本身不内置安装命令或下载直链。配对态与离线态的复制按钮给出带完整路径的人工命令（如 `~/.local/bin/agentscript pair`、`& "$env:LOCALAPPDATA\Programs\AgentScript\agentscript.exe" pair`），避免无令牌的 `/pair` 死路。
 
 以下各节是从源码构建的方式（当前开发预览阶段）与配对流程。
 
@@ -287,7 +297,7 @@ agentscript stop                                    # 结束宿主（下次实�
 
 `validate` 是本地命令：只读取并解析 `.agent.js`，不拉起宿主、不碰状态目录。通过时输出标识与契约（不回显脚本体）；失败时 `error.code` 就是安装阶段的 `PARSE_*` 错误码，`error.line` 给出行号——与选项页安装走的是同一个解析器，所以校验通过就等于能装上。它不检查页面选择器是否真的能选中东西，也不执行脚本体（入口形态、兼容性断言结果只能在调用时验证）。
 
-`upgrade` 不拉起宿主：`agentscript upgrade --check` 只读发布元数据，返回 `{"ok":true,"result":{"currentVersion","latestVersion","tag","upToDate","installerStarted"}}`；`agentscript --version` 返回 `{"ok":true,"result":{"version":"…"}}`。真正升级会联网下载并运行安装器，需由用户显式执行（或由 Agent 在说明并取得明确同意后执行）；成功启动安装器时 `result.installerStarted` 为 `true` 并附 `note`，所有失败按 `SYSTEM` 错误（退出码 2）返回。
+`upgrade` 不拉起宿主：`agentscript upgrade --check` 只读发布元数据，返回 `{"ok":true,"result":{"currentVersion","latestVersion","tag","upToDate","installerStarted"}}`；`agentscript --version` 返回 `{"ok":true,"result":{"version":"…"}}`。真正升级会联网下载产物并替换宿主，需由用户显式执行（或由 Agent 在说明并取得明确同意后执行）：Windows 成功启动安装器时 `result.installerStarted` 为 `true`，macOS/Linux 成功就地替换时为 `updated: true`（若刷新了托管 skill 另带 `skillUpdated: true`），并附 `note`；所有失败按 `SYSTEM` 错误（退出码 2）返回，安装目录不可写时 message 给出 deb/包管理器指引。`agentscript skill install [--force]` 输出单行 JSON `{"ok":true,"result":{"path","action":"installed"|"updated"|"unchanged","files","version?}}`，不拉起宿主、不碰状态目录。
 
 `describe` 是**逐项**的：一次点多个标识，某个打错或已停用只影响那一项，其余照常返回；顶层仍是 `{"ok":true,"result":[...]}`、退出码 `0`。所以批量取契约时不必先验证每个名字都存在。
 
@@ -312,8 +322,8 @@ agentscript stop                                    # 结束宿主（下次实�
 | `EXECUTOR_OFFLINE` | 执行器离线 | **注意**：排队中掉线=未执行，可重试；**执行中掉线（10s 宽限后）=结果未知，副作用可能已发生，写操作勿盲目重试** |
 | `EXECUTOR_INCOMPATIBLE` | 执行器与宿主版本不兼容（主版本或次版本不一致，或版本未上报） | 不要重试；更新扩展或宿主使两者主版本和次版本一致（Windows x64 宿主可在用户同意后运行 `agentscript upgrade`，见「断线与重连」） |
 | `INVOCATION_CANCELLED` | 调用被取消（看 message 区分）：排队中取消＝确定未执行；执行中取消＝已强制关闭临时页，副作用可能已发生 | 排队中：可安全重试。执行中：写操作先人工确认，不要直接重试；只读可重试 |
-| `EXECUTOR_NOT_FOUND` | `--browser` 指定的名字从未配对过（区别于掉线） | 重试无用；用 `agentscript status` 看可用名字，或去掉 `--browser` |
-| `HOST_NOT_INSTALLED` | skill 解析脚本没找到宿主（或 `AGENTSCRIPT_BIN` 指向无效文件）；命令没有发给宿主 | 按上方「正式分发包」或 skill 的提示安装宿主：Windows x64 安装包，或由 skill 在你明确同意后运行 `scripts/install.ps1`；装好后重试原命令 |
+| `EXECUTOR_NOT_FOUND` | `--browser` 指定的名字从未配对过，或还没有配对任何浏览器（看 message） | 重试无用；尚未配对时按 README 的扩展入口章节装扩展并运行 `agentscript pair`；已配对时用 `agentscript status` 看可用名字，或去掉 `--browser` |
+| `HOST_NOT_INSTALLED` | skill 解析脚本没找到宿主（或 `AGENTSCRIPT_BIN` 指向无效文件）；命令没有发给宿主 | 按上方「预构建分发包」或 skill 的提示安装宿主：Windows x64 安装包，或由 skill 在你明确同意后运行 `scripts/install.ps1` / `scripts/install.sh`；装好后重试原命令 |
 | `HOST_NOT_RUNNING` | 宿主没在跑；`status`、`tasks`、`cancel` 不自动拉起宿主 | 不是错误：下一条 `list`/`run`/`pair`/`unpair` 会自动启动宿主 |
 | `HOST_STOPPING` | 宿主正在停止，调用未派发 | 一定是"没执行"，可安全重试；下一条命令会重新拉起宿主 |
 | `SYSTEM` | 宿主/端口等系统问题 | 查看 `~/.agentscript/daemon.log` |

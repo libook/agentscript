@@ -1,0 +1,35 @@
+# Maintainer: AgentScript maintainers <libook@users.noreply.github.com>
+#
+# Builds the AgentScript host from the release tag source tarball.
+# After installing or upgrading this package, run once:
+#   agentscript skill install
+# The skill is embedded in the binary; this package intentionally does not
+# drop files into ~/.agents/skills on behalf of the current user.
+#
+# Before submitting to AUR, refresh checksums with:
+#   updpkgsums
+
+pkgname=agentscript
+pkgver=0.7.4
+pkgrel=1
+pkgdesc="Local host CLI and daemon for AgentScript browser-extension automation"
+arch=('x86_64' 'aarch64')
+url="https://github.com/libook/agentscript"
+license=('MIT')
+depends=('gcc-libs')
+makedepends=('cargo')
+provides=('agentscript')
+conflicts=('agentscript-bin' 'agentscript-git')
+source=("$pkgname-$pkgver.tar.gz::https://github.com/libook/agentscript/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+  cd "$pkgname-$pkgver"
+  cargo build --release --locked -p agentscript
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+  install -Dm755 "target/release/agentscript" "$pkgdir/usr/bin/agentscript"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

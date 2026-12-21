@@ -4,6 +4,7 @@
 use crate::paths::{default_state_dir, ensure_ipc_token};
 use crate::protocol::{DEFAULT_PORT, HOST_VERSION};
 use crate::script::parse_script;
+use crate::skill;
 use crate::upgrade;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -20,7 +21,8 @@ const HELP: &str = r#"agentscript — Agent 受控页面执行工具
   agentscript describe <name...>             一次取一个或多个能力的完整契约（怎么调）
   agentscript run <name> --params '<json>' [--browser <name>]
   agentscript validate <file>               本地校验 .agent.js（不连宿主、不安装），通过时输出标识与契约
-  agentscript upgrade [--check]             从 GitHub Releases 检查并升级宿主（仅 Windows x64 自动安装；--check 只检查）
+  agentscript skill install [--force]       把本机 skill 安装/更新到 ~/.agents/skills/agentscript（内容来自宿主内嵌；--force 覆盖非 AgentScript 目录）
+  agentscript upgrade [--check]             从 GitHub Releases 检查并升级宿主（Windows 启动安装器；macOS/Linux 替换当前可执行文件；--check 只检查）
   agentscript --version                     输出宿主版本
   agentscript pair                          生成配对链接（在浏览器打开并确认）
   agentscript status                        查看执行器连接与队列状态（不自动启动宿主）
@@ -40,7 +42,7 @@ const HELP: &str = r#"agentscript — Agent 受控页面执行工具
 
 // 取值型参数吃掉了下一个词之后，`list --full foo` 会变成 full="foo"、搜索词丢了。
 // 所以布尔开关单独列出：它们不消费后面的位置参数。
-const BOOLEAN_FLAGS: [&str; 5] = ["full", "help", "queued", "check", "version"];
+const BOOLEAN_FLAGS: [&str; 6] = ["full", "help", "queued", "check", "version", "force"];
 
 #[derive(Debug, Clone)]
 enum Flag {
@@ -383,6 +385,67 @@ fn launch_installer(_installer: &Path) -> Result<(), String> {
     Err("当前平台不支持自动安装；请用 Cargo 安装发布版".to_string())
 }
 
+// macOS/Linux 的升级包是 tar.gz：解压出 agentscript 后写到当前可执行文件同目录的临时文件，
+// 再 rename 原子替换（正在执行的旧文件也能被替换；先由调用方停止守护进程）。
+#[cfg(unix)]
+fn launch_archive(archive: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let current = std::env::current_exe().map_err(|e| format!("无法定位当前宿主：{e}"))?;
+    let dir = current
+        .parent()
+        .ok_or_else(|| "无法定位宿主所在目录".to_string())?
+        .to_path_buf();
+    let work = std::env::temp_dir().join(format!("agentscript-upgrade-extract-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&work);
+    fs::create_dir_all(&work).map_err(|e| format!("创建解压目录失败（{}）：{e}", work.display()))?;
+    let result = (|| -> Result<(), String> {
+        let status = Command::new("tar")
+            .arg("-xzf")
+            .arg(archive)
+            .arg("-C")
+            .arg(&work)
+            .arg("agentscript")
+            .status()
+            .map_err(|e| format!("无法运行 tar 解压升级包：{e}"))?;
+        if !status.success() {
+            return Err("解压升级包失败（tar 退出异常）".to_string());
+        }
+        let new_bin = work.join("agentscript");
+        if !new_bin.is_file() {
+            return Err("升级包中没有 agentscript 可执行文件".to_string());
+        }
+        let staged = dir.join(format!(".agentscript-upgrade-{}", std::process::id()));
+        let _ = fs::remove_file(&staged);
+        fs::copy(&new_bin, &staged)
+            .map_err(|e| format!("写入新宿主失败（{}）：{e}", staged.display()))?;
+        let mut perms = fs::metadata(&staged).map_err(|e| e.to_string())?.permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&staged, perms).map_err(|e| e.to_string())?;
+        if let Err(e) = fs::rename(&staged, &current) {
+            let _ = fs::remove_file(&staged);
+            return Err(format!("替换宿主可执行文件失败（{}）：{e}", current.display()));
+        }
+        Ok(())
+    })();
+    let _ = fs::remove_dir_all(&work);
+    result
+}
+
+#[cfg(windows)]
+fn launch_artifact(path: &Path) -> Result<(), String> {
+    launch_installer(path)
+}
+
+#[cfg(unix)]
+fn launch_artifact(path: &Path) -> Result<(), String> {
+    launch_archive(path)
+}
+
+#[cfg(not(any(windows, unix)))]
+fn launch_artifact(_path: &Path) -> Result<(), String> {
+    Err("当前平台不支持自动升级".to_string())
+}
+
 // 冷启动补偿（ADR-0008）：宿主刚被本次命令拉起时，执行器可能还在退避窗口里。
 // 不等这一下，"stop 之后的第一次 run" 会撞上假离线，而它看起来和真离线一模一样。
 fn wait_for_executor(state_dir: &Path, port: u16, browser: Option<&str>, timeout_ms: u64) {
@@ -573,7 +636,31 @@ pub fn run(argv: &[String]) -> i32 {
         return run_validate(&args);
     }
 
-    // 升级：不拉起宿主；仅在下载校验通过后停止正在运行的守护进程，再启动安装器。
+    // skill install：不拉起宿主，把编译期内嵌的 skill 写入/更新到 ~/.agents/skills/agentscript。
+    if cmd == "skill" {
+        if args.positional.get(1).map(String::as_str) != Some("install") || args.positional.len() > 2 {
+            return fail("用法: agentscript skill install [--force]");
+        }
+        let Some(target) = skill::default_skill_dir() else {
+            return fail("无法确定 HOME/USERPROFILE，不能定位 skill 安装目录");
+        };
+        return match skill::install_skill_at(&target, args.flag_is_true("force")) {
+            Ok(out) => {
+                let mut result = json!({
+                    "path": out.path.display().to_string(),
+                    "action": out.action,
+                    "files": out.files,
+                });
+                if let Some(version) = out.version {
+                    result["version"] = Value::String(version);
+                }
+                emit(&json!({"ok": true, "result": result}), 0)
+            }
+            Err(message) => fail(&message),
+        };
+    }
+
+    // 升级：不拉起宿主；仅在下载校验通过后停止正在运行的守护进程，再启动安装器/替换可执行文件。
     if cmd == "upgrade" {
         if args.positional.len() > 1 {
             return fail("用法: agentscript upgrade [--check]");
@@ -583,8 +670,15 @@ pub fn run(argv: &[String]) -> i32 {
             Err(message) => return fail(&message),
         };
         let stop_host = || stop_daemon_for_upgrade(&state_dir, port);
-        return match upgrade::execute(&opts, &stop_host, &launch_installer) {
-            Ok(result) => emit(&json!({"ok": true, "result": result}), 0),
+        return match upgrade::execute(&opts, &stop_host, &launch_artifact) {
+            Ok(mut result) => {
+                if result.get("updated") == Some(&Value::Bool(true)) {
+                    if let Ok(true) = skill::refresh_existing_skill() {
+                        result["skillUpdated"] = Value::Bool(true);
+                    }
+                }
+                emit(&json!({"ok": true, "result": result}), 0)
+            }
             Err(message) => fail(&message),
         };
     }

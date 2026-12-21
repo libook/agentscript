@@ -1,11 +1,25 @@
 # Changelog
 
-## Unreleased
+## 0.7.4 — 2026-12-21
+
+### 新增
+
+- **多平台宿主分发**（[ADR-0027](docs/adr/0027-multi-platform-host-and-agent-first-onboarding.md)）：打破仅 Windows x64 的限制，新增 macOS Apple Silicon（`agentscript-macos-arm64.tar.gz`，ad-hoc `codesign --force --sign -` 签名）与 Linux x64/arm64 × GNU/musl 四种组合的 `agentscript-linux-{x64,arm64}-{gnu,musl}.tar.gz`；`tar.gz` 文件名固定不带版本号、包内只含 `agentscript` 与 `LICENSE`。新增 `skills/agentscript/scripts/install.sh`：POSIX sh，检测平台、架构与 libc（`ldd --version` 含 musl 或存在 `/lib/ld-musl-*.so.1`），从 Releases 下载对应 `tar.gz` 与 `SHA256SUMS`、按 SHA-256 校验、把宿主原子装到 `${AGENTSCRIPT_INSTALL_DIR:-$HOME/.local/bin}/agentscript`、停止旧宿主并执行 `agentscript skill install`；支持 `--version vX.Y.Z`、`--libc gnu|musl`、`--no-skill`、`--skill-only`、`--force-skill`、`-h`，不调用 `sudo`、不改 PATH；发版时原样复制为 Release 资产 `install.sh`。新增 GNU 版 `.deb`（`agentscript_<version>_amd64.deb` / `_arm64.deb`，仅安装 `/usr/bin/agentscript` 与版权文件，不附 skill、不装服务、不改 PATH，`Depends: libc6 (>= 2.31)`）；新增 `packaging/aur/PKGBUILD` 与 `.SRCINFO` 供 Arch 用户从源码 tag 构建。
+- **宿主内嵌 skill 与 `agentscript skill install [--force]`**：`crates/host/build.rs` 在编译期收集 `skills/agentscript/` 生成内嵌清单，`crates/host/src/skill.rs` 实现安装/刷新：默认目标 `~/.agents/skills/agentscript`（Windows 回退 `USERPROFILE`）；目标不存在返回 `installed`，已是托管 skill（`SKILL.md` 的 `name: agentscript` 或含 `scripts/agentscript.sh` / `agentscript.ps1` / `references/call.md` 标志）时内容相同返回 `unchanged`、不同则整体替换返回 `updated`，非托管目录默认拒绝覆盖（`--force` 时覆盖并返回 `installed`）；`.sh` 文件设 0755；单行 JSON 输出 `{path, action, files, version?}`，不拉起宿主、不碰状态目录。Windows 安装器删除原有的条件复制逻辑，改为 `[Run]` 默认任务调用 `agentscript skill install`（升级安装也能刷新，且不动无关目录），`install.ps1` 说明同步；`agentscript upgrade` 成功后若存在托管 skill 副本自动刷新并报告 `skillUpdated`。
+- **`latest.json` 升 `schemaVersion: 2` 与跨平台 `agentscript upgrade`**：清单改为 `{schemaVersion: 2, version, tag, artifacts: {"<key>": {file, sha256}}}`，键为 `windows-x64`、`macos-arm64`、`linux-x64-gnu`、`linux-x64-musl`、`linux-arm64-gnu`、`linux-arm64-musl`、`linux-x64-deb`、`linux-arm64-deb`；拒绝旧 schema、非法文件名（含路径分隔符）与非 64 位十六进制校验值，仍与 `SHA256SUMS` 交叉核对后下载并校验。`upgrade` 按编译目标选产物：Windows 沿用静默安装器（返回 `installerStarted: true`）；macOS/Linux 用 `tar` 解压到临时目录、复制到目标同目录并 `chmod 755` 后原子 `rename` 替换 `current_exe()`（返回 `updated: true`、`skillUpdated`），安装目录不可写时（探测 `can_self_replace`）返回 `SYSTEM` 错误与 deb 下载/包管理器指引。因尚未到 1.0.0 允许破坏性变更：0.7.3 及更早的 Windows 宿主读不懂 v2，需手动装一次 0.7.4 后恢复自动升级。
+- **扩展状态区平台识别与入口导流**（ADR-0027）：`packages/extension/src/options.js` 改用 `browser.runtime.getPlatformInfo()`（失败回退 UA 嗅探）识别 `os`/`arch`，支持 Windows x64、macOS arm64、Linux x64/arm64；受支持时状态区引导显示「打开安装说明」并在新标签页打开当前界面语言 README（`README.md` / `README.zh-CN.md`）对应系统章节（锚点集中登记在 `README_ANCHORS`），不支持平台（含 Intel Mac、Windows on ARM、ChromeOS 等）提示暂无官方安装包并链到项目主页；扩展不内置安装命令或下载直链。离线与配对状态的复制按钮改为按平台给出带完整路径的命令（Windows `& "$env:LOCALAPPDATA\Programs\AgentScript\agentscript.exe" status|pair`，macOS/Linux `~/.local/bin/agentscript status|pair`）；空状态试跑命令同样按平台给完整路径。
+- **CI 与 Release 多平台流水线**：`.github/workflows/ci.yml` 扩为 Windows x64、macOS arm64（`macos-14`）、Linux x64（`ubuntu-22.04`）三平台矩阵，并增加 shell 脚本语法检查与 `install.sh --help` 冒烟。`.github/workflows/release.yml` 拆为 `meta` / `windows` / `macos` / `linux`（`cross` 构建四目标并 `dpkg-deb` 打两个 deb）/ `package`（`agentscript-skill.tar.gz` 与 `install.sh`）/ `publish`（生成 `latest.json` v2 与 `SHA256SUMS` 并发布）job；`scripts/release-assets.mjs` 重写为 v2 生成器，新增 `scripts/release-assets.test.mjs` 并接入根 `npm test`。
+- **文档与首次连接引导**：`README.md` / `README.zh-CN.md` 快速开始按入口重写为「从浏览器扩展商店来（Windows/macOS/Linux/暂不支持平台小标题）」「从 Agent skill 来」「已经用包管理器安装了 CLI」「从零开始」，补充 `install.sh` 一行安装、`.deb`、`agentscript skill install`、全路径人工命令、WSL2 与旧版升级说明；`skills/agentscript/SKILL.md` 升至 1.4.0，新增「首次连接（安装扩展并配对）」流程、`install.sh` 同意与执行规则、多平台 `upgrade` 行为；`references/call.md`、`docs/user-guide.md`、`docs/agents/releasing.md` 同步；`GLOSSARY.md` 更新宿主安装器/标准安装位置/解析脚本/升级子命令并新增「内嵌 skill」「托管 skill 目录」；新增 ADR-0027，ADR-0025/0026 文末追加「进展」注记取代关系；`crates/host/tests/version.rs` 护栏增加 AUR 模板版本校验。
 
 ### 变更
 
-- **扩展选项页「关于」区**：由「开发预览版，尚未正式发布」改为「开源项目 · MIT 许可证」，并新增指向 GitHub 的源码、问题反馈与隐私政策链接（隐私政策按界面语言分别指向 `PRIVACY.zh-CN.md` / `PRIVACY.md`，外链均新标签打开并带 `noopener noreferrer`）。`options-dom.test.js` 增加链接与语言切换护栏。
+- **解析脚本平台路径表**：`scripts/agentscript.sh` 与 `scripts/agentscript.ps1` 的 macOS 查找表首位加入 `~/.local/bin/agentscript`（`install.sh` 的落地位置），macOS/Linux 缺失提示改为指引 `scripts/install.sh` 或从 Releases 下载 tar.gz/deb；`install.ps1` 的跨平台提示指向 `install.sh`。扩展选项页「关于」区由「开发预览版，尚未正式发布」改为「开源项目 · MIT 许可证」，并新增源码、问题反馈与隐私政策外链（按界面语言指向对应文档）。
+- **版本同步 0.7.4**：宿主 Cargo 包、`@agentscript/core`、`@agentscript/extension`、两份扩展 manifest、根 `package.json` 与 lockfile 同步升级；扩展与宿主主/次版本保持一致（`0.7.x`）。
 - **文档**：Firefox 扩展已在 [Firefox Add-ons](https://addons.mozilla.org/addon/agentscript/) 上架（0.7.3），Chrome Web Store 已提交审核；README（中英文）、`docs/user-guide.md`、`docs/agents/releasing.md` 与 ADR-0026 更新安装/分发说明：Firefox 用户从 AMO 安装已签名版本，Chrome/Edge 上架前继续使用 Release 的预构建 zip，Release 附带的 XPI 仍为未签名包（仅临时加载/离线使用）。
+
+### 修复
+
+- **扩展配对死路**：`needs_pairing` / `rejected` 状态、空状态「配对」步骤与设置页配对按钮原先直接打开 `http://127.0.0.1:19420/pair`，没有令牌时配对页只提示「链接中没有配对令牌」；现在改为复制带平台完整路径的 `pair` 命令，并给出「运行命令 → 打开链接 → 确认连接」的提示。
 
 ## 0.7.3 — 2026-12-18
 

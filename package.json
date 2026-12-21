@@ -1,6 +1,6 @@
 {
   "name": "agentscript",
-  "version": "0.7.3",
+  "version": "0.7.4",
   "private": true,
   "license": "MIT",
   "repository": {
@@ -16,7 +16,7 @@
     "packages/*"
   ],
   "scripts": {
-    "test": "cargo test --workspace && node --test scripts/extension-assets.test.mjs && npm test --workspaces --if-present",
+    "test": "cargo test --workspace && node --test scripts/extension-assets.test.mjs scripts/release-assets.test.mjs && npm test --workspaces --if-present",
     "test:host": "cargo test --workspace",
     "test:extension": "npm test -w @agentscript/extension",
     "build:host": "cargo build --release",

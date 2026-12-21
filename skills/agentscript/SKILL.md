@@ -5,7 +5,7 @@ description: 安全地将任何网站转换成 Agent 可调用的工具：通过
 disable-model-invocation: true
 metadata:
   author: lidyt@dcits.com
-  version: 1.3.2
+  version: 1.4.0
 ---
 
 # AgentScript 页面操作
@@ -23,7 +23,7 @@ metadata:
 - Windows（PowerShell）：`powershell -ExecutionPolicy Bypass -File <本技能目录>\scripts\agentscript.ps1 <参数>`；装有 PowerShell 7 时也可用 `pwsh -File ...`。
 - macOS / Linux：`sh <本技能目录>/scripts/agentscript.sh <参数>`。
 
-解析脚本按 `AGENTSCRIPT_BIN` → `PATH` 上的 `agentscript` → 各平台标准安装位置（含 Cargo 用户级安装目录 `~/.cargo/bin`、`%USERPROFILE%\.cargo\bin` 回退）查找宿主，找到后把参数原样转发，stdout 与退出码与宿主一致；它自己不下载、不安装、不升级，也不修改 `PATH`。
+解析脚本按 `AGENTSCRIPT_BIN` → `PATH` 上的 `agentscript` → 各平台标准安装位置（macOS/Linux 默认是 `~/.local/bin`，Linux `.deb` 装到 `/usr/bin`；也含 `/usr/local/bin`、Homebrew 位置、Cargo 用户级安装目录 `~/.cargo/bin` 与 `%USERPROFILE%\.cargo\bin` 回退）查找宿主，找到后把参数原样转发，stdout 与退出码与宿主一致；它自己不下载、不安装、不升级，也不修改 `PATH`。
 
 ### 宿主未安装（`HOST_NOT_INSTALLED`）
 
@@ -35,23 +35,39 @@ metadata:
 
 这时不要原样重试。用用户的语言把 message 里的当前平台与安装途径讲清楚，并按下面的规则处理：
 
-- **Windows x64**：本技能自带 `scripts/install.ps1`，它只做三件事：从官方 GitHub Releases 下载安装器 `agentscript-windows-x64-setup.exe`、按 `SHA256SUMS` 校验、运行安装器。
+- **Windows x64**：本技能自带 `scripts/install.ps1`，它只做三件事：从官方 GitHub Releases 下载安装器 `agentscript-windows-x64-setup.exe`、按 `SHA256SUMS` 校验、运行安装器（安装器默认执行 `agentscript skill install` 刷新本 skill）。
   - 代为执行前**必须**先向用户说明会联网下载并执行安装程序，取得用户明确同意。同意后在本技能目录运行：
     `powershell -ExecutionPolicy Bypass -File scripts\install.ps1`
   - 用户没有明确同意，或想自己安装：把这条命令或发布页 `https://github.com/libook/agentscript/releases/latest` 交给用户，等用户装好。
   - 安装器目前**没有代码签名**：提醒用户 Windows SmartScreen 可能提示「Windows 已保护你的电脑」，需点「更多信息」→「仍要运行」。用户拒绝承担该风险时不要继续。
-- **macOS / Linux**：目前没有官方安装包，按 message 引导用户用 Cargo 安装发布版（`cargo install --git https://github.com/libook/agentscript --tag <最新发布 tag，如 v0.7.3> --locked agentscript`，tag 见 `https://github.com/libook/agentscript/releases/latest`）或等待官方安装包；不要自行下载或编译安装。
+- **macOS Apple Silicon / Linux x64、arm64（GNU 与 musl）**：本技能自带 `scripts/install.sh`，它检测平台、架构与 libc，从官方 GitHub Releases 下载对应 `agentscript-*.tar.gz` 与 `SHA256SUMS`、按 SHA-256 校验，把宿主装到 `~/.local/bin/agentscript`（不需要 `sudo`，不改 `PATH`），再执行 `agentscript skill install` 刷新本 skill。
+  - 代为执行前**必须**先向用户说明会联网下载并写入 `~/.local/bin`，取得用户明确同意。同意后在本技能目录运行：
+    `sh scripts/install.sh`
+  - 只装宿主、暂不刷 skill 时加 `--no-skill`；用户想自己安装时，把 `sh scripts/install.sh` 一行安装命令、README（`https://github.com/libook/agentscript`）或发布页交给用户，等用户装好。
+  - macOS 仅支持 Apple Silicon；Intel Mac、Windows on ARM、32 位系统等不在官方支持范围，按 message 引导用户从源码构建或提 issue。
 - 安装脚本以退出码 `0` 结束并且用户确认后，再重新执行原命令；不要仅凭脚本输出宣称安装成功。
+
+### 首次连接（安装扩展并配对）
+
+宿主可用（`agentscript status` 能返回 JSON）之后、第一次调用能力之前，确认用户已装浏览器扩展并完成配对：
+
+1. 先运行 `agentscript status`。返回里有在线执行器（`online: true`）说明已连上，可继续；`status` 不拉起宿主，返回 `HOST_NOT_RUNNING` 时下一条 `list`/`run`/`pair` 会自动拉起宿主。
+2. 若 `list` 返回空数组、`status` 为空数组或用户还没装扩展，按下面的顺序引导用户，不要直接认为「没有这个能力」：
+   - **安装扩展**：Firefox 从 `https://addons.mozilla.org/addon/agentscript/` 安装已签名扩展；Chrome/Edge 从 `https://github.com/libook/agentscript/releases/latest` 下载 `agentscript-extension-chrome-X.Y.Z.zip` 解压，在 `chrome://extensions` 开启开发者模式后「加载已解压的扩展程序」（Chrome/Edge 138+ 还需在扩展详情页开启「允许用户脚本」）。把链接和步骤交给用户，不要代替用户操作浏览器。
+   - **配对**：征得用户同意后运行 `agentscript pair`，它输出一条带令牌的链接（5 分钟内有效）。把链接原样交给用户，请其在装有扩展的浏览器里打开并点「确认连接」。链接过期就再运行一次 `agentscript pair`，不要反复生成。
+3. 用户确认连接后重新运行原命令。空清单与 `needs_pairing` 不是错误，是等待用户在浏览器侧完成安装与配对。
 
 ### 升级宿主（`agentscript upgrade`）
 
 遇到 `EXECUTOR_INCOMPATIBLE`、界面提示扩展与宿主版本不兼容，或用户要求升级宿主时：
 
 1. 先运行 `agentscript upgrade --check`（只读取发布元数据，不下载安装器），把当前版本 `currentVersion` 与最新版本 `latestVersion` 告诉用户。`upToDate: true` 说明已是最新，不要升级。
-2. 有新版本时，**必须先向用户说明会联网从 GitHub Releases 下载安装器并运行**，取得明确同意后才可运行 `agentscript upgrade`。自动安装目前仅支持 Windows x64；其他平台会返回带 Cargo 命令的 `SYSTEM` 错误，把命令交给用户。
-3. `{"ok":true,"result":{"…","installerStarted":true,"note":"…"}}` 只表示安装器已在后台静默启动：等几秒后重新运行原命令或 `agentscript --version`，确认版本变为 `latestVersion` 后再告诉用户升级完成。
-4. 失败时如实转告 `error.message`（下载失败、校验失败或宿主未能停止）；不要反复重试，也不要从其他来源下载安装器。
-5. 宿主不做后台自动更新；不要在用户未要求时自行运行 `agentscript upgrade`。
+2. 有新版本时，**必须先向用户说明会联网从 GitHub Releases 下载产物并替换宿主**，取得明确同意后才可运行 `agentscript upgrade`。
+   - Windows x64：下载安装器并静默启动（`installerStarted: true`），等几秒后重新运行原命令或 `agentscript --version` 确认版本已变为 `latestVersion`。
+   - macOS / Linux：下载对应 tar.gz、校验 SHA-256、停止旧宿主并原子替换当前二进制（`updated: true`）；升级成功时若已存在托管的 skill 副本会自动刷新（`skillUpdated: true`）。
+   - 安装目录不可写（例如 `.deb` 装在 `/usr/bin`）时宿主返回 `SYSTEM` 错误，message 里有 deb/包管理器的升级指引：如实转告用户并让其用包管理器升级，不要尝试用 `sudo` 或手工覆盖。
+3. 失败时如实转告 `error.message`（下载失败、校验失败或宿主未能停止）；不要反复重试，也不要从其他来源下载产物。
+4. 宿主不做后台自动更新；不要在用户未要求时自行运行 `agentscript upgrade`。
 
 ## 入口
 
@@ -73,4 +89,4 @@ metadata:
 8. **取消要分清语义。** `INVOCATION_CANCELLED` 的 message 区分两种：排队中取消＝确定未执行，可直接重跑；执行中取消＝已强制关闭临时页面，**副作用可能已发生**，写操作先请用户人工确认再决定是否重试。需要撤销调用或清空积压排队时用 `agentscript tasks` 查看、`agentscript cancel <id...>` 或 `agentscript cancel --queued`（这两条命令不拉起宿主，宿主没跑会报 `HOST_NOT_RUNNING`）。
 9. **越权请求不要重试。** `PERMISSION_DENIED` 表示脚本自身的网络请求超出当前页同源范围（跨域/跨端口/跨 scheme），或使用了 `@methods` 未声明的方法——这是平台强制边界，请求没有发出。按 message 修改脚本（改为同源请求，或在元数据补充 `@methods`）并请用户重新批准，不要原样重跑。
 
-本技能不需要本地配置；解析脚本只调用本机宿主，不联网、不保存凭据。只有用户明确同意后运行 `scripts/install.ps1` 或 `agentscript upgrade` 时，才会从 GitHub Releases 下载官方安装器并按 `SHA256SUMS` 校验。
+本技能不需要本地配置；解析脚本只调用本机宿主，不联网、不保存凭据。只有用户明确同意后运行 `scripts/install.ps1`、`scripts/install.sh`、`agentscript pair` 或 `agentscript upgrade` 时，才会从 GitHub Releases 下载官方产物或生成配对链接。

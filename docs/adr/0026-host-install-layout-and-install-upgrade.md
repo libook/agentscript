@@ -35,3 +35,7 @@ ADR-0025 定下了「纯文本 skill 作为入口、宿主按系统标准位置�
 - Windows 安装器不提供改路径，极少数需要自定义目录的用户只能手动设置 `AGENTSCRIPT_BIN`。
 - macOS/Linux 在各自安装器落地前，解析脚本只能提示缺失，不能自动完成安装；`agentscript upgrade` 在这些平台也只能给出 Cargo 命令指引，不能自动升级。
 - Windows 上 `agentscript upgrade` 启动安装器后即返回（不等安装结束）：运行中的可执行文件无法自我覆盖，用户/Agent 需等待数秒后重新运行命令确认版本；安装器临时文件留在 `%TEMP%\agentscript-upgrade\`，下次升级覆盖。
+
+## 进展
+
+- 2026-12-21（后续）：macOS 与 Linux 的宿主制品、安装位置、skill 落盘方式、`latest.json` 升级与多平台 `upgrade` 规则由 [ADR-0027](0027-multi-platform-host-and-agent-first-onboarding.md) 决定。上文「macOS 使用 DMG 内 `AgentScript.pkg` 安装到 `/usr/local/bin`」、Linux「发行版包优先」的早期设想与 `schemaVersion: 1`、`assets["windows-x64"]` 结构已被其取代；`install.sh`、skill 安装与扩展导流也以 ADR-0027 为准。

@@ -8,40 +8,109 @@ English | [简体中文](README.zh-CN.md)
 
 AgentScript turns pages you use into small scripts (`*.agent.js`) that your AI agent can call as tools. You review and approve each script in the browser extension; your agent then invokes it through the local `agentscript` CLI using only a capability id and JSON parameters. Each call runs in a temporary tab, stays within the sites and HTTP methods you approved, returns the result to your machine, and closes the tab. Code enters the system only through your approval — the agent's call channel never carries code.
 
-> **Just came from the browser extension store?** The extension needs the local **AgentScript CLI (host)** on the same computer to work. Follow the four steps below: install the extension → install the CLI → pair once → add scripts.
+## Getting started (users)
 
-## Get started (users)
+> **Pick your entry point:**
+> - **From the browser extension store?** Follow [From the browser extension store](#from-the-browser-extension-store) for your OS: install the CLI + skill, then pair once.
+> - **From an Agent skill?** See [From an Agent skill](#from-an-agent-skill): the skill walks your Agent through installing the CLI and the extension.
+> - **Already installed the CLI with a package manager?** See [Already installed the CLI with a package manager?](#already-installed-the-cli-with-a-package-manager).
+> - **No preference?** [Starting from scratch](#starting-from-scratch) lays out the whole flow.
 
-### 1. Install the browser extension
+### From the browser extension store
 
-- **Firefox (136+)**: install the signed extension from [Firefox Add-ons](https://addons.mozilla.org/addon/agentscript/); updates arrive through AMO. Allow user scripts if prompted.
-- **Chrome / Edge (135+)**: the Chrome Web Store listing is under review. Until it is live, download `agentscript-extension-chrome-X.Y.Z.zip` from [GitHub Releases](https://github.com/libook/agentscript/releases/latest), unzip it, open `chrome://extensions` → enable Developer mode → "Load unpacked" → select the extracted folder. On Chrome/Edge 138+, also enable "Allow User Scripts" on the extension details page.
-- Each release also attaches `agentscript-extension-firefox-X.Y.Z.xpi`, which is **unsigned** and only for temporary loading via `about:debugging` or offline builds — prefer the AMO listing for normal Firefox use.
+The extension only talks to the local host on `127.0.0.1:19420`; it does not bundle or install the CLI. When the status area says the host is not reachable, click **Open install guide**: the extension detects your OS and opens the matching section below. It never embeds install commands or download links.
 
-### 2. Install the AgentScript CLI (host)
+#### Windows install
 
-The extension only talks to the local host on `127.0.0.1:19420`; it does not bundle or install it.
+1. Download `agentscript-windows-x64-setup.exe` from [GitHub Releases](https://github.com/libook/agentscript/releases/latest) and run it. It installs for the current user to `%LOCALAPPDATA%\Programs\AgentScript\agentscript.exe` (no admin rights needed). The installer is **not code-signed yet**: on the SmartScreen warning choose "More info" → "Run anyway".
+2. The installer runs `agentscript skill install` by default (task "Register the AgentScript skill"), which installs or updates the skill at `~/.agents/skills/agentscript` without touching unrelated folders. Clear that task if you only want the CLI.
+3. Pair once:
 
-- **Windows x64**: download `agentscript-windows-x64-setup.exe` from [GitHub Releases](https://github.com/libook/agentscript/releases/latest) and run it. It installs for the current user to `%LOCALAPPDATA%\Programs\AgentScript\agentscript.exe` (no admin rights needed). The installer is **not code-signed yet**: on the SmartScreen warning choose "More info" → "Run anyway".
-- **macOS / Linux**: no official installer yet. With Rust installed, run `cargo install --git https://github.com/libook/agentscript --tag vX.Y.Z --locked agentscript` (replace `vX.Y.Z` with the latest release tag; the binary lands in `~/.cargo/bin/agentscript`).
-- Keep the extension and CLI on the same major/minor version (both `0.7.x` today); they are released together. Verify GitHub downloads against `SHA256SUMS`.
-- **Updating**: the host has no background auto-update. Run `agentscript upgrade --check` to check, then `agentscript upgrade` to update (automatic install on Windows x64; other platforms print the matching Cargo command), or run a newer installer. `agentscript --version` prints the current host version.
+   ```powershell
+   & "$env:LOCALAPPDATA\Programs\AgentScript\agentscript.exe" pair
+   ```
 
-### 3. Pair once
+   Open the printed link (valid for 5 minutes) in the browser with the extension and click "Confirm connection".
+4. Update later with `& "$env:LOCALAPPDATA\Programs\AgentScript\agentscript.exe" upgrade` (or run a newer installer); `agentscript upgrade --check` only checks.
 
-```bash
-agentscript pair
-```
+#### macOS install
 
-Open the printed link (valid for 5 minutes) in the browser where the extension is installed and click "Confirm connection". No account is needed; credentials stay on your machine.
+Official builds cover **Apple Silicon (arm64) only** — see [Unsupported platforms](#unsupported-platforms) for Intel Macs.
 
-### 4. Add scripts (capabilities)
+1. Install the CLI and skill in one step (no `sudo`, no PATH edits; installs `~/.local/bin/agentscript` and refreshes the managed skill):
 
-Click the AgentScript toolbar icon to open the options page, then add `.agent.js` files or paste source. You can also open a page whose URL path ends in `.agent.js` (or paste a script URL) and use the install banner. Every script must be approved by you: the approval card shows its site scope, excluded sites, allowed HTTP methods and full code; updates show a line-level diff.
+   ```bash
+   curl -fsSL https://github.com/libook/agentscript/releases/latest/download/install.sh | sh
+   ```
 
-### Let your Agent drive
+   Prefer a manual install? Download `agentscript-macos-arm64.tar.gz` from [GitHub Releases](https://github.com/libook/agentscript/releases/latest), extract `agentscript` and `LICENSE`, put `agentscript` in `~/.local/bin`, then run `~/.local/bin/agentscript skill install`. The binary is ad-hoc signed, not notarized: if Gatekeeper blocks a browser-downloaded copy, clear the quarantine attribute (`xattr -d com.apple.quarantine ~/.local/bin/agentscript`).
+2. Pair once, then update later:
 
-To let an Agent discover and call capabilities — and write new scripts — install the skill from [`skills/agentscript`](skills/agentscript/SKILL.md) using your Agent's skill-install feature. The Windows installer can also register it at `~/.agents/skills/agentscript` (opt-in, never overwriting an existing folder). The skill teaches an Agent to use `agentscript list` / `describe` / `run`, author `.agent.js` files, and install them only after you approve. It works with any Agent that can run local commands.
+   ```bash
+   ~/.local/bin/agentscript pair
+   ~/.local/bin/agentscript upgrade      # verifies SHA-256, replaces the binary in place, refreshes the skill
+   ```
+
+#### Linux install
+
+Official builds cover **x64 and arm64**, each in **GNU and musl** variants. `install.sh` detects both architecture and libc.
+
+1. Install the CLI and skill in one step (no `sudo`, no PATH edits; installs `~/.local/bin/agentscript` and runs `agentscript skill install`):
+
+   ```bash
+   curl -fsSL https://github.com/libook/agentscript/releases/latest/download/install.sh | sh
+   ```
+
+   Options: `--version vX.Y.Z` (pin a release), `--libc gnu|musl` (override detection), `--no-skill`, `--skill-only` (only run `skill install` with an already installed host, e.g. after a `.deb` or package-manager install), `--force-skill`, `-h`.
+
+   Or download a package from [GitHub Releases](https://github.com/libook/agentscript/releases/latest):
+   - `agentscript-linux-{x64,arm64}-{gnu,musl}.tar.gz` — contains `agentscript` and `LICENSE`; put `agentscript` in `~/.local/bin`, then run `~/.local/bin/agentscript skill install`.
+   - `agentscript_<version>_amd64.deb` / `agentscript_<version>_arm64.deb` (GNU builds) — installs `/usr/bin/agentscript` only (no skill, no service, no PATH changes). Then run `agentscript skill install` once.
+   - Arch users can build the AUR-style package from [`packaging/aur/PKGBUILD`](packaging/aur/PKGBUILD) (`makepkg -si`); after installing or upgrading it, run `agentscript skill install`.
+2. Pair once, then update later:
+
+   ```bash
+   ~/.local/bin/agentscript pair       # with a .deb or AUR install: agentscript pair
+   ~/.local/bin/agentscript upgrade    # works when ~/.local/bin is writable; .deb/AUR users should upgrade via their package manager
+   ```
+
+   `upgrade` verifies SHA-256 against `SHA256SUMS`/`latest.json`, stops the running daemon, replaces the binary atomically, and refreshes the managed skill. When the install directory is not writable (for example a `.deb` install in `/usr/bin`), it returns package-manager guidance instead of failing silently.
+
+#### Unsupported platforms
+
+Official packages exist only for Windows x64, macOS Apple Silicon and Linux x64/arm64. Other combinations (Intel Macs, Windows on ARM, 32-bit x86, ChromeOS, Android, BSD) have no official installer: build [from source](#build-and-run-from-source) with Rust (`cargo install --git https://github.com/libook/agentscript --tag vX.Y.Z --locked agentscript`); the extension status area will say no official package exists and link to the project page. WSL2 is not a separate target: install the Linux build inside the distribution; a browser running in WSLg connects locally, and a Windows browser can reach the host through WSL2 localhost forwarding (the extension detects Windows and shows the Windows install guide, so follow the commands on this page).
+
+### From an Agent skill
+
+If you received [`skills/agentscript`](skills/agentscript/SKILL.md) from a skill platform or from this repository, hand it to your Agent — the skill is the entry point, not just a reference. `SKILL.md` teaches the Agent to:
+
+1. Detect a missing host (`HOST_NOT_INSTALLED`, exit code 2) and, **only after asking you**, run the bundled installer for your OS: `scripts/install.ps1` on Windows or `sh scripts/install.sh` on macOS/Linux.
+2. Check `agentscript status`; when no browser is paired (`needs_pairing` or an empty `list`), point you to the extension: [Firefox Add-ons](https://addons.mozilla.org/addon/agentscript/) for Firefox; for Chrome/Edge see [Starting from scratch](#starting-from-scratch).
+3. Run `agentscript pair` and give you the link to open and confirm.
+4. Then call and author capabilities.
+
+The skill is self-contained: the CLI embeds it. `agentscript skill install` writes/updates `~/.agents/skills/agentscript` (idempotent; refuses to overwrite an unrelated non-empty directory unless you pass `--force`). Release assets also include `agentscript-skill.tar.gz` (extracts to an `agentscript/` folder) for skill distribution platforms and manual setups. Run `agentscript skill install` again after every CLI update — `agentscript upgrade` already refreshes an existing managed copy.
+
+### Already installed the CLI with a package manager?
+
+1. Run `agentscript skill install` to install or update the skill bundled with that CLI release (idempotent; `--force` overwrites non-AgentScript content). Do this once after every CLI upgrade if your package manager does not run it for you; `install.sh --skill-only` and `~/.local/bin/agentscript upgrade` do the same thing.
+2. Install the browser extension: [Firefox Add-ons](https://addons.mozilla.org/addon/agentscript/) (signed), or for Chrome/Edge the zip from Releases (see [Starting from scratch](#starting-from-scratch)).
+3. Pair once with `agentscript pair` (or copy the full-path pairing command from the extension status area).
+
+### Starting from scratch
+
+Four steps, in order — the rest of this page assumes these are done:
+
+1. **Install the browser extension.**
+   - **Firefox (136+)**: install the signed extension from [Firefox Add-ons](https://addons.mozilla.org/addon/agentscript/); updates arrive through AMO. Allow user scripts if prompted.
+   - **Chrome / Edge (135+)**: the Chrome Web Store listing is under review. Until it is live, download `agentscript-extension-chrome-X.Y.Z.zip` from [GitHub Releases](https://github.com/libook/agentscript/releases/latest), unzip it, open `chrome://extensions` → enable Developer mode → "Load unpacked" → select the extracted folder. On Chrome/Edge 138+, also enable "Allow User Scripts" on the extension details page.
+   - Each release also attaches `agentscript-extension-firefox-X.Y.Z.xpi`, which is **unsigned** and only for temporary loading via `about:debugging` or offline builds — prefer the AMO listing for normal Firefox use.
+2. **Install the CLI and skill** for your OS: [Windows](#windows-install) · [macOS](#macos-install) · [Linux](#linux-install) — or let [the Agent skill](#from-an-agent-skill) do it with your approval.
+3. **Pair once**: run the `pair` command with the full path shown in your OS section (or click the copy button in the extension status area), open the printed link (valid for 5 minutes) in the browser with the extension, and click "Confirm connection". No account is needed; credentials stay on your machine.
+4. **Add scripts (capabilities)**: open the extension options page (toolbar icon) and add `.agent.js` files or paste source; you can also open a page whose URL path ends in `.agent.js` (or paste a script URL) and use the install banner. Every script must be approved by you: the approval card shows its site scope, excluded sites, allowed HTTP methods and full code; updates show a line-level diff.
+
+- **Version compatibility**: the extension and CLI share a release; their major and minor versions must match (both `0.7.x` today). Verify GitHub downloads against `SHA256SUMS`.
+- **Updating**: the host has no background auto-update. Run `agentscript upgrade --check` (or with the full path) to check, then `agentscript upgrade` — Windows x64 runs the installer silently, macOS/Linux replace the binary in place when the install directory is writable, and package-manager installs (`.deb`, AUR) should be upgraded by the package manager. `agentscript --version` prints the current host version.
 
 ## Why AgentScript
 
@@ -85,7 +154,8 @@ Every command writes a single-line JSON to stdout: `{"ok":true,"result":...}` or
 | `agentscript pair` / `unpair <name>` | Create a pairing link / revoke pairing |
 | `agentscript status` | Executor connections and queue (does not start the host) |
 | `agentscript tasks` / `cancel <id...>` / `cancel --queued` | Inspect/cancel invocations, clear queued items (does not start the host) |
-| `agentscript upgrade [--check]` | Check for or install a host update (auto-install on Windows x64) |
+| `agentscript upgrade [--check]` | Check for or install a host update (in place on Windows x64, macOS and writable Linux installs) |
+| `agentscript skill install [--force]` | Install or update the embedded AgentScript skill at `~/.agents/skills/agentscript` |
 | `agentscript --version` | Print the host version |
 | `agentscript stop` | Stop the host daemon (the next real call starts it again) |
 
@@ -110,12 +180,12 @@ Key error codes: `HOST_NOT_INSTALLED` (the resolver could not find the host), `P
 
 - [Build and run from source](#build-and-run-from-source) and [write a capability](#writing-a-capability) below
 - [Contributing](CONTRIBUTING.md) · [简体中文](CONTRIBUTING.zh-CN.md), [Maintainers](MAINTAINERS.md), [Development conventions](AGENTS.md) and [`docs/agents/`](docs/agents/) (testing rules, release checklist in [releasing.md](docs/agents/releasing.md))
-- [Architecture decision records](docs/adr/): ADR-0001 to ADR-0026 (code/call separation, pairing channel, ephemeral pages, CSP-safe parsing, approval as an event, version compatibility, cancellation, network permissions, Rust host, host distribution, and more)
+- [Architecture decision records](docs/adr/): ADR-0001 to ADR-0027 (code/call separation, pairing channel, ephemeral pages, CSP-safe parsing, approval as an event, version compatibility, cancellation, network permissions, Rust host, host distribution, and more)
 - [Third-party notices](THIRD_PARTY_NOTICES.md), [CHANGELOG](CHANGELOG.md)
 
 ## Build and run from source
 
-For everyday use, install from the store and the CLI installer above. To build from source, run these commands from the **repository root** (Rust stable for the host; Node.js 22+ for the extension).
+For everyday use, install from the store and the packages described above. To build from source, run these commands from the **repository root** (Rust stable for the host; Node.js 22+ for the extension).
 
 ```bash
 npm install

@@ -192,20 +192,39 @@ test('版本不兼容状态：危险色、提示双方版本、保留手动重�
   assert.doesNotMatch(branch, /openPair/, '凭据仍有效，不得出现打开配对页');
 });
 
-// 宿主未安装/未运行（ADR-0026）：扩展区分不了这两者，所以宿主不可达时状态区给按当前
-// 系统分流的下载入口 + 三步说明；扩展本身不下载、不安装宿主，只打开下载地址。
-test('宿主不可达时状态区显示按平台分流的安装入口与三步说明', () => {
+// 宿主未安装/未运行（ADR-0027）：扩展区分不了这两者，所以宿主不可达时状态区按平台
+// 引导到 README 对应安装章节（受支持平台）或项目主页（不支持的平台），再给三步说明；
+// 扩展本身不下载、不安装宿主，也不内置安装命令。
+test('宿主不可达时状态区按平台引导到 README 安装章节或项目主页', () => {
   assert.match(html, /<div id="installGuide"[^>]*\bhidden\b/, '安装引导要初始隐藏，等状态确认不可达才显示');
   assert.match(html, new RegExp('id="installStep1"[^>]*></li>[\\s\\S]*?data-i18n="status_install_step2"[\\s\\S]*?data-i18n="status_install_step3"'), '三步说明要按顺序各占一行');
-  assert.match(html, /<button id="statusDownload"[^>]*\bhidden\b/, '下载入口先隐藏，由状态重绘决定显示');
+  assert.match(html, /<button id="statusDownload"[^>]*\bhidden\b/, '引导入口先隐藏，由状态重绘决定显示');
   assert.match(js, /\['idle', 'connecting', 'offline_wait', 'host_stopped'\]\.includes\(s\.state\)/, '宿主不可达（含重连中的过渡态）才显示安装引导，避免自动重连时反复闪烁');
-  assert.match(js, /const windows = detectHostPlatform\(\) === 'windows'/, '要按当前系统决定下载目标与文案');
-  assert.match(js, /status_install_step1_windows/, 'Windows 文案要给出安装器与 SmartScreen 提示');
-  assert.match(js, /status_install_step1_source/, '非 Windows 系统不能给一个装不上的安装包');
-  assert.match(js, /status_install_download_windows/, 'Windows 显示安装包下载入口');
-  assert.match(js, /status_install_download_releases/, '其他系统退到发布页');
-  assert.match(js, /agentscript-windows-x64-setup\.exe/, '下载地址必须指向 ADR-0026 约定的资产名');
-  assert.match(js, /api\.tabs\.create\(\{ url: windows \? WINDOWS_INSTALLER : RELEASES_PAGE \}\)/, '点击下载入口在新标签页打开，扩展不自行下载');
+  assert.match(js, /const supported = hostPlatform\.key !== null/, '要按当前系统是否受支持决定引导目标与文案');
+  assert.match(js, /status_install_step1/, '支持平台文案要指向安装说明');
+  assert.match(js, /status_install_unsupported/, '不支持平台要明说暂无官方安装包并指向项目页');
+  assert.match(js, /status_install_download_guide/, '支持平台显示「打开安装说明」入口');
+  assert.match(js, /status_install_download_project/, '不支持平台退到项目主页');
+  assert.match(js, /api\.tabs\.create\(\{ url: supported \? docsUrl\(hostPlatform\.key\) : REPO_URL \}\)/, '点击入口在新标签页打开 README 或项目主页，扩展不自行下载');
+});
+
+test('平台识别用 runtime.getPlatformInfo，并按平台给出带完整路径的人工命令', () => {
+  assert.match(js, /api\.runtime\.getPlatformInfo\(\)/, '优先用 getPlatformInfo 取 os/arch，别只靠 UA 嗅探');
+  assert.match(js, /os === 'win' && arch === 'x86-64'/, 'Windows 只支持 x64');
+  assert.match(js, /os === 'mac' && arch === 'arm64'/, 'macOS 只支持 Apple Silicon');
+  assert.match(js, /os === 'linux' && \(arch === 'x86-64' \|\| arch === 'arm64'\)/, 'Linux 支持 x64 与 arm64');
+  assert.match(js, /README_ANCHORS/, 'README 章节锚点要集中登记，跟文档标题保持一致');
+  assert.match(js, /& "\$env:LOCALAPPDATA\\\\Programs\\\\AgentScript\\\\agentscript\.exe"/, 'Windows 命令给安装器落地的完整路径（PATH 里没有）');
+  assert.match(js, /~\/\.local\/bin\/agentscript/, 'macOS/Linux 命令给 install.sh 的完整路径');
+});
+
+test('配对态改复制带完整路径的 pair 命令，不再打开无令牌的 /pair', () => {
+  assert.doesNotMatch(js, /127\.0\.0\.1:19420\/pair/, '没有令牌的 /pair 页面是死路，不得再作为入口');
+  assert.doesNotMatch(js, /action_open_pair/, '旧「打开配对页」文案与路径一并移除');
+  assert.match(js, /primary\.textContent = copiedAt \? t\('action_copied'\) : t\('action_copy_pair_cmd'\)/, '配对按钮要给复制反馈');
+  assert.match(js, /primary\.onclick = copyPairCmd/, '配对按钮复制 pair 命令');
+  assert.match(js, /t\('status_hint_pairing', \{ command: pairCommand \}\)/, '配对提示要给出完整 pair 命令');
+  assert.match(js, /const copyPairCmd = \(\) => copyText\(pairCommand\)/, '配对命令由平台前缀拼出');
 });
 
 // @match 原文对读者几乎不设防：`*://*/*` 和 `https://a.com/x/*` 都只是几个符号。
