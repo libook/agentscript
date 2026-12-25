@@ -18,7 +18,7 @@ AgentScript 把常用的网站页面变成小型脚本（`*.agent.js`），让 A
 
 ### 从浏览器扩展商店来
 
-扩展只与本机 `127.0.0.1:19420` 上的宿主通信，不内置也不自动安装 CLI。状态区显示宿主不可达时，点**打开安装说明**：扩展会识别当前系统并跳转到下面对应的章节；扩展本身不内置安装命令或下载直链。
+**Chrome / Edge** 从 [Chrome Web Store](https://chromewebstore.google.com/detail/agentscript/hmaolijboalhgmjojebajfmgehmnlllj) 安装（Edge 需在 `edge://extensions` 开启「允许来自其他商店的扩展」）；**Firefox** 从 [Firefox Add-ons](https://addons.mozilla.org/addon/agentscript/) 安装。扩展只与本机 `127.0.0.1:19420` 上的宿主通信，不内置也不自动安装 CLI。状态区显示宿主不可达时，点**打开安装说明**：扩展会识别当前系统并跳转到下面对应的章节；扩展本身不内置安装命令或下载直链。
 
 #### Windows 安装
 
@@ -85,7 +85,7 @@ AgentScript 把常用的网站页面变成小型脚本（`*.agent.js`），让 A
 如果你是从 skill 分发平台或本仓库拿到 [`skills/agentscript`](skills/agentscript/SKILL.md)，直接交给你的 Agent——skill 就是入口，不只是参考资料。`SKILL.md` 会引导 Agent：
 
 1. 发现宿主缺失（`HOST_NOT_INSTALLED`，退出码 2）时，**先征得你同意**，再按平台运行自带的安装脚本：Windows 用 `scripts/install.ps1`，macOS/Linux 用 `sh scripts/install.sh`。
-2. 用 `agentscript status` 检查；若没有已配对的浏览器（`needs_pairing` 或 `list` 为空），引导你安装扩展：Firefox 走 [Firefox Add-ons](https://addons.mozilla.org/addon/agentscript/)；Chrome/Edge 见[从零开始](#从零开始)。
+2. 用 `agentscript status` 检查；若没有已配对的浏览器（`needs_pairing` 或 `list` 为空），引导你安装扩展：Chrome/Edge 走 [Chrome Web Store](https://chromewebstore.google.com/detail/agentscript/hmaolijboalhgmjojebajfmgehmnlllj)，Firefox 走 [Firefox Add-ons](https://addons.mozilla.org/addon/agentscript/)。
 3. 运行 `agentscript pair` 并把链接交给你，在浏览器里点「确认连接」。
 4. 之后即可调用与编写能力。
 
@@ -94,7 +94,7 @@ Skill 不需要剪贴板或手工复制：CLI 内嵌了 skill。`agentscript ski
 ### 已经用包管理器安装了 CLI
 
 1. 运行 `agentscript skill install`，安装或更新该 CLI 发布版内嵌的 skill（幂等；`--force` 可覆盖非 AgentScript 内容）。如果包管理器不会自动执行，每次升级 CLI 后跑一次即可；`install.sh --skill-only` 与 `~/.local/bin/agentscript upgrade` 做的是同一件事。
-2. 安装浏览器扩展：Firefox 走 [Firefox Add-ons](https://addons.mozilla.org/addon/agentscript/)（已签名）；Chrome/Edge 从 Releases 取 zip（见[从零开始](#从零开始)）。
+2. 安装浏览器扩展：Chrome/Edge 走 [Chrome Web Store](https://chromewebstore.google.com/detail/agentscript/hmaolijboalhgmjojebajfmgehmnlllj)，Firefox 走 [Firefox Add-ons](https://addons.mozilla.org/addon/agentscript/)（已签名）。
 3. 配对一次：运行 `agentscript pair`（或点扩展状态区里复制出的带完整路径的配对命令）。
 
 ### 从零开始
@@ -103,7 +103,7 @@ Skill 不需要剪贴板或手工复制：CLI 内嵌了 skill。`agentscript ski
 
 1. **安装浏览器扩展**
    - **Firefox（136+）**：从 [Firefox Add-ons](https://addons.mozilla.org/addon/agentscript/) 安装已签名扩展，更新随 AMO 自动下发；如弹出提示请允许「用户脚本」。
-   - **Chrome / Edge（135+）**：Chrome Web Store 正在审核中。上架前可从 [GitHub Releases](https://github.com/libook/agentscript/releases/latest) 下载 `agentscript-extension-chrome-X.Y.Z.zip` 解压，打开 `chrome://extensions` → 开启开发者模式 →「加载已解压的扩展程序」→ 选择解压出的目录。Chrome/Edge 138+ 还需在扩展详情页开启「允许用户脚本」。
+   - **Chrome / Edge（135+）**：从 [Chrome Web Store](https://chromewebstore.google.com/detail/agentscript/hmaolijboalhgmjojebajfmgehmnlllj) 安装（Edge 需在 `edge://extensions` 开启「允许来自其他商店的扩展」），更新由商店自动下发。Chrome/Edge 138+ 请按提示在扩展详情页开启「允许用户脚本」。无法访问商店或需要离线安装时，仍可从 [GitHub Releases](https://github.com/libook/agentscript/releases/latest) 下载 `agentscript-extension-chrome-X.Y.Z.zip` 解压，在 `chrome://extensions` 开启开发者模式后「加载已解压的扩展程序」→ 选择解压出的目录。
    - 每个 Release 也附带 `agentscript-extension-firefox-X.Y.Z.xpi`，它是**未签名**包，只适合 `about:debugging`「临时载入附加组件」或离线构建使用——Firefox 日常使用请优先安装 AMO 版本。
 2. **安装 CLI 与 skill**：按系统看 [Windows](#windows-安装) · [macOS](#macos-安装) · [Linux](#linux-安装)，或让[从 Agent skill 来](#从-agent-skill-来)的 Agent 在征得你同意后完成。
 3. **配对（一次）**：用你系统章节里的完整路径运行 `pair` 命令（或直接点扩展状态区里的复制按钮），在装有扩展的浏览器中打开输出的链接（5 分钟内有效）并点「确认连接」。不需要注册账号，凭据只保存在你的电脑上。
@@ -169,7 +169,7 @@ Skill 不需要剪贴板或手工复制：CLI 内嵌了 skill。`agentscript ski
 - [隐私政策](PRIVACY.zh-CN.md) · [English](PRIVACY.md)
 - [安全策略](SECURITY.zh-CN.md) · [English](SECURITY.md)
 - [术语表](GLOSSARY.md)：能力、脚本、批准、调用记录、站点匹配、宿主安装器、解析脚本等术语的准确含义
-- [Firefox Add-ons 上架页面](https://addons.mozilla.org/addon/agentscript/)（已签名 Firefox 扩展）
+- [Chrome Web Store 上架页面](https://chromewebstore.google.com/detail/agentscript/hmaolijboalhgmjojebajfmgehmnlllj) · [Firefox Add-ons 上架页面](https://addons.mozilla.org/addon/agentscript/)（已签名 Firefox 扩展）
 
 **面向脚本作者与 Agent**
 

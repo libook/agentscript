@@ -244,7 +244,7 @@ run_skill_install() {
 next_steps() {
   pair_bin=$1
   printf '\n下一步：\n'
-  printf '  1) 安装浏览器扩展：Firefox 从 https://addons.mozilla.org/addon/agentscript/ 安装；Chrome/Edge 见 https://github.com/libook/agentscript 的安装说明。\n'
+  printf '  1) 安装浏览器扩展：Chrome/Edge 从 https://chromewebstore.google.com/detail/agentscript/hmaolijboalhgmjojebajfmgehmnlllj 安装；Firefox 从 https://addons.mozilla.org/addon/agentscript/ 安装。\n'
   printf '  2) 配对（一次）：运行\n       %s pair\n     或让已安装 AgentScript skill 的 Agent 生成配对链接，在已装扩展的浏览器中打开并点「确认连接」。\n' "$pair_bin"
   printf '  3) 把需求交给 Agent；skill 位于 %s\n' "$skill_dir"
 }

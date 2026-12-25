@@ -5,7 +5,7 @@ description: 安全地将任何网站转换成 Agent 可调用的工具：通过
 disable-model-invocation: true
 metadata:
   author: lidyt@dcits.com
-  version: 1.4.0
+  version: 1.4.1
 ---
 
 # AgentScript 页面操作
@@ -53,7 +53,7 @@ metadata:
 
 1. 先运行 `agentscript status`。返回里有在线执行器（`online: true`）说明已连上，可继续；`status` 不拉起宿主，返回 `HOST_NOT_RUNNING` 时下一条 `list`/`run`/`pair` 会自动拉起宿主。
 2. 若 `list` 返回空数组、`status` 为空数组或用户还没装扩展，按下面的顺序引导用户，不要直接认为「没有这个能力」：
-   - **安装扩展**：Firefox 从 `https://addons.mozilla.org/addon/agentscript/` 安装已签名扩展；Chrome/Edge 从 `https://github.com/libook/agentscript/releases/latest` 下载 `agentscript-extension-chrome-X.Y.Z.zip` 解压，在 `chrome://extensions` 开启开发者模式后「加载已解压的扩展程序」（Chrome/Edge 138+ 还需在扩展详情页开启「允许用户脚本」）。把链接和步骤交给用户，不要代替用户操作浏览器。
+   - **安装扩展**：让用户从商店安装，把链接和步骤交给用户，不要代替用户操作浏览器。Chrome/Edge 从 `https://chromewebstore.google.com/detail/agentscript/hmaolijboalhgmjojebajfmgehmnlllj` 安装（Edge 需先在 `edge://extensions` 开启「允许来自其他商店的扩展」；Chrome/Edge 138+ 需在扩展详情页开启「允许用户脚本」）；Firefox 从 `https://addons.mozilla.org/addon/agentscript/` 安装已签名扩展。用户无法访问商店时，才引导其从 `https://github.com/libook/agentscript/releases/latest` 下载 `agentscript-extension-chrome-X.Y.Z.zip` 解压，在 `chrome://extensions` 开启开发者模式后「加载已解压的扩展程序」。
    - **配对**：征得用户同意后运行 `agentscript pair`，它输出一条带令牌的链接（5 分钟内有效）。把链接原样交给用户，请其在装有扩展的浏览器里打开并点「确认连接」。链接过期就再运行一次 `agentscript pair`，不要反复生成。
 3. 用户确认连接后重新运行原命令。空清单与 `needs_pairing` 不是错误，是等待用户在浏览器侧完成安装与配对。
 

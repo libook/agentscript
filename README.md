@@ -18,7 +18,7 @@ AgentScript turns pages you use into small scripts (`*.agent.js`) that your AI a
 
 ### From the browser extension store
 
-The extension only talks to the local host on `127.0.0.1:19420`; it does not bundle or install the CLI. When the status area says the host is not reachable, click **Open install guide**: the extension detects your OS and opens the matching section below. It never embeds install commands or download links.
+Install the extension for **Chrome / Edge** from the [Chrome Web Store](https://chromewebstore.google.com/detail/agentscript/hmaolijboalhgmjojebajfmgehmnlllj) (on Edge, enable "Allow extensions from other stores" in `edge://extensions`), or for **Firefox** from [Firefox Add-ons](https://addons.mozilla.org/addon/agentscript/). The extension only talks to the local host on `127.0.0.1:19420`; it does not bundle or install the CLI. When the status area says the host is not reachable, click **Open install guide**: the extension detects your OS and opens the matching section below. It never embeds install commands or download links.
 
 #### Windows install
 
@@ -85,7 +85,7 @@ Official packages exist only for Windows x64, macOS Apple Silicon and Linux x64/
 If you received [`skills/agentscript`](skills/agentscript/SKILL.md) from a skill platform or from this repository, hand it to your Agent — the skill is the entry point, not just a reference. `SKILL.md` teaches the Agent to:
 
 1. Detect a missing host (`HOST_NOT_INSTALLED`, exit code 2) and, **only after asking you**, run the bundled installer for your OS: `scripts/install.ps1` on Windows or `sh scripts/install.sh` on macOS/Linux.
-2. Check `agentscript status`; when no browser is paired (`needs_pairing` or an empty `list`), point you to the extension: [Firefox Add-ons](https://addons.mozilla.org/addon/agentscript/) for Firefox; for Chrome/Edge see [Starting from scratch](#starting-from-scratch).
+2. Check `agentscript status`; when no browser is paired (`needs_pairing` or an empty `list`), point you to the extension: [Chrome Web Store](https://chromewebstore.google.com/detail/agentscript/hmaolijboalhgmjojebajfmgehmnlllj) for Chrome/Edge, or [Firefox Add-ons](https://addons.mozilla.org/addon/agentscript/) for Firefox.
 3. Run `agentscript pair` and give you the link to open and confirm.
 4. Then call and author capabilities.
 
@@ -94,7 +94,7 @@ The skill is self-contained: the CLI embeds it. `agentscript skill install` writ
 ### Already installed the CLI with a package manager?
 
 1. Run `agentscript skill install` to install or update the skill bundled with that CLI release (idempotent; `--force` overwrites non-AgentScript content). Do this once after every CLI upgrade if your package manager does not run it for you; `install.sh --skill-only` and `~/.local/bin/agentscript upgrade` do the same thing.
-2. Install the browser extension: [Firefox Add-ons](https://addons.mozilla.org/addon/agentscript/) (signed), or for Chrome/Edge the zip from Releases (see [Starting from scratch](#starting-from-scratch)).
+2. Install the browser extension: [Chrome Web Store](https://chromewebstore.google.com/detail/agentscript/hmaolijboalhgmjojebajfmgehmnlllj) for Chrome/Edge, or [Firefox Add-ons](https://addons.mozilla.org/addon/agentscript/) (signed) for Firefox.
 3. Pair once with `agentscript pair` (or copy the full-path pairing command from the extension status area).
 
 ### Starting from scratch
@@ -103,7 +103,7 @@ Four steps, in order — the rest of this page assumes these are done:
 
 1. **Install the browser extension.**
    - **Firefox (136+)**: install the signed extension from [Firefox Add-ons](https://addons.mozilla.org/addon/agentscript/); updates arrive through AMO. Allow user scripts if prompted.
-   - **Chrome / Edge (135+)**: the Chrome Web Store listing is under review. Until it is live, download `agentscript-extension-chrome-X.Y.Z.zip` from [GitHub Releases](https://github.com/libook/agentscript/releases/latest), unzip it, open `chrome://extensions` → enable Developer mode → "Load unpacked" → select the extracted folder. On Chrome/Edge 138+, also enable "Allow User Scripts" on the extension details page.
+   - **Chrome / Edge (135+)**: install from the [Chrome Web Store](https://chromewebstore.google.com/detail/agentscript/hmaolijboalhgmjojebajfmgehmnlllj) (on Edge, enable "Allow extensions from other stores" in `edge://extensions`); updates arrive through the store. On Chrome/Edge 138+, enable "Allow User Scripts" on the extension details page if prompted. If you cannot access the store or need an offline install, download `agentscript-extension-chrome-X.Y.Z.zip` from [GitHub Releases](https://github.com/libook/agentscript/releases/latest), unzip it, and load it unpacked via `chrome://extensions` → Developer mode → "Load unpacked" → select the extracted folder.
    - Each release also attaches `agentscript-extension-firefox-X.Y.Z.xpi`, which is **unsigned** and only for temporary loading via `about:debugging` or offline builds — prefer the AMO listing for normal Firefox use.
 2. **Install the CLI and skill** for your OS: [Windows](#windows-install) · [macOS](#macos-install) · [Linux](#linux-install) — or let [the Agent skill](#from-an-agent-skill) do it with your approval.
 3. **Pair once**: run the `pair` command with the full path shown in your OS section (or click the copy button in the extension status area), open the printed link (valid for 5 minutes) in the browser with the extension, and click "Confirm connection". No account is needed; credentials stay on your machine.
@@ -169,7 +169,7 @@ Key error codes: `HOST_NOT_INSTALLED` (the resolver could not find the host), `P
 - [Privacy policy](PRIVACY.md) · [简体中文](PRIVACY.zh-CN.md)
 - [Security policy](SECURITY.md) · [简体中文](SECURITY.zh-CN.md)
 - [Glossary](GLOSSARY.md) (Chinese): precise meanings of capability, script, approval, invocation log, site match, host installer, resolver, and more
-- [Firefox Add-ons listing](https://addons.mozilla.org/addon/agentscript/) (signed Firefox extension)
+- [Chrome Web Store listing](https://chromewebstore.google.com/detail/agentscript/hmaolijboalhgmjojebajfmgehmnlllj) · [Firefox Add-ons listing](https://addons.mozilla.org/addon/agentscript/) (signed Firefox extension)
 
 **For script authors and Agents**
 

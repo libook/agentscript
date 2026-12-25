@@ -23,7 +23,7 @@
 不要手改的版本号：
 
 - `packages/extension/dist/**` 里的 manifest：构建产物，不入库；改完 `src/manifest.*.json` 后重新构建即可（见下）。
-- `skills/agentscript/SKILL.md` 的 `metadata.version`（当前 `1.4.0`）：skill 文档自身的版本，独立维护，只在 skill 内容变化时递增，不参与产品版本同步。
+- `skills/agentscript/SKILL.md` 的 `metadata.version`（当前 `1.4.1`）：skill 文档自身的版本，独立维护，只在 skill 内容变化时递增，不参与产品版本同步。
 - `examples/` 脚本里的 `@version`：各示例能力自己的版本，与产品版本无关。
 - `docs/adr/`、`CHANGELOG.md` 历史条目里出现的版本号：历史记录，不改。
 - `latest.json` 里的文件名：Windows 安装器与 tar.gz 固定名（不带版本号），deb 带版本号（`agentscript_<version>_amd64.deb` / `_arm64.deb`），由 `scripts/release-assets.mjs` 按 `--version` 校验。
@@ -59,7 +59,7 @@ git push origin master vX.Y.Z
 
 - 扩展与宿主的主/次版本必须一致（ADR-0019）；修订号（`Z`）可独立，但发版流程仍统一升级所有文件，避免版本护栏失败。
 - 扩展商店上传用的 `packages/extension/dist/chrome`、`dist/firefox` 必须在改完版本后重建；未重建的旧 `dist` 不会反映新版本号。
-- 扩展商店渠道：Firefox 版已在 [Firefox Add-ons](https://addons.mozilla.org/addon/agentscript/) 上架，发版后在 AMO 开发者中心上传新版本（`dist/firefox` 或 Release 的 XPI）以获得签名与自动更新；Chrome/Edge 在 Chrome Web Store 开发者后台上传 `dist/chrome`（或 Release 的 chrome zip），每次发版都需同步提交新版本。商店版本必须与宿主主/次版本一致（`0.X.*`）。
+- 扩展商店渠道：Firefox 版已在 [Firefox Add-ons](https://addons.mozilla.org/addon/agentscript/) 上架，Chrome/Edge 版已在 [Chrome Web Store](https://chromewebstore.google.com/detail/agentscript/hmaolijboalhgmjojebajfmgehmnlllj) 上架。发版后在 AMO 开发者中心上传新版本（`dist/firefox` 或 Release 的 XPI），并在 Chrome Web Store 开发者后台上传 `dist/chrome`（或 Release 的 chrome zip），每次发版都需同步提交新版本。商店版本必须与宿主主/次版本一致（`0.X.*`）。商店文案（摘要与详细说明，中英文）见 `docs/agents/store-listings.md`；更新商店说明时先核对版本要求、支持平台与安装流程是否与 README 和实现一致。
 - `THIRD_PARTY_NOTICES.md` 由 `scripts/third-party-notices.mjs` 生成，依赖（Cargo.lock / package-lock）变化或发版前执行 `npm run notices` 并提交差异；随发布资产一并分发（ADR-0025 许可决定）。`npm run notices -- --check` 只比较不写入，与现有文件不一致时以退出码 1 失败；CI 用它防止声明漂移。
 - 发布资产命名、平台矩阵、skill 内嵌与入口导流见 [ADR-0027](../adr/0027-multi-platform-host-and-agent-first-onboarding.md)；早期 Windows 单平台规则见 [ADR-0026](../adr/0026-host-install-layout-and-install-upgrade.md)（已被 0027 扩展/取代的部分以 0027 为准）。
 
@@ -106,7 +106,7 @@ git push origin master vX.Y.Z
 - **AUR（可选）**：`packaging/aur/PKGBUILD` 从源码 tag 构建（`makedepends=('cargo')`），提交前用 `updpkgsums` 更新校验值；装完运行 `agentscript skill install`。
 - **自动升级**：`agentscript upgrade` 读取同一基地址的 `latest.json`（v2），按编译目标（`cfg!(all(target_os, target_arch, target_env))`）选 `artifacts[<key>]`，与 `SHA256SUMS` 交叉核对后下载并按 SHA-256 校验；Windows 静默启动安装器并返回 `installerStarted: true`，macOS/Linux 停止宿主后原子替换 `current_exe()`（要求安装目录可写，否则返回 `SYSTEM` 错误与 deb 指引）并刷新已有托管 skill（`updated: true`、`skillUpdated`）。0.7.3 及更早的 Windows 宿主读不懂 `latest.json` v2，会报错，需手动装一次 0.7.4。发布完成后可用 `agentscript upgrade --check` 确认 `latestVersion`/`tag` 与刚发的版本一致（同版本应为 `upToDate: true`）。
 - **skill 分发**：`agentscript-skill.tar.gz` 供 skill 分发平台与手动安装；`install.sh --skill-only`、Windows 安装器、`agentscript upgrade` 与 `agentscript skill install` 都只写 `~/.agents/skills/agentscript`（幂等，默认拒绝覆盖非 AgentScript 目录，`--force` 例外）。
-- **扩展分发**：Firefox 用户在 [Firefox Add-ons](https://addons.mozilla.org/addon/agentscript/) 安装已签名版本；Chrome/Edge 在 Chrome Web Store 审核期间通过 Release 的 `agentscript-extension-chrome-X.Y.Z.zip` 解压后在开发者模式加载。Release 仍附带未签名的 `agentscript-extension-firefox-X.Y.Z.xpi` 与 chrome zip。扩展与宿主主/次版本必须一致，必须随同一 tag 构建发布。扩展状态区按 `runtime.getPlatformInfo()` 识别平台，把用户导向 README / `README.zh-CN.md` 的对应安装章节（锚点见 `packages/extension/src/options.js` 的 `README_ANCHORS`，改 README 标题时同步）。
+- **扩展分发**：Chrome/Edge 用户在 [Chrome Web Store](https://chromewebstore.google.com/detail/agentscript/hmaolijboalhgmjojebajfmgehmnlllj) 安装，Firefox 用户在 [Firefox Add-ons](https://addons.mozilla.org/addon/agentscript/) 安装已签名版本；两者都随商店更新。Release 仍附带 `agentscript-extension-chrome-X.Y.Z.zip`（无法访问商店或离线时解压后在开发者模式加载）与未签名的 `agentscript-extension-firefox-X.Y.Z.xpi`（仅供临时加载/离线使用）。扩展与宿主主/次版本必须一致，必须随同一 tag 构建发布。扩展状态区按 `runtime.getPlatformInfo()` 识别平台，把用户导向 README / `README.zh-CN.md` 的对应安装章节（锚点见 `packages/extension/src/options.js` 的 `README_ANCHORS`，改 README 标题时同步）。
 - **Cargo 发布版**：不发布到 crates.io；已装 Rust 的用户（及不支持的平台）可从同一 tag 安装：`cargo install --git https://github.com/libook/agentscript --tag vX.Y.Z --locked agentscript`。
 
 本地验证发布脚本（无多平台环境时用占位文件验证清单逻辑）：

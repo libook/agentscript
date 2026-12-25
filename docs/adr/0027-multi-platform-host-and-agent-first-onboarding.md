@@ -73,3 +73,7 @@ ADR-0025/0026 只交付了 Windows x64 宿主，并把「宿主 → 扩展 → s
 - macOS 二进制未公证：经浏览器下载的 tar.gz 可能被 Gatekeeper 拦截，推荐按文档用 `install.sh` 安装；用户若手动解压需了解放行方式。
 - deb/AUR 升级后 skill 不会自动刷新，需要用户或 Agent 再运行一次 `agentscript skill install`；`agentscript upgrade` 在系统目录只能返回指引。
 - 扩展与 README 的锚点（中英文两套标题）是隐式契约，改标题需同步扩展常量与测试。
+
+## 进展
+
+- 2026-12-25：Chrome 扩展已在 [Chrome Web Store](https://chromewebstore.google.com/detail/agentscript/hmaolijboalhgmjojebajfmgehmnlllj) 上架。README（中英文）、`docs/user-guide.md`、`SKILL.md`（1.4.1）与 `skills/agentscript/scripts/install.sh` 的下一步提示已将 Chrome/Edge 的扩展安装入口改为 Chrome Web Store 链接，上文「Chrome·Edge（项目页说明）」的引导由该链接取代；Release 的 `agentscript-extension-chrome-X.Y.Z.zip` 保留为无法访问商店或离线时的备用加载方式。Chrome Web Store 的摘要与详细说明文案见 `docs/agents/store-listings.md`。
