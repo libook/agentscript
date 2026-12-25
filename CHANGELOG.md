@@ -4,7 +4,7 @@
 
 ### 变更
 
-- **文档与扩展商店**：Chrome 扩展已在 [Chrome Web Store](https://chromewebstore.google.com/detail/agentscript/hmaolijboalhgmjojebajfmgehmnlllj) 上架。README（中英文）、`docs/user-guide.md`、`skills/agentscript/SKILL.md`（升至 1.4.1）与 `skills/agentscript/scripts/install.sh` 的下一步提示统一指向 Chrome Web Store（Edge 需在 `edge://extensions` 开启「允许来自其他商店的扩展」），Release 的 `agentscript-extension-chrome-X.Y.Z.zip` 保留为无法访问商店或离线时的备用加载方式；`docs/agents/releasing.md` 与 ADR-0026/0027 进展注记同步。新增 `docs/agents/store-listings.md`，记录 Chrome Web Store 中英文摘要（英文摘要修正为 132 字符以内）与详细说明（中文 2,738 字符、英文 6,036 字符，按「用途、为何安装、如何使用、使用前留意、隐私链接」组织）。
+- **文档与扩展商店**：Chrome 扩展已在 [Chrome Web Store](https://chromewebstore.google.com/detail/agentscript/hmaolijboalhgmjojebajfmgehmnlllj) 上架。README（中英文）、`docs/user-guide.md`、`skills/agentscript/SKILL.md`（升至 1.4.1）与 `skills/agentscript/scripts/install.sh` 的下一步提示统一指向 Chrome Web Store（Edge 需在 `edge://extensions` 开启「允许来自其他商店的扩展」），Release 的 `agentscript-extension-chrome-X.Y.Z.zip` 保留为无法访问商店或离线时的备用加载方式；`docs/agents/releasing.md` 与 ADR-0026/0027 进展注记同步。新增 `docs/agents/store-listings.md`，记录 Chrome Web Store 中英文摘要（英文摘要修正为 132 字符以内）与详细说明（中文 2,726 字符、英文 5,973 字符，按「用途、为何安装、如何使用、使用前留意、隐私链接」组织，直接陈述功能，不用「不是……而是……」句式）。
 
 ## 0.7.4 — 2026-12-21
 

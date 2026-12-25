@@ -8,7 +8,7 @@ Chrome Web Store 与 Firefox Add-ons 的商店页面文案集中记录在这里�
 - 名称：`AgentScript`
 - 语言：简体中文、English（在开发者后台分别填写各语言的商店信息）
 - 字段上限：摘要 132 字符；详细说明 16,000 字符
-- 摘要以商店后台上限 132 字符为准（中文版与扩展 manifest 的 `ext_description` 一致；英文版见下，当前扩展 manifest 的英文 `ext_description` 为 139 字符，商店页会截断，下次发版时可同步为下面这版）。详细说明当前长度：中文 2,738 字符、English 6,036 字符（均含换行），远低于 16,000 字符上限。
+- 摘要以商店后台上限 132 字符为准（中文版与扩展 manifest 的 `ext_description` 一致；英文版见下，当前扩展 manifest 的英文 `ext_description` 为 139 字符，商店页会截断，下次发版时可同步为下面这版）。详细说明当前长度：中文 2,726 字符、English 5,973 字符（均含换行），远低于 16,000 字符上限。
 
 ### 摘要（简体中文）
 
@@ -27,11 +27,11 @@ Safely turn any website into tools an Agent can call: run approved scripts on pa
 ```text
 AgentScript 把你在浏览器里常用的网站，变成 AI Agent 可以安全调用的工具。
 
-它不是让 AI 直接接管你的浏览器，而是给你一套「先审阅、再授权、可撤销」的方式：你安装或编写小的 .agent.js 脚本，在扩展里审阅完整代码并批准；本地的 AI Agent 之后只能通过能力标识和 JSON 参数调用这些能力。每次调用都在临时标签页中运行，完成后关闭。
+AgentScript 采用「先审阅、再授权、可撤销」的方式：你安装或编写小的 .agent.js 脚本，在扩展里审阅完整代码并批准；本地的 AI Agent 之后只能通过能力标识和 JSON 参数调用这些能力。每次调用都在临时标签页中运行，完成后关闭。
 
 ■ 为什么安装 AgentScript
 
-• 让 Agent 真正用上你的浏览器：很多工作发生在网页上而不是 API 里。AgentScript 让 Agent 能读取页面数据、填写表单、执行重复操作——使用你浏览器里已有的登录状态，不需要把密码或 Cookie 交给 Agent。
+• 让 Agent 真正用上你的浏览器：很多工作发生在网页上，未必有现成的 API。AgentScript 让 Agent 能读取页面数据、填写表单、执行重复操作——使用你浏览器里已有的登录状态，不需要把密码或 Cookie 交给 Agent。
 • 你始终掌握控制权：脚本必须经你人工批准才能进入；调用通道里只有能力标识和参数，永远不传代码。Agent 不能替你安装脚本，也不能凭空执行任意代码。
 • 边界由扩展强制执行：每个脚本必须声明可访问的站点（@match / @exclude）和允许的 HTTP 方法（@methods）；脚本自身的网络请求只能指向当前页同源，跨域或未声明的方法会在发出前被拒绝。
 • 一次调用，一个临时页：每次调用打开临时标签页执行并在结束后关闭，脚本之间不共享状态，也不会一直占着你的窗口。
@@ -79,7 +79,7 @@ agentscript run <能力标识> --params '{"key":"value"}'
 • 版本匹配：扩展与宿主的主/次版本必须一致（例如同为 0.7.x）。版本不匹配时扩展会提示，更新任意一端即可，无需重新配对。
 • 用户脚本开关：Chrome / Edge 138 及以上版本需要在扩展详情页开启「允许用户脚本」（Allow User Scripts）；扩展选项页会提示当前状态。
 • 权限用途：为了在你批准的站点上运行脚本，扩展需要访问网页的权限（<all_urls>）、标签页、存储等权限；它不会在后台随意浏览你未批准的页面。权限用途详见隐私政策与源码。
-• 安全边界：AgentScript 的隔离与同源网络边界用于约束脚本行为，但不是防御蓄意恶意代码的沙箱；批准前请阅读完整代码，只安装你信任的来源。
+• 安全边界：AgentScript 的隔离与同源网络边界用于约束脚本行为，不能防御蓄意恶意代码；批准前请阅读完整代码，只安装你信任的来源。
 • 不提供云端 AI：本扩展不连接任何云端大模型，也不包含 AI 服务；你的 Agent 由你自己选择并运行。
 
 ■ 链接与隐私
@@ -95,11 +95,11 @@ agentscript run <能力标识> --params '{"key":"value"}'
 ```text
 AgentScript turns the websites you already use into tools your AI agent can call safely.
 
-Instead of handing an AI agent free rein over your browser, AgentScript gives you a review-first workflow: you install or write small .agent.js scripts, review the full code in the extension, and approve them. Your local AI agent can then call only those approved capabilities, passing just a capability id and JSON parameters. Every call runs in a temporary tab and closes when it finishes.
+AgentScript uses a review-first workflow: you install or write small .agent.js scripts, review the full code in the extension, and approve them. Your local AI agent can then call only those approved capabilities, passing just a capability id and JSON parameters. Every call runs in a temporary tab and closes when it finishes.
 
 ■ Why install AgentScript
 
-• Put your browser to work for your agent: Much of your work lives on web pages, not in APIs. AgentScript lets an agent read page data, fill forms and perform repetitive tasks using the login sessions already in your browser — without handing the agent your passwords or cookies.
+• Put your browser to work for your agent: Much of your work lives on web pages without a ready API. AgentScript lets an agent read page data, fill forms and perform repetitive tasks using the login sessions already in your browser — without handing the agent your passwords or cookies.
 • You stay in control: Scripts enter only after you approve them. The call channel carries a capability id and parameters, never code. Agents cannot approve scripts for you or run arbitrary code out of thin air.
 • Boundaries are enforced by the extension: Every script must declare the sites it may touch (@match / @exclude) and the HTTP methods it may use (@methods). Requests made by a script are limited to the current page's origin; cross-origin requests and undeclared methods are rejected before they are sent.
 • One call, one disposable tab: Each call runs in a fresh temporary tab and closes when done. Scripts share no state and do not keep occupying your window.
@@ -147,7 +147,7 @@ Every command outputs JSON, and calls carry only a capability id and parameters.
 • Matching versions: The extension and host must share the same major and minor version (for example, both 0.7.x). If they do not match, the extension tells you; update either side — no re-pairing needed.
 • User Scripts switch: On Chrome / Edge 138+, enable "Allow User Scripts" on the extension details page before first use; the options page shows whether it is enabled.
 • Permissions: To run approved scripts on the sites you allow, the extension requests access to web pages (<all_urls>), tabs, storage and related permissions. It does not browse pages you have not approved in the background. See the privacy policy and source for details.
-• Security boundary: AgentScript's isolation and same-origin network boundary constrain script behavior, but it is not a sandbox against deliberately malicious code. Read the full code before approving and only install scripts from sources you trust.
+• Security boundary: AgentScript's isolation and same-origin network boundary constrain script behavior; they do not defend against deliberately malicious code. Read the full code before approving and only install scripts from sources you trust.
 • No cloud AI: This extension does not connect to any cloud LLM and is not an AI service itself. You choose and run your own agent.
 
 ■ Links & privacy
