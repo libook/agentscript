@@ -133,6 +133,11 @@ pub enum Event {
         include_disabled: bool,
         reply: Reply<Option<oneshot::Receiver<Vec<Value>>>>,
     },
+    StartSourceQuery {
+        executor_name: String,
+        capability: String,
+        reply: Reply<Option<oneshot::Receiver<ApiResult>>>,
+    },
     EnqueueInvocation {
         executor_name: String,
         capability: String,
@@ -270,6 +275,11 @@ struct QueryEntry {
     reply: oneshot::Sender<Vec<Value>>,
 }
 
+struct SourceQueryEntry {
+    conn: u64,
+    reply: oneshot::Sender<ApiResult>,
+}
+
 struct ConnInfo {
     out: mpsc::UnboundedSender<OutMsg>,
     is_pair_page: bool,
@@ -309,6 +319,7 @@ pub struct StateMachine {
     authed_conns: HashSet<u64>,
     conn_owner: HashMap<u64, (u64, String)>,
     queries: HashMap<String, QueryEntry>,
+    source_queries: HashMap<String, SourceQueryEntry>,
     next_uid: u64,
     next_waiter: u64,
     server_stop: Option<oneshot::Sender<()>>,
@@ -363,6 +374,7 @@ impl StateMachine {
             authed_conns: HashSet::new(),
             conn_owner: HashMap::new(),
             queries: HashMap::new(),
+            source_queries: HashMap::new(),
             next_uid: 1,
             next_waiter: 1,
             server_stop: Some(server_stop),
@@ -519,6 +531,9 @@ impl StateMachine {
             Event::StartQuery { executor_name, include_disabled, reply } => {
                 self.handle_start_query(&executor_name, include_disabled, reply);
             }
+            Event::StartSourceQuery { executor_name, capability, reply } => {
+                self.handle_start_source_query(&executor_name, &capability, reply);
+            }
             Event::EnqueueInvocation { executor_name, capability, params, timeout_seconds, reply } => {
                 self.handle_enqueue(executor_name, capability, params, timeout_seconds, reply);
             }
@@ -542,7 +557,12 @@ impl StateMachine {
                 self.handle_ws_closed(conn, close_code, close_reason);
             }
             Event::QueryTimeout { request_id } => {
-                if let Some(entry) = self.queries.remove(&request_id) {
+                if let Some(entry) = self.source_queries.remove(&request_id) {
+                    let _ = entry.reply.send(Err(ErrorObj::new(
+                        "TIMEOUT",
+                        "执行器未在时限内返回脚本源码",
+                    )));
+                } else if let Some(entry) = self.queries.remove(&request_id) {
                     let _ = entry.reply.send(Vec::new());
                 }
             }
@@ -899,6 +919,42 @@ impl StateMachine {
                 };
                 let _ = entry.reply.send(caps);
             }
+            "source" => {
+                let Some(request_id) = msg.get("requestId").and_then(|v| v.as_str()) else { return };
+                let matches_conn = self
+                    .source_queries
+                    .get(request_id)
+                    .map(|q| q.conn == conn)
+                    .unwrap_or(false);
+                if !matches_conn {
+                    return;
+                }
+                let entry = self.source_queries.remove(request_id).unwrap();
+                let result = if msg.get("ok") == Some(&Value::Bool(true)) {
+                    let mut map = Map::new();
+                    for key in ["id", "version", "installedAt", "enabled", "length", "sha256", "source"] {
+                        if let Some(v) = msg.get(key) {
+                            map.insert(key.to_string(), v.clone());
+                        }
+                    }
+                    Ok(Value::Object(map))
+                } else {
+                    let code = msg
+                        .get("error")
+                        .and_then(|e| e.get("code"))
+                        .and_then(|c| c.as_str())
+                        .unwrap_or("SYSTEM")
+                        .to_string();
+                    let message = msg
+                        .get("error")
+                        .and_then(|e| e.get("message"))
+                        .and_then(|m| m.as_str())
+                        .unwrap_or("执行器返回脚本源码失败")
+                        .to_string();
+                    Err(ErrorObj { code, message })
+                };
+                let _ = entry.reply.send(result);
+            }
             "pong" => {}
             _ => {
                 if !self.authed_conns.contains(&conn) {
@@ -977,6 +1033,21 @@ impl StateMachine {
         for key in query_ids {
             if let Some(entry) = self.queries.remove(&key) {
                 let _ = entry.reply.send(Vec::new());
+            }
+        }
+        // 源码查询同样立即以执行器离线收场，不必等 3 秒超时
+        let source_ids: Vec<String> = self
+            .source_queries
+            .iter()
+            .filter(|(_, q)| q.conn == conn)
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in source_ids {
+            if let Some(entry) = self.source_queries.remove(&key) {
+                let _ = entry.reply.send(Err(ErrorObj::new(
+                    "EXECUTOR_OFFLINE",
+                    "执行器离线，未返回脚本源码",
+                )));
             }
         }
         let Some((uid, name)) = self.conn_owner.remove(&conn) else { return };
@@ -1068,6 +1139,39 @@ impl StateMachine {
             "type": "query_capabilities",
             "requestId": request_id,
             "includeDisabled": include_disabled
+        });
+        self.send_json(conn, &frame);
+        let tx = self.tx.clone();
+        let rid = request_id.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(QUERY_CAPABILITIES_TIMEOUT_MS)).await;
+            let _ = tx.send(Event::QueryTimeout { request_id: rid });
+        });
+        let _ = reply.send(Some(qrx));
+    }
+
+    fn handle_start_source_query(
+        &mut self,
+        executor_name: &str,
+        capability: &str,
+        reply: Reply<Option<oneshot::Receiver<ApiResult>>>,
+    ) {
+        let Some(ex) = self.executors.get(executor_name) else {
+            let _ = reply.send(None);
+            return;
+        };
+        if !ex.online || ex.conn.is_none() {
+            let _ = reply.send(None);
+            return;
+        }
+        let conn = ex.conn.unwrap();
+        let request_id = uuid_v4();
+        let (qtx, qrx) = oneshot::channel();
+        self.source_queries.insert(request_id.clone(), SourceQueryEntry { conn, reply: qtx });
+        let frame = json!({
+            "type": "query_source",
+            "requestId": request_id,
+            "id": capability
         });
         self.send_json(conn, &frame);
         let tx = self.tx.clone();

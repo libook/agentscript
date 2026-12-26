@@ -9,6 +9,11 @@ import { parseScript } from '@agentscript/core';
 const KEY = 'scripts';
 const LEGACY_RESET_KEY = 'legacyResetAt';
 
+async function sha256Hex(bytes) {
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 export class ScriptStore {
   constructor(storage) { this.storage = storage; }
 
@@ -86,8 +91,27 @@ export class ScriptStore {
     return at;
   }
 
-  // hello 用的能力摘要（不含脚本体——代码不出执行器）。停用的脚本不进清单：
-  // Agent 看到的清单就是"现在能调什么"。
+  // 按标识读取已安装脚本的完整源码与元信息（含停用项）。只读：不写存储、不进调用记录；
+  // 仅供宿主的显式只读命令 `agentscript source` 按需返回（源码是不可信数据）。
+  // length 是 UTF-8 字节数，sha256 是同一段字节的十六进制摘要，只用于对照版本/差异。
+  async readInstalledSource(id) {
+    const rec = await this.get(id);
+    if (!rec) return null;
+    const source = typeof rec.source === 'string' ? rec.source : '';
+    const bytes = new TextEncoder().encode(source);
+    return {
+      id: rec.id,
+      version: rec.version ?? '',
+      installedAt: rec.installedAt ?? '',
+      enabled: rec.enabled !== false,
+      length: bytes.length,
+      sha256: await sha256Hex(bytes),
+      source,
+    };
+  }
+
+  // hello 用的能力摘要（不含脚本体——能力摘要默认不含源码，源码仅在显式只读命令下按需返回）。
+  // 停用的脚本不进清单：Agent 看到的清单就是"现在能调什么"。
   // includeDisabled 只给"找一个调不到的能力"这种排障路径用：宿主平时拿到的是启用清单，
   // 调用失败时再问一次全量，才能把"没有这个能力"和"你把它停用了"分开——对 Agent 来说
   // 这两件事的行动建议相反（去装/换个名字 vs 去选项页启用）。

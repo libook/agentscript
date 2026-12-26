@@ -73,6 +73,7 @@ export class ChannelClient {
     this.concurrency = 4;
     this.stopped = false;
     this.onQueryCapabilities = null; // 注入：实时返回能力摘要（ADR-0001 宿主无镜像）
+    this.onQuerySource = null; // 注入：按标识读取已安装源码（`agentscript source` 只读查询）
     // 选项页查询任务/取消控制消息的请求-响应台账（ADR-0020）
     this.pendingRequests = new Map();
     this.requestSeq = 0;
@@ -358,6 +359,27 @@ export class ChannelClient {
         // 透传请求参数：includeDisabled 用于"调不到时再问一次"，把停用说清楚
         const caps = this.onQueryCapabilities ? await this.onQueryCapabilities(msg) : this.capabilities;
         this.send({ type: 'capabilities', requestId: msg.requestId, capabilities: caps });
+        break;
+      }
+      case 'query_source': {
+        // 显式只读查询：只回给宿主，不写调用记录/outbox（宿主也不落盘）
+        const id = typeof msg.id === 'string' ? msg.id : '';
+        let found = null;
+        try {
+          found = this.onQuerySource ? await this.onQuerySource(id) : null;
+        } catch (e) {
+          this.log('source query failed: ' + (e?.message ?? e));
+        }
+        if (found) {
+          this.send({ type: 'source', requestId: msg.requestId, ok: true, ...found });
+        } else {
+          this.send({
+            type: 'source',
+            requestId: msg.requestId,
+            ok: false,
+            error: { code: 'CAPABILITY_NOT_FOUND', message: `没有已安装的脚本 ${id}` },
+          });
+        }
         break;
       }
       case 'tasks':

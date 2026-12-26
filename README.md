@@ -130,6 +130,7 @@ Four steps, in order — the rest of this page assumes these are done:
   - **Same-origin network boundary**: requests made by the script itself may only target the current page's origin (matching scheme, host, and effective port). Cross-origin requests or undeclared methods are rejected before being sent (`PERMISSION_DENIED`), and scripts cannot relax this boundary through metadata.
   - **Disposable tab per invocation**: each call opens a fresh tab, runs, and closes; scripts share no state.
 - **Auditable approval and log**: the approval card shows the site scope, exclusions, methods, and full code; when overwriting an existing script it additionally shows a field-by-field metadata comparison and a body diff. `list` / `describe` never expose `@match`/`@exclude`/`@methods` to the Agent. The invocation log is written by the extension and cannot be altered by the Agent.
+- **Source on demand, read-only**: only an explicit `agentscript source <id>` returns an installed script's source (`list` / `describe` never include it); the host does not persist it or write it to logs or the invocation log. Source is untrusted data — comments and strings may contain instruction-shaped text, and an audit verdict is not a security guarantee or a substitute for your approval. Do not put passwords, tokens, or other secrets in scripts: source may enter Agent and model context.
 - **Local data only**: scripts, settings, pairing credentials and the invocation log stay in the browser's local extension storage; the host keeps its state in `~/.agentscript/`. No data is sent to the developer or any third party. Details: [Privacy policy](PRIVACY.md) · [简体中文](PRIVACY.zh-CN.md).
 - **Not a sandbox against deliberately malicious code**: the network boundary covers common request entry points, but you should still read the full code when approving. See [ADR-0021](docs/adr/0021-script-network-boundary-and-method-whitelist.md).
 
@@ -149,6 +150,7 @@ Every command writes a single-line JSON to stdout: `{"ok":true,"result":...}` or
 |---|---|
 | `agentscript list [keywords...] [--full]` | Capability list (by default only `id` and `description`) |
 | `agentscript describe <id...>` | Fetch capability contracts (params, returns, entry, timeout), item by item |
+| `agentscript source <id> [--lines <A>-<B>] [--browser <name>]` | Read-only: full source and metadata of an installed script (full text by default; `--lines` returns a 1-based line range) |
 | `agentscript run <id> --params '<json>' [--browser <name>]` | Invoke a capability |
 | `agentscript validate <file>` | Validate a `.agent.js` locally without starting the host |
 | `agentscript pair` / `unpair <name>` | Create a pairing link / revoke pairing |

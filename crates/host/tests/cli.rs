@@ -547,3 +547,120 @@ async fn tasks_cancel_and_cancel_queued_do_not_autostart_with_per_item_semantics
 
     cleanup(&env);
 }
+
+#[tokio::test]
+async fn source_command_returns_installed_script_and_supports_line_ranges() {
+    let state_dir = temp_dir("agentscript-source");
+    let port = free_port();
+    let env = CliEnv::new(state_dir.clone(), port);
+    let cap = cli_cap();
+
+    // source 是实际命令：宿主没起时自动拉起
+    assert_eq!(cli(&["list"], &env).await.code, 0);
+    let pair = cli(&["pair"], &env).await;
+    assert_eq!(pair.code, 0, "{}", pair.json);
+    let token = token_from_pair_url(pair.json["result"]["url"].as_str().unwrap());
+    let p = pair_executor(port, &token, "chrome", "chrome", vec![cap.clone()], 4, HOST_VERSION).await;
+    assert_eq!(p.hello["type"], "hello_ok", "握手失败：{}", p.hello);
+
+    let source = "line1\nSECRET_SOURCE_MARKER\nline3\nline4";
+    let sha = "b".repeat(64);
+    let reply = |request_id: &Value| {
+        json!({
+            "type": "source",
+            "requestId": request_id,
+            "ok": true,
+            "id": "/get-item",
+            "version": "1.0.0",
+            "installedAt": "2026-12-26T00:00:00.000Z",
+            "enabled": true,
+            "length": source.len(),
+            "sha256": sha,
+            "source": source,
+        })
+    };
+
+    // 默认返回完整原文与元信息（单行 JSON、stdout 干净）
+    let p_src = spawn_cli(&["source", "get-item"], &env);
+    let q = p.ws.next().await;
+    assert_eq!(q["type"], "query_source", "{q}");
+    assert_eq!(q["id"], "/get-item");
+    p.ws.send(reply(&q["requestId"]));
+    let res = p_src.await.unwrap();
+    assert_eq!(res.code, 0, "{}", res.json);
+    assert_eq!(res.stderr, "");
+    assert_eq!(res.json["ok"], true);
+    let result = res.json["result"].as_object().expect("result 不是对象");
+    assert_eq!(result.len(), 7, "字段应恰为 id/version/installedAt/enabled/length/sha256/source：{result:?}");
+    assert_eq!(res.json["result"]["id"], "/get-item");
+    assert_eq!(res.json["result"]["version"], "1.0.0");
+    assert_eq!(res.json["result"]["installedAt"], "2026-12-26T00:00:00.000Z");
+    assert_eq!(res.json["result"]["enabled"], true);
+    assert_eq!(res.json["result"]["length"], source.len());
+    assert_eq!(res.json["result"]["sha256"], sha);
+    assert_eq!(res.json["result"]["source"], source);
+
+    // --lines 2-3：只回片段，仍给完整源码的 length/sha256 与生效范围
+    let p_src = spawn_cli(&["source", "get-item", "--lines", "2-3"], &env);
+    let q = p.ws.next().await;
+    assert_eq!(q["type"], "query_source");
+    p.ws.send(reply(&q["requestId"]));
+    let lined = p_src.await.unwrap();
+    assert_eq!(lined.code, 0, "{}", lined.json);
+    assert_eq!(lined.json["result"]["source"], "SECRET_SOURCE_MARKER\nline3");
+    assert_eq!(lined.json["result"]["length"], source.len());
+    assert_eq!(lined.json["result"]["sha256"], sha);
+    assert_eq!(lined.json["result"]["lineRange"], json!({"from": 2, "to": 3, "totalLines": 4}));
+
+    // --browser 指定执行器
+    let p_src = spawn_cli(&["source", "get-item", "--browser", "chrome"], &env);
+    let q = p.ws.next().await;
+    assert_eq!(q["type"], "query_source");
+    p.ws.send(reply(&q["requestId"]));
+    assert_eq!(p_src.await.unwrap().code, 0);
+
+    // 行范围超出总行数：执行器回包后以 INVALID_PARAMS 失败（退出码 1）
+    let p_src = spawn_cli(&["source", "get-item", "--lines", "9-10"], &env);
+    let q = p.ws.next().await;
+    assert_eq!(q["type"], "query_source");
+    p.ws.send(reply(&q["requestId"]));
+    let out_of_range = p_src.await.unwrap();
+    assert_eq!(out_of_range.code, 1, "{}", out_of_range.json);
+    assert_eq!(out_of_range.json["error"]["code"], "INVALID_PARAMS");
+
+    // 格式错误的 --lines：不发查询，直接 INVALID_PARAMS（退出码 1）
+    for bad in [vec!["source", "get-item", "--lines", "0-1"], vec!["source", "get-item", "--lines", "abc"], vec!["source", "get-item", "--lines"]] {
+        let r = cli(&bad, &env).await;
+        assert_eq!(r.code, 1, "{bad:?} → {}", r.json);
+        assert_eq!(r.json["error"]["code"], "INVALID_PARAMS", "{bad:?}");
+    }
+
+    // 不存在 / 未配对的浏览器 / 缺参数
+    let missing = cli(&["source", "nope"], &env).await;
+    assert_eq!(missing.code, 1, "{}", missing.json);
+    assert_eq!(missing.json["error"]["code"], "CAPABILITY_NOT_FOUND");
+    let unknown_browser = cli(&["source", "get-item", "--browser", "safari"], &env).await;
+    assert_eq!(unknown_browser.code, 1, "{}", unknown_browser.json);
+    assert_eq!(unknown_browser.json["error"]["code"], "EXECUTOR_NOT_FOUND");
+    let usage = cli(&["source"], &env).await;
+    assert_eq!(usage.code, 2, "{}", usage.json);
+    assert_eq!(usage.json["error"]["code"], "SYSTEM");
+
+    // 只读：源码不进 daemon 日志、不写状态目录里的任何文件
+    let log = fs::read_to_string(state_dir.join("daemon.log")).unwrap_or_default();
+    assert!(!log.contains("SECRET_SOURCE_MARKER"), "源码不得写进 daemon.log");
+    for entry in fs::read_dir(&state_dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_file() {
+            let content = fs::read(&path).unwrap_or_default();
+            assert!(
+                !String::from_utf8_lossy(&content).contains("SECRET_SOURCE_MARKER"),
+                "源码不得落盘：{}",
+                path.display()
+            );
+        }
+    }
+
+    p.ws.close().await;
+    cleanup(&env);
+}

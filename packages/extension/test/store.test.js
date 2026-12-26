@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import { ScriptStore } from '../src/store.js';
 import { memoryStorage } from '../src/channel.js';
 
@@ -82,7 +83,7 @@ test('能力摘要带 id / namespace / name 三个字段', async () => {
   assert.equal(cap.id, 'alice/todos');
   assert.equal(cap.namespace, 'alice');
   assert.equal(cap.name, 'todos');
-  assert.equal(cap.source, undefined, '代码不出执行器');
+  assert.equal(cap.source, undefined, '能力摘要默认不含源码（源码只在显式只读命令下按需返回）');
 });
 
 // 宿主查不到能力时会再问一次全量：只有这条路径能回答"是没有，还是被你停了"
@@ -101,4 +102,39 @@ test('停用的脚本：默认清单里没有，全量查询里带 enabled:false
   await store.setEnabled(liveId, true);
   const all2 = await store.capabilitySummaries({ includeDisabled: true });
   assert.equal(all2.find((c) => c.id === 'bob/todos').enabled, true);
+});
+
+// ---- 按标识读取已安装源码（agentscript source 的扩展侧数据源）----
+
+test('readInstalledSource 返回完整源码与元信息：UTF-8 字节长度、sha256、停用也可读', async () => {
+  const { store } = setup();
+  const source = src('todos', 'alice')
+    .replace('// @match', '// @version 1.2.3\n// @match')
+    + '// 中文注释：长度按 UTF-8 字节算\n';
+  const { id } = await store.install(store.prepare(source));
+  await store.setEnabled(id, false);
+
+  const got = await store.readInstalledSource('alice/todos');
+  const rec = await store.get('alice/todos');
+  assert.equal(got.id, 'alice/todos');
+  assert.equal(got.version, '1.2.3');
+  assert.equal(got.installedAt, rec.installedAt);
+  assert.equal(got.enabled, false, '停用的脚本也允许读取，带 enabled:false');
+  assert.equal(got.source, source, '返回已安装原文，不做摘要或脱敏');
+  assert.equal(got.length, Buffer.byteLength(source, 'utf8'));
+  assert.notEqual(got.length, source.length, '含中文时字节长度应大于字符数');
+  assert.equal(
+    got.sha256,
+    crypto.createHash('sha256').update(source, 'utf8').digest('hex'),
+    'sha256 应是完整源码 UTF-8 字节的十六进制摘要',
+  );
+});
+
+test('readInstalledSource 找不到标识时返回 null（不改动存储）', async () => {
+  const { storage, store } = setup();
+  await store.install(store.prepare(src('todos', 'alice')));
+  const before = await storage.get(['scripts']);
+  assert.equal(await store.readInstalledSource('nope/x'), null);
+  assert.equal(await store.readInstalledSource(''), null);
+  assert.deepEqual(await storage.get(['scripts']), before);
 });
