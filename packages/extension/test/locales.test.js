@@ -37,6 +37,8 @@ const NOT_TEXT = new Set([
   // runtime 消息类型
   'claim_pair', 'clear_credential', 'install_from_url', 'ui_lang', 'log_clear',
   'cancel_task', 'clear_queue', 'get_cli_offer', 'clear_cli_offer',
+  // 编辑器试跑（P1.4）
+  'editor_trial_run', 'editor_trial_cancel',
 ]);
 
 function literals() {

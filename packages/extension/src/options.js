@@ -1894,6 +1894,257 @@ window.addEventListener('beforeunload', (e) => {
   if (!$('editorOverlay').hidden && editorDirty()) { e.preventDefault(); e.returnValue = ''; }
 });
 
+// ---------- 编辑器试跑（P1.4，议题 #19）----------
+// 当前编辑器内容（含未保存修改）+ 参数，经后台同一引擎在临时页执行一次；
+// 不写脚本库、不写调用记录、不写调试快照，诊断只在本模态里展示。
+let trialRunning = false;
+let trialId = null;
+let trialOutcome = null;
+let trialSeq = 0;
+
+function newTrialId() {
+  return `trial-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function makeNode(tag, className = '', text = '') {
+  const el = document.createElement(tag);
+  if (className) el.className = className;
+  if (text !== '') el.textContent = text;
+  return el;
+}
+
+function syncTrialControls() {
+  $('trialRun').disabled = trialRunning;
+  $('trialCancel').hidden = !trialRunning;
+  $('trialCancel').disabled = false;
+  $('trialStatus').textContent = trialRunning ? t('trial_running') : '';
+}
+
+function openTrial() {
+  if (!editorView) return;
+  trialRunning = false;
+  trialId = null;
+  trialOutcome = null;
+  $('trialParamsError').hidden = true;
+  $('trialParamsError').textContent = '';
+  syncTrialControls();
+  renderTrialOutcome();
+  openOverlay($('trialOverlay'), { focus: '#trialRun', onEscape: closeTrial });
+}
+
+function closeTrial() {
+  if (trialRunning && trialId) {
+    const id = trialId;
+    trialSeq += 1; // 忽略这一轮迟到的结果
+    trialRunning = false;
+    trialId = null;
+    api.runtime.sendMessage({ type: 'editor_trial_cancel', id }).catch(() => {});
+  }
+  closeOverlay($('trialOverlay'));
+  $('trialParamsError').hidden = true;
+  // 恢复编辑器的模态语义：嵌套覆盖层关闭后，Esc 与 Tab 焦点循环仍要落在编辑器上
+  if (!$('editorOverlay').hidden) openOverlay($('editorOverlay'), { focus: '#trialScript', onEscape: closeEditor });
+}
+
+function parseTrialParams() {
+  const raw = $('trialParams').value.trim();
+  if (!raw) return { ok: true, params: {} };
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (e) {
+    return { ok: false, message: t('trial_params_invalid', { detail: e?.message ?? String(e) }) };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, message: t('trial_params_not_object') };
+  }
+  return { ok: true, params: parsed };
+}
+
+async function startTrialRun() {
+  if (trialRunning || !editorView) return;
+  const checked = parseTrialParams();
+  const errEl = $('trialParamsError');
+  if (!checked.ok) {
+    errEl.textContent = checked.message;
+    errEl.hidden = false;
+    $('trialParams').focus();
+    return;
+  }
+  errEl.hidden = true;
+  errEl.textContent = '';
+  const token = ++trialSeq;
+  const id = newTrialId();
+  trialId = id;
+  trialRunning = true;
+  trialOutcome = null;
+  renderTrialOutcome();
+  syncTrialControls();
+  const source = editorView.state.doc.toString();
+  let response;
+  try {
+    response = await api.runtime.sendMessage({ type: 'editor_trial_run', id, source, params: checked.params });
+  } catch (e) {
+    response = { ok: false, error: { code: 'SYSTEM', message: String(e?.message ?? e) }, debug: null };
+  }
+  if (token !== trialSeq) return;
+  trialRunning = false;
+  trialId = null;
+  trialOutcome = response && typeof response === 'object'
+    ? response
+    : { ok: false, error: { code: 'SYSTEM', message: '' }, debug: null };
+  syncTrialControls();
+  renderTrialOutcome();
+}
+
+async function cancelTrialRun() {
+  if (!trialRunning || !trialId) return;
+  $('trialCancel').disabled = true;
+  try { await api.runtime.sendMessage({ type: 'editor_trial_cancel', id: trialId }); } catch { /* 结果由原请求返回 */ }
+}
+
+function renderTrialOutcome() {
+  const wrap = $('trialOutcome');
+  const resultWrap = $('trialResultWrap');
+  const resultEl = $('trialResult');
+  const errorEl = $('trialError');
+  const diag = $('trialDiag');
+  resultEl.textContent = '';
+  resultWrap.hidden = true;
+  errorEl.textContent = '';
+  errorEl.hidden = true;
+  diag.textContent = '';
+  if (!trialOutcome) {
+    wrap.hidden = true;
+    return;
+  }
+  wrap.hidden = false;
+  if (trialOutcome.ok) {
+    resultEl.textContent = JSON.stringify(trialOutcome.result, null, 2) ?? String(trialOutcome.result);
+    resultWrap.hidden = false;
+  } else {
+    const err = trialOutcome.error ?? {};
+    const { text, detail } = describeError(t, err.code, err.message ?? '');
+    const head = errorEl.appendChild(document.createElement('strong'));
+    head.textContent = `${err.code ?? 'SYSTEM'}: ${text ?? detail}`;
+    if (text && detail) errorEl.appendChild(document.createTextNode(` ${t('install_detail_with', { detail })}`));
+    if (err.line) errorEl.appendChild(document.createTextNode(` ${t('line_at', { line: err.line })}`));
+    errorEl.hidden = false;
+  }
+  renderTrialDiag(diag, trialOutcome.debug);
+}
+
+// 诊断从观测信封的 catalog/details 还原；所有内容都是不可信数据，只用 textContent 写入
+function renderTrialDiag(host, debug) {
+  if (!debug || typeof debug !== 'object') return;
+  const meta = debug.meta ?? {};
+  const catalog = debug.catalog ?? {};
+  const details = debug.details ?? {};
+  host.appendChild(makeNode('h3', '', t('trial_diag_title')));
+  host.appendChild(makeNode('p', 'faint', t('trial_diag_meta', {
+    browser: meta.browser ?? '—',
+    origin: meta.origin ?? '—',
+  })));
+  if (Array.isArray(meta.coverage) && meta.coverage.length) {
+    host.appendChild(makeNode('p', 'faint', t('trial_diag_coverage', { items: meta.coverage.join(', ') })));
+  }
+  if (Array.isArray(meta.gaps) && meta.gaps.length) {
+    host.appendChild(makeNode('p', 'faint', t('trial_diag_gaps', { items: meta.gaps.join(', ') })));
+  }
+  const runtime = Array.isArray(details.runtime) ? details.runtime : [];
+  const stages = runtime.filter((e) => e?.kind === 'stage');
+  if (stages.length) {
+    const sec = makeNode('section', 'trial-section');
+    sec.appendChild(makeNode('h4', '', t('trial_diag_stages', { count: stages.length })));
+    const ul = makeNode('ul', 'trial-list');
+    for (const s of stages) {
+      ul.appendChild(makeNode('li', 'mono', t('trial_diag_stage_line', {
+        name: s.name ?? '', durationMs: s.durationMs ?? 0, sinceStartMs: s.sinceStartMs ?? 0,
+      })));
+    }
+    sec.appendChild(ul);
+    host.appendChild(sec);
+  }
+  const errors = runtime.filter((e) => e?.kind === 'error');
+  if (errors.length) {
+    const sec = makeNode('section', 'trial-section');
+    sec.appendChild(makeNode('h4', '', t('trial_diag_errors', { count: errors.length })));
+    for (const e of errors) {
+      const parts = [String(e.code ?? e.name ?? e.kind)];
+      if (e.stage) parts.push(String(e.stage));
+      if (e.line != null) parts.push(t('line_at', { line: e.line }));
+      const item = document.createElement('details');
+      item.className = 'trial-item';
+      item.open = true;
+      item.appendChild(makeNode('summary', '', parts.join(' · ')));
+      item.appendChild(makeNode('pre', 'trial-pre mono', JSON.stringify(e, null, 2)));
+      sec.appendChild(item);
+    }
+    host.appendChild(sec);
+  }
+  const consoleEntries = runtime.filter((e) => e?.kind === 'console');
+  if (consoleEntries.length) {
+    const sec = makeNode('section', 'trial-section');
+    sec.appendChild(makeNode('h4', '', t('trial_diag_console', { count: consoleEntries.length })));
+    const ul = makeNode('ul', 'trial-list');
+    for (const c of consoleEntries) ul.appendChild(makeNode('li', 'mono', `${c.level ?? 'log'}: ${c.text ?? ''}`));
+    sec.appendChild(ul);
+    host.appendChild(sec);
+  }
+  const selectors = runtime.filter((e) => e?.kind === 'selector');
+  if (selectors.length) {
+    const sec = makeNode('section', 'trial-section');
+    sec.appendChild(makeNode('h4', '', t('trial_diag_selectors', { count: selectors.length })));
+    const ul = makeNode('ul', 'trial-list');
+    for (const m of selectors) ul.appendChild(makeNode('li', 'mono', `${m.method ?? ''}(${m.selector ?? ''})`));
+    sec.appendChild(ul);
+    host.appendChild(sec);
+  }
+  const requests = Array.isArray(catalog.request) ? catalog.request : [];
+  if (requests.length) {
+    const detailById = new Map((Array.isArray(details.request) ? details.request : []).map((r) => [r?.id, r]));
+    const sec = makeNode('section', 'trial-section');
+    sec.appendChild(makeNode('h4', '', t('trial_diag_requests', { count: requests.length })));
+    for (const r of requests) {
+      const parts = [t('trial_diag_request_line', {
+        method: r.method ?? '—', url: r.url ?? '', status: r.status ?? '—', durationMs: r.durationMs ?? '—',
+      })];
+      if (r.hasRequestShape) parts.push(t('trial_diag_request_shape'));
+      if (r.hasResponseShape) parts.push(t('trial_diag_response_shape'));
+      const item = document.createElement('details');
+      item.className = 'trial-item';
+      item.appendChild(makeNode('summary', '', parts.join(' · ')));
+      const detail = detailById.get(r.id);
+      if (detail) item.appendChild(makeNode('pre', 'trial-pre mono', JSON.stringify(detail, null, 2)));
+      sec.appendChild(item);
+    }
+    host.appendChild(sec);
+  }
+  const pages = Array.isArray(catalog.page) ? catalog.page : [];
+  if (pages.length) {
+    const detailById = new Map((Array.isArray(details.page) ? details.page : []).map((p) => [p?.id, p]));
+    const sec = makeNode('section', 'trial-section');
+    sec.appendChild(makeNode('h4', '', t('trial_diag_page', { count: pages.length })));
+    for (const p of pages) {
+      const detail = detailById.get(p.id);
+      const item = document.createElement('details');
+      item.className = 'trial-item';
+      item.appendChild(makeNode('summary', '', t('trial_diag_page_line', {
+        phase: p.phase ?? '', title: detail?.title ?? p.title ?? '', url: detail?.url ?? p.url ?? '',
+      })));
+      if (detail?.html != null) item.appendChild(makeNode('pre', 'trial-pre mono', String(detail.html)));
+      else if (detail) item.appendChild(makeNode('pre', 'trial-pre mono', JSON.stringify(detail, null, 2)));
+      sec.appendChild(item);
+    }
+    host.appendChild(sec);
+  }
+}
+
+$('trialScript').addEventListener('click', openTrial);
+$('trialRun').addEventListener('click', startTrialRun);
+$('trialCancel').addEventListener('click', cancelTrialRun);
+$('trialClose').addEventListener('click', closeTrial);
+
 // ---------- 启动 ----------
 
 (async () => {
@@ -1913,6 +2164,7 @@ window.addEventListener('beforeunload', (e) => {
     if (!$('importOverlay').hidden) renderImportList();
     if (!$('approvalOverlay').hidden && prepared) renderApproval();
     if (!$('historyOverlay').hidden && historyId) openHistory(historyId);
+    if (!$('trialOverlay').hidden) { syncTrialControls(); renderTrialOutcome(); }
   });
 
   $('concurrency').value = concurrency;

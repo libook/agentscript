@@ -240,6 +240,19 @@ tr.log-row:hover td { background: var(--surface-2); }
 .detail-grid dd { margin: 0; font-family: var(--mono); word-break: break-all; }
 
 /* ---- 覆盖层：模态与编辑器 ---- */
+/* 编辑器试跑（P1.4）：盖在全屏编辑器之上，输出诊断与页面 HTML 时各自滚动 */
+#trialOverlay { z-index: 40; }
+#trialParams { min-height: 6rem; }
+.trial-pre {
+  background: var(--surface-2); padding: var(--space-2); border-radius: var(--radius-sm);
+  overflow: auto; max-height: 16rem; font-size: var(--fs-sm);
+  white-space: pre-wrap; word-break: break-word; margin: var(--space-1) 0;
+}
+.trial-section { margin-top: var(--space-3); }
+.trial-section h4 { margin: 0 0 var(--space-1); font-size: var(--fs-sm); color: var(--text-muted); }
+.trial-list { margin: var(--space-1) 0; padding-left: var(--space-4); font-size: var(--fs-sm); }
+.trial-item { margin: var(--space-2) 0; }
+.trial-item > summary { cursor: pointer; font-size: var(--fs-sm); color: var(--text-muted); }
 .overlay {
   position: fixed; inset: 0; z-index: 20;
   display: grid; place-items: center;
@@ -620,6 +633,7 @@ pre.code { background: var(--surface-2); padding: var(--space-3); overflow: auto
         <option value="spa" data-i18n="template_spa"></option>
       </select>
     </span>
+    <button id="trialScript" data-i18n="editor_trial"></button>
     <button id="exportScript" data-i18n="editor_export"></button>
     <button id="saveScript" class="primary" data-i18n="editor_save"></button>
   </div>
@@ -638,6 +652,35 @@ pre.code { background: var(--surface-2); padding: var(--space-3); overflow: auto
   <p id="editorError" class="hint warn" hidden></p>
   <div id="editorWarnings" class="hint warn" hidden></div>
   <div id="editorHost" class="editor"></div>
+</div>
+
+<!-- 编辑器试跑（P1.4）：用当前编辑器内容（含未保存修改）走同一引擎在临时页执行；
+     不写脚本库、不写调用记录，诊断直接显示在这里（不写调试快照） -->
+<div id="trialOverlay" class="overlay" hidden>
+  <div class="dialog wide" role="dialog" aria-modal="true" aria-labelledby="trialTitle">
+    <h2 id="trialTitle" data-i18n="trial_title"></h2>
+    <p class="muted" data-i18n="trial_desc"></p>
+    <label for="trialParams" data-i18n="trial_params_label"></label>
+    <textarea id="trialParams" spellcheck="false" data-i18n-placeholder="trial_params_placeholder"></textarea>
+    <p id="trialParamsError" class="hint warn" hidden></p>
+    <div class="toolbar">
+      <button id="trialRun" class="primary" data-i18n="trial_run"></button>
+      <button id="trialCancel" hidden data-i18n="trial_cancel"></button>
+      <span class="spacer"></span>
+      <span id="trialStatus" class="faint" role="status"></span>
+    </div>
+    <div id="trialOutcome" hidden>
+      <div id="trialResultWrap" hidden>
+        <h3 data-i18n="trial_result_title"></h3>
+        <pre id="trialResult" class="trial-pre mono"></pre>
+      </div>
+      <p id="trialError" class="hint danger" hidden></p>
+      <div id="trialDiag"></div>
+    </div>
+    <div class="dialog-actions">
+      <button id="trialClose" data-i18n="action_close"></button>
+    </div>
+  </div>
 </div>
 
 <script src="options.js"></script>

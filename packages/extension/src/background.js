@@ -153,6 +153,18 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       case 'reconnect': channel.retryDelay = 1000; channel.connect(true); sendResponse({ ok: true }); break;
       // 清空记录走后台：写操作只在这一个上下文里排队，选项页直接删会和追加撞车
       case 'log_clear': await invocationLog.clear(); sendResponse({ ok: true }); break;
+      // 编辑器试跑（P1.4，议题 #19）：当前编辑器内容（含未保存修改）走同一引擎，
+      // 不写脚本库、不写调用记录、不经通道/Agent，诊断直接随结果返回编辑器
+      case 'editor_trial_run':
+        sendResponse(await engine.runTrial({
+          id: typeof msg.id === 'string' ? msg.id : null,
+          source: typeof msg.source === 'string' ? msg.source : '',
+          params: msg.params && typeof msg.params === 'object' ? msg.params : {},
+        }));
+        break;
+      case 'editor_trial_cancel':
+        sendResponse(await engine.cancel(String(msg.id), { reason: 'cancelled' }));
+        break;
       // 清除凭据（ADR-0013：选项页那边先勾选才可点，这里只负责执行）
       case 'clear_credential':
         await channel.clearCredential();

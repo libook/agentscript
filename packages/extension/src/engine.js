@@ -47,6 +47,10 @@ export class ExecutionEngine {
     const { id, capability, name, params } = msg;
     const debug = msg.debug === true;
     const dbg = debug ? this.newDebugCtx({ capability: capability ?? name ?? null, receivedAt: this.now() }) : null;
+    const deliver = {
+      result: (value, bytes, summary) => this.channel.sendResult(id, value, bytes, summary),
+      error: (code, message, bytes, summary) => this.channel.sendError(id, code, message, bytes, summary),
+    };
     const earlyError = async (code, message, stage, capabilityId) => {
       let summary = null;
       if (dbg) {
@@ -54,7 +58,7 @@ export class ExecutionEngine {
         this.debugError(dbg, { code, stage, message });
         summary = await this.settleDebugCtx(dbg, { error: { code, stage, message } });
       }
-      return this.channel.sendError(id, code, message, undefined, summary);
+      return deliver.error(code, message, undefined, summary);
     };
     // 宿主按能力标识派发；短名兜底只为兼容旧宿主（同一版本两端一起换）
     const scripts = await this.store.list();
@@ -67,17 +71,74 @@ export class ExecutionEngine {
     // 并说明"已停用"，Agent 才能给出正确建议（去选项页启用，而不是去装一个）
     if (script.enabled === false)
       return earlyError('CAPABILITY_NOT_FOUND', `能力 ${script.id} 已停用，可在扩展选项页启用`, 'lookup', script.id);
+    return this.startInvocation({ id, script, params, debug, dbg, deliver, trial: false });
+  }
 
+  // 选项页编辑器「试跑」（议题 #19 / #21）：当前编辑器内容（含未保存修改）走同一引擎、
+  // 同一临时页/同源/@methods 边界与同一诊断采集；不写脚本库、不写调用记录、不经通道/Agent。
+  // 诊断快照不写入 debugStore（不会覆盖 Agent 的 `run --debug` 快照），直接随结果返回给编辑器。
+  async runTrial({ source, params = {}, id = null } = {}) {
+    let prepared;
+    try {
+      prepared = this.store.prepare(typeof source === 'string' ? source : '');
+    } catch (e) {
+      const error = { code: e?.code ?? 'SYSTEM', message: e?.message ?? String(e) };
+      if (Number.isInteger(e?.line) && e.line > 0) error.line = e.line;
+      return { ok: false, error, debug: null };
+    }
+    const script = {
+      ...prepared,
+      source: typeof prepared.source === 'string' ? prepared.source : String(source ?? ''),
+      enabled: true,
+    };
+    const trialId = id ?? `trial-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    const dbg = this.newDebugCtx({ capability: script.id, receivedAt: this.now() });
+    dbg.persist = false;
+    return new Promise((resolve) => {
+      let delivered = null;
+      let runSettled = false;
+      let resolved = false;
+      // 等「结果已投递」且「临时页收尾完成」两件事都发生后再返回：成功/失败路径的投递
+      // 发生在收尾之前，取消/关页路径的投递发生在收尾之后，两边都要覆盖。
+      const tryResolve = () => {
+        if (resolved || !delivered || !runSettled) return;
+        resolved = true;
+        resolve(delivered);
+      };
+      const deliver = {
+        result: (value, bytes, summary) => {
+          delivered = { ok: true, result: value, debug: summary ?? null };
+          tryResolve();
+        },
+        error: (code, message, bytes, summary) => {
+          delivered = { ok: false, error: { code, message }, debug: summary ?? null };
+          tryResolve();
+        },
+      };
+      this.startInvocation({ id: trialId, script, params, debug: true, dbg, deliver, trial: true })
+        .then(
+          () => { runSettled = true; tryResolve(); },
+          (e) => {
+            if (!delivered) delivered = { ok: false, error: { code: 'SYSTEM', message: e?.message ?? String(e) }, debug: null };
+            runSettled = true;
+            tryResolve();
+          },
+        );
+    });
+  }
+
+  // 参数校验 + 开页执行（正常调用与编辑器试跑共用）；结果/错误经 deliver 回调送出。
+  async startInvocation({ id, script, params, debug, dbg, deliver, trial = false }) {
     // 1-2. 参数校验 + 入口渲染 + match 校验（不开页）
     if (dbg) dbg.stage = 'validate';
     const check = checkInvocation(script, params);
     if (!check.ok) {
+      let summary = null;
       if (dbg) {
         this.debugError(dbg, { code: check.error.code, stage: 'validate', message: check.error.message });
-        const summary = await this.settleDebugCtx(dbg, { error: { code: check.error.code, stage: 'validate', message: check.error.message } });
-        return this.channel.sendError(id, check.error.code, check.error.message, undefined, summary);
+        summary = await this.settleDebugCtx(dbg, { error: { code: check.error.code, stage: 'validate', message: check.error.message } });
       }
-      return this.channel.sendError(id, check.error.code, check.error.message);
+      return await deliver.error(check.error.code, check.error.message, undefined, summary);
     }
     if (dbg) {
       dbg.capability = script.id;
@@ -85,7 +146,10 @@ export class ExecutionEngine {
       dbg.log.meta.origin = originOf(check.url);
       this.debugStage(dbg, 'validated');
     }
+    await this.executeInvocation({ id, script, params, check, debug, dbg, deliver, trial });
+  }
 
+  async executeInvocation({ id, script, params, check, debug, dbg, deliver, trial = false }) {
     let tabId = null;
     // 取消信号（ADR-0020）：可打断正在等待的加载/执行，且 cancel() 能在 finally 收完页后
     // 等到 record.done，再按「页面已关闭」结算 INVOCATION_CANCELLED。
@@ -99,6 +163,8 @@ export class ExecutionEngine {
       pageClosed: false, settled: false,
       stopWatch: null, cancelPromise, rejectCancel, done,
       debug: dbg,
+      deliver,
+      trial: trial === true,
     };
     this.active.set(id, record);
     // 单一时间预算：页面加载等待与脚本执行共享 @timeout（spec：加载等待计入超时）
@@ -186,7 +252,7 @@ export class ExecutionEngine {
         return await this.fail(id, 'RESULT_TOO_LARGE', '结果超过 1 MiB 上限', bytes);
       if (!this.claimSettlement(record)) return;
       const summary = dbg ? await this.settleDebugCtx(dbg, { ok: true }) : null;
-      this.channel.sendResult(id, value, bytes, summary); // 字节数进调用记录（出参不入库）
+      await deliver.result(value, bytes, summary); // 字节数进调用记录（出参不入库）
       this.active.delete(id);
     } catch (e) {
       if (record.cancelled || record.pageClosed) return;
@@ -251,6 +317,8 @@ export class ExecutionEngine {
       error: null,
       settled: false,
       summary: null,
+      // persist=false：编辑器试跑用，不写入 debugStore，摘要直接携带 details 返回编辑器
+      persist: true,
     };
   }
 
@@ -451,19 +519,23 @@ export class ExecutionEngine {
       }
       const envelope = log.finish(new Date(this.now()).toISOString());
       const details = log.exportDetails();
-      const stored = await this.debugStore.put({
-        capability: dbg.capability,
-        name: dbg.name,
-        browser: this.browser,
-        envelope,
-        details,
-      });
-      dbg.summary = {
-        debugId: stored.debugId,
-        expiresAt: stored.expiresAt,
-        meta: envelope.meta,
-        catalog: envelope.catalog,
-      };
+      if (dbg.persist === false) {
+        dbg.summary = { meta: envelope.meta, catalog: envelope.catalog, details };
+      } else {
+        const stored = await this.debugStore.put({
+          capability: dbg.capability,
+          name: dbg.name,
+          browser: this.browser,
+          envelope,
+          details,
+        });
+        dbg.summary = {
+          debugId: stored.debugId,
+          expiresAt: stored.expiresAt,
+          meta: envelope.meta,
+          catalog: envelope.catalog,
+        };
+      }
     } catch (e) {
       this.log(`debug snapshot failed: ${e?.message ?? e}`);
       dbg.summary = null;
@@ -1211,7 +1283,12 @@ ${debug ? `    if (__agsEnvelope && __agsEnvelope.__agsEnvelope === 'error' && _
       // 调试模式：快照异步组装后再结算（不阻塞 onRemoved 回调）
       this.debugError(record.debug, { code: 'PAGE_CLOSED', stage: record.debug.stage, message });
       this.settleDebugCtx(record.debug, { error: { code: 'PAGE_CLOSED', message, stage: record.debug.stage } })
-        .then((summary) => this.channel.sendError(id, 'PAGE_CLOSED', message, undefined, summary));
+        .then((summary) => {
+          if (record.deliver) record.deliver.error('PAGE_CLOSED', message, undefined, summary);
+          else this.channel.sendError(id, 'PAGE_CLOSED', message, undefined, summary);
+        });
+    } else if (record.deliver) {
+      record.deliver.error('PAGE_CLOSED', message);
     } else {
       this.channel.sendError(id, 'PAGE_CLOSED', message);
     }
@@ -1511,7 +1588,8 @@ ${debug ? `    if (__agsEnvelope && __agsEnvelope.__agsEnvelope === 'error' && _
         error: { code, message, stage: record.debug.error?.stage ?? record.debug.stage },
       });
     }
-    await this.channel.sendError(id, code, message, bytes, summary);
+    if (record?.deliver) await record.deliver.error(code, message, bytes, summary);
+    else await this.channel.sendError(id, code, message, bytes, summary);
   }
 
   // 硬终止（ADR-0020）：置取消标记、停定时器与导航监听、打断等待，等 finally 关掉临时页
@@ -1527,7 +1605,7 @@ ${debug ? `    if (__agsEnvelope && __agsEnvelope.__agsEnvelope === 'error' && _
       record.rejectCancel?.(Object.assign(new Error('cancelled'), { code: 'CANCELLED' }));
     }
     await record.done;
-    if (opts.reason === 'cancelled' && !record.cancelReported) {
+    if ((opts.reason === 'cancelled' || record.trial) && !record.cancelReported) {
       record.cancelReported = true;
       if (this.claimSettlement(record)) {
         const message = opts.message ?? INVOCATION_CANCELLED_RUNNING_MESSAGE;
@@ -1537,7 +1615,8 @@ ${debug ? `    if (__agsEnvelope && __agsEnvelope.__agsEnvelope === 'error' && _
           this.debugError(record.debug, { code: 'INVOCATION_CANCELLED', stage, message });
           summary = await this.settleDebugCtx(record.debug, { error: { code: 'INVOCATION_CANCELLED', message, stage } });
         }
-        await this.channel.sendError?.(id, 'INVOCATION_CANCELLED', message, undefined, summary);
+        if (record.deliver) await record.deliver.error('INVOCATION_CANCELLED', message, undefined, summary);
+        else await this.channel.sendError?.(id, 'INVOCATION_CANCELLED', message, undefined, summary);
       }
     }
     return true;
@@ -1578,7 +1657,7 @@ ${debug ? `    if (__agsEnvelope && __agsEnvelope.__agsEnvelope === 'error' && _
     const { orphanTabs = {} } = await this.store.storage.get(['orphanTabs']);
     // 在途调用认领的页不算孤儿。重连清理把它们一起关掉，正在跑的脚本会当场炸成
     // SCRIPT_ERROR——调用方以为脚本写坏了，实际只是我们自己把页面抽走了。
-    const live = new Set(this.queueSnapshot().map((r) => r.tabId).filter((tabId) => tabId != null));
+    const live = new Set([...this.active.values()].map((r) => r.tabId).filter((tabId) => tabId != null));
     const ids = Object.keys(orphanTabs).filter((id) => !live.has(orphanTabs[id]));
     for (const id of ids) {
       try { await this.api.tabs.remove(orphanTabs[id]); } catch {}
@@ -1592,6 +1671,9 @@ ${debug ? `    if (__agsEnvelope && __agsEnvelope.__agsEnvelope === 'error' && _
   }
 
   queueSnapshot() {
-    return [...this.active.entries()].map(([id, r]) => ({ id, tabId: r.tabId }));
+    // 编辑器试跑不是宿主调用：不进状态区的在途列表，也不经通道暴露
+    return [...this.active.entries()]
+      .filter(([, r]) => !r.trial)
+      .map(([id, r]) => ({ id, tabId: r.tabId }));
   }
 }

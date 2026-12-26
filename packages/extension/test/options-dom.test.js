@@ -28,7 +28,7 @@ test('options.html 的每个 id 都被用到（动态拼接的 tab/panel 除外�
   // 这两组由 tabEl()/panelEl() 按名字拼出来，不会以字面量出现在 $() 里
   const dynamic = ['tabScripts', 'tabTasks', 'tabLog', 'tabSettings', 'panelScripts', 'panelTasks', 'panelLog', 'panelSettings'];
   // 覆盖层的标题只做 aria-labelledby 的目标，不被 JS 读写
-  const labelledBy = ['addTitle', 'approvalTitle', 'importTitle', 'historyTitle'];
+  const labelledBy = ['addTitle', 'approvalTitle', 'importTitle', 'historyTitle', 'trialTitle'];
   // 表单里的提交按钮由 form 的 submit 事件驱动，不需要单独绑定
   const formSubmit = ['emptyUrlGo'];
   const unused = [...htmlIds].filter((id) => !jsIds.has(id) && !dynamic.includes(id) && !labelledBy.includes(id) && !formSubmit.includes(id));
@@ -36,7 +36,7 @@ test('options.html 的每个 id 都被用到（动态拼接的 tab/panel 除外�
 });
 
 test('覆盖层是模态：role=dialog + aria-modal + aria-labelledby', () => {
-  for (const id of ['addOverlay', 'approvalOverlay', 'importOverlay', 'historyOverlay']) {
+  for (const id of ['addOverlay', 'approvalOverlay', 'importOverlay', 'historyOverlay', 'trialOverlay']) {
     const block = new RegExp(`<div id="${id}"[\\s\\S]*?<div class="dialog[^"]*"([^>]*)>`).exec(html);
     assert.ok(block, `找不到 ${id} 的对话框`);
     assert.match(block[1], /role="dialog"/, `${id} 缺 role=dialog`);
@@ -344,4 +344,24 @@ test('任务标签页：独立标签与面板、执行中取消行内确认、�
   assert.match(js, /yes\.disabled = !cb\.checked/, '确认取消按钮要由勾选解锁');
   assert.match(js, /if \(!cb\.checked\) return;/, '点击确认取消时必须再校验勾选');
   assert.match(html, /<button id="clearQueue"[^>]*\bdisabled\b[^>]*aria-disabled="true"/, '清空排队按钮必须初始禁用');
+});
+
+// 编辑器试跑（P1.4，议题 #19）：用未保存内容走后台同一引擎，不写库、不写调用记录，
+// 结果与诊断只显示在模态里；页面 HTML/console 等不可信内容必须用 textContent 渲染。
+test('编辑器试跑：按钮/模态齐全，经后台试跑消息执行，不写库，诊断用 textContent 渲染', () => {
+  assert.match(html, /<button id="trialScript"[^>]*data-i18n="editor_trial"/, '编辑器头部要有试跑按钮');
+  assert.match(html, /id="trialOverlay"[\s\S]*?aria-labelledby="trialTitle"/, '试跑模态要有可访问性标题');
+  assert.match(html, /id="trialParams"/, '试跑要有参数输入');
+  assert.match(js, /api\.runtime\.sendMessage\(\{ type: 'editor_trial_run', id, source, params: checked\.params \}\)/, '试跑要把当前源码与参数发给后台');
+  assert.match(js, /api\.runtime\.sendMessage\(\{ type: 'editor_trial_cancel', id \}\)/, '关闭或取消时要中止后台试跑');
+  assert.match(js, /editorView\.state\.doc\.toString\(\)/, '试跑必须用编辑器当前内容（含未保存修改）');
+  const trialCode = js.slice(js.indexOf('// ---------- 编辑器试跑'));
+  const trialEnd = trialCode.indexOf('// ---------- 启动');
+  const trial = trialCode.slice(0, trialEnd);
+  assert.doesNotMatch(trial, /store\.install\(|store\.remove\(|refreshScripts\(|commitSave\(/, '试跑不得写入脚本库或刷新列表');
+  assert.doesNotMatch(trial, /innerHTML/, '诊断内容是不可信数据，不得使用 innerHTML');
+  assert.match(trial, /\.textContent =/, '诊断内容必须经 textContent 写入');
+  assert.match(trial, /JSON\.parse\(raw\)/, '参数在本地解析并提示非法 JSON');
+  assert.match(trial, /trial_params_not_object/, '参数必须是 JSON 对象');
+  assert.match(js, /function closeTrial\(\)[\s\S]*?openOverlay\(\$\('editorOverlay'\), \{ focus: '#trialScript', onEscape: closeEditor \}\)/, '关闭试跑后恢复编辑器模态语义');
 });

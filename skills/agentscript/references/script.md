@@ -291,7 +291,7 @@ agentscript validate path/to/script.agent.js --url 'https://example.com/orders/4
 
 校验通过后，仍要提醒用户：选择器是否选得中、页面结构是否如你所见，只有装好实际调用一次才知道；第一次调用建议选只读参数，或先让用户确认。
 
-`agentscript validate` 只做元数据/Schema 解析、URL 命中与启发式警告，不解析 JS；脚本体语法与入口形态由扩展在编辑、导入和批准前静态检查（`JS_SYNTAX_ERROR` / `JS_ENTRY_SHAPE`，带行号），带错误不能批准；兼容性断言是否通过只能在调用时验证：入口形态兜底与脚本抛错是 `SCRIPT_ERROR`，兼容性断言未通过是 `PAGE_INCOMPATIBLE`（不要重试，转告用户脚本已不适配当前页面、需要作者更新或停用）。
+`agentscript validate` 只做元数据/Schema 解析、URL 命中与启发式警告，不解析 JS；脚本体语法与入口形态由扩展在编辑、导入和批准前静态检查（`JS_SYNTAX_ERROR` / `JS_ENTRY_SHAPE`，带行号），带错误不能批准；兼容性断言是否通过只能在调用时验证：入口形态兜底与脚本抛错是 `SCRIPT_ERROR`，兼容性断言未通过是 `PAGE_INCOMPATIBLE`（不要重试，转告用户脚本已不适配当前页面、需要作者更新或停用）。另外，用户可以在扩展编辑器里点「试跑」，用当前未保存草稿在临时页执行并查看诊断（不写脚本库、不写调用记录、不经 CLI/宿主）；试跑只能由用户在编辑器里发起，Agent 无法触发，需要时可在交付话术里建议用户先试跑（只用只读参数，若脚本有写操作）。
 
 ## 调试已安装脚本（`run --debug`）
 
