@@ -80,8 +80,8 @@
 | `@exclude` | 否 | 排除范围，可多条，语法同 `@match`；命中的 URL 不注入，`@entry` 渲染结果也不允许落在排除范围内（`PARSE_ENTRY_EXCLUDED`） |
 | `@methods` | 否 | 脚本可用的 HTTP 方法白名单，逗号分隔。省略时默认 `GET, HEAD`；**声明即完整白名单**（不会自动并入默认值）；只接受 `GET HEAD OPTIONS POST PUT PATCH DELETE`，不支持 `*`（`PARSE_BAD_METHODS`） |
 | `@entry` | 是 | 入口 URL 模板，`{{参数名}}` 用参数填充 |
-| `@timeout` | 否 | 正数秒，默认 30；开页与执行共用 |
-| `@visible` | 否 | `true` 时前台开页（默认后台、不抢焦点）。页面慢或定时器敏感时用 |
+| `@timeout` | 否 | 正数秒，默认 30；开页与执行共用。可见等待脚本按需设 60–180 秒并在脚本内留 15–30 秒余量，建议不超过约 5 分钟（Chrome 上限为推断，待实测） |
+| `@visible` | 否 | `true` 时前台开页（默认后台、不抢焦点）。页面慢、定时器敏感，或需要用户在前台页面上完成登录/验证/挑战时用 |
 
 **`@match` 规则**（按 Chrome match pattern）：
 
@@ -133,6 +133,55 @@
 - 登录态用浏览器现有 Cookie。Cookie 失效被跳到登录页时，调用直接以 `URL_MISMATCH` 结束，脚本不会执行。
 - **单页面能力**：执行期间页面发生整页导航（点了跳转链接、表单默认提交跳走）会中断脚本并得到 `SCRIPT_ERROR`。遇到会跳页的动作：能阻止默认跳转并改为同页确认的就阻止（如 `event.preventDefault()` / 页面自己接管提交），否则把动作与读结果拆成两个能力，或让脚本提前返回 `{"submitted": true}` 这类可确认结果。
 - 默认后台开页时浏览器会把后台标签页的定时器压到约 1 秒级，轮询等待会比预期慢；等页面异步渲染用轮询，耗时都计入 `@timeout`。对时间敏感或依赖页面自身定时器的场景加 `@visible true`。
+
+## 需要人工参与的页面（登录 / 验证码 / 二次验证）
+
+脚本不能自动点击验证控件、读取或转传验证码/密码，也做不到跨页保持执行。先按下表选形态：
+
+| 情况 | 写法 |
+|---|---|
+| 页面加载后可能要求验证码/二次验证/人工确认，用户在场且能在同一页完成 | `@visible true` + `run` 内同页轮询等待；见下方规范与模板 |
+| 入口或执行中直接跳到登录/验证/挑战页（不在 `@match` 内） | 不写脚本绕过、不放宽 `@match` 去覆盖登录页；调用会返回 `URL_MISMATCH` 或导航中断的 `SCRIPT_ERROR`，由 Agent 请用户先在本浏览器完成后再重跑 |
+| 需要用户先去别处处理（先登录、先过验证） | 同上：用户处理完再重跑，脚本本身不处理登录 |
+| 多步流程中某一步需要人工 | 拆成多个能力由 Agent 串联（每个能力仍是独立临时页，跨步只靠浏览器 profile 的登录态衔接），不要在一个脚本里跨页或等跨调用状态 |
+| 高风险动作、弹窗/新窗口、WebAuthn/扫码等脚本写不了的步骤 | 不写进脚本：由用户人工操作，Agent 用只读能力核验 |
+
+可见等待脚本的写作规范（模板是抄写片段，不新增运行时 API）：
+
+- `@visible true` 放到前台（后台标签页定时器会被浏览器节流），并在调用前由 Agent 告知用户会打开前台页。
+- 统一一个 `deadline`；轮询间隔 300–500ms。`assertCompatible` 只做页面结构断言，**不等人**。
+- 成功与失败标记分开判断：成功标记出现就读结果返回；页面提示失败/拒绝/请重试就立刻返回明确失败，不要耗到超时。
+- 超时前 15–30 秒主动 `throw new Error(...)`，给出用户看得懂的下一步；别把等待拖到引擎的 `TIMEOUT`。
+- 只等不点、不读也不传验证码；不自动重试提交；写操作在动作后留出结果确认余量（等页面确认写成功后再返回）。
+- `@timeout` 要覆盖页面加载 + 断言 + 等待 + 余量：可见等待脚本按需设 60–180 秒，建议不超过约 5 分钟（Chrome 对单次执行的上限为推断，待实测）；加载、断言、执行共享同一个 `@timeout` 预算。
+
+模板片段（把选择器与成功/失败文案换成目标站点的）：
+
+```js
+// 元数据：@visible true、较长 @timeout（加载 + 断言 + 等待 + 余量）
+// @visible      true
+// @timeout      180
+({
+  async assertCompatible() {
+    // 只确认页面结构，不等待用户操作；轮询上限留在 @timeout 内
+    if (!document.querySelector('main')) throw new Error('页面缺少 main：站点可能已改版');
+    return true;
+  },
+  async run() {
+    const successText = () => document.querySelector('[data-verify-status="ok"]')?.textContent?.trim();
+    const failureText = () => document.querySelector('[data-verify-status="error"]')?.textContent?.trim();
+    const deadline = Date.now() + 150_000; // 早于 @timeout 30 秒，把可读错误留给调用方
+    while (Date.now() < deadline) {
+      const ok = successText();
+      if (ok) return { verified: true, status: ok };
+      const failed = failureText();
+      if (failed) return { verified: false, reason: failed };
+      await new Promise((r) => setTimeout(r, 400));
+    }
+    throw new Error('等待用户在页面上完成验证超时：请确认验证是否已完成、页面是否还在等待，再重试或改由人工处理');
+  },
+})
+```
 
 ## 写操作的脚本
 
