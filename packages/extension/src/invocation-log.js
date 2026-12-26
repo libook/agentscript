@@ -149,15 +149,15 @@ export class InvocationLog {
   }
 
   // 启动时：上一轮留在路上的调用永远不会再交回结果了。这正是"跑了但不知道结果"的定义，
-  // 与宿主放弃等待（cancel）同一含义。
+  // 与宿主放弃等待（cancel）同一含义。返回被改写的调用 id，调用方据此尽快通知宿主收场。
   settleStale() {
     return this.enqueue(async () => {
       const meta = await this.meta();
-      if (meta.days.length === 0) return 0;
+      if (meta.days.length === 0) return [];
       const keys = meta.days.map((d) => keyOf(d.day));
       const data = await this.storage.get(keys);
       const patch = {};
-      let n = 0;
+      const ids = [];
       for (const d of meta.days) {
         const bucket = data[keyOf(d.day)];
         if (!Array.isArray(bucket)) continue;
@@ -165,13 +165,13 @@ export class InvocationLog {
         for (const rec of bucket) {
           if (rec.status !== 'pending') continue;
           rec.status = 'UNKNOWN';
+          ids.push(rec.id);
           touched = true;
-          n++;
         }
         if (touched) patch[keyOf(d.day)] = bucket;
       }
-      if (n > 0) await this.storage.set(patch);
-      return n;
+      if (ids.length > 0) await this.storage.set(patch);
+      return ids;
     });
   }
 

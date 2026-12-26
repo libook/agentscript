@@ -733,6 +733,8 @@ async fn handle_socket(socket: WebSocket, tx: mpsc::UnboundedSender<Event>, is_p
     if tx.send(Event::WsConnected { conn, out: out_tx.clone(), is_pair_page }).is_err() {
         return;
     }
+    // 对端 Close 帧的 code/reason（P5 诊断）：只记录，不参与状态判定
+    let mut close_frame: Option<(u16, String)> = None;
     loop {
         tokio::select! {
             out = out_rx.recv() => {
@@ -758,7 +760,13 @@ async fn handle_socket(socket: WebSocket, tx: mpsc::UnboundedSender<Event>, is_p
                             }
                         }
                     }
-                    Some(Ok(Message::Close(_))) | None => break,
+                    Some(Ok(Message::Close(frame))) => {
+                        if let Some(frame) = frame {
+                            close_frame = Some((u16::from(frame.code), frame.reason.to_string()));
+                        }
+                        break;
+                    }
+                    None => break,
                     Some(Ok(_)) => {}
                     Some(Err(_)) => break,
                 }
@@ -766,7 +774,11 @@ async fn handle_socket(socket: WebSocket, tx: mpsc::UnboundedSender<Event>, is_p
         }
     }
     let _ = sink.close().await;
-    let _ = tx.send(Event::WsClosed { conn });
+    let (close_code, close_reason) = match close_frame {
+        Some((code, reason)) => (Some(code), Some(reason)),
+        None => (None, None),
+    };
+    let _ = tx.send(Event::WsClosed { conn, close_code, close_reason });
 }
 
 async fn pair_handler() -> Response {

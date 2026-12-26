@@ -144,7 +144,7 @@ pub enum Event {
     // WebSocket 连接
     WsConnected { conn: u64, out: mpsc::UnboundedSender<OutMsg>, is_pair_page: bool },
     WsMessage { conn: u64, msg: Value },
-    WsClosed { conn: u64 },
+    WsClosed { conn: u64, close_code: Option<u16>, close_reason: Option<String> },
     // 定时器到期
     QueryTimeout { request_id: String },
     InvocationTimeout { id: String },
@@ -538,8 +538,8 @@ impl StateMachine {
             Event::WsMessage { conn, msg } => {
                 self.handle_ws_message(conn, msg);
             }
-            Event::WsClosed { conn } => {
-                self.handle_ws_closed(conn);
+            Event::WsClosed { conn, close_code, close_reason } => {
+                self.handle_ws_closed(conn, close_code, close_reason);
             }
             Event::QueryTimeout { request_id } => {
                 if let Some(entry) = self.queries.remove(&request_id) {
@@ -959,9 +959,14 @@ impl StateMachine {
         self.finish(&id, Err(ErrorObj { code, message }));
     }
 
-    fn handle_ws_closed(&mut self, conn: u64) {
+    fn handle_ws_closed(&mut self, conn: u64, close_code: Option<u16>, close_reason: Option<String>) {
         self.conns.remove(&conn);
         self.authed_conns.remove(&conn);
+        if let Some(code) = close_code {
+            // 仅诊断日志：记录对端 WS Close 帧的 code/reason（不参与任何状态判定）
+            let reason = close_reason.unwrap_or_default();
+            self.log("ws_closed", Some(format!("conn={conn} code={code} reason={reason:?}")));
+        }
         // 该连接上挂起的实时能力查询立即按空返回，不必等超时。
         let query_ids: Vec<String> = self
             .queries
