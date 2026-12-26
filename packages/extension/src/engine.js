@@ -3,6 +3,9 @@
 // 真实环境传 globalThis.chrome / browser。
 import { checkInvocation, urlMatchesPattern, parseScript, matchRegexSource } from '@agentscript/core';
 import { RESULT_LIMIT_BYTES, INVOCATION_CANCELLED_RUNNING_MESSAGE } from './protocol.js';
+import { ObservationLog } from './envelope.js';
+import { Redactor, redactText, redactHtml, redactUrl } from './redact.js';
+import { DebugSnapshotStore, mapStackTrace, MAX_DEBUG_PAGE_HTML_CHARS, MAX_STACK_FRAMES, MAX_DEBUG_CONSOLE_ENTRIES, MAX_DEBUG_SELECTOR_MISSES } from './debug.js';
 
 // 加载轮询间隔。判定"稳定"需要连续两次读到同一 URL，故实际比页面就绪多花一个间隔。
 const LOAD_POLL_MS = 50;
@@ -15,12 +18,24 @@ const INCOMPATIBLE_SENTINEL = '__AGENTSCRIPT_PAGE_INCOMPATIBLE__';
 // 网络权限越界的哨兵（ADR-0021）：跨域请求或未在 @methods 声明的方法，映射为 PERMISSION_DENIED。
 const PERMISSION_DENIED_SENTINEL = '__AGENTSCRIPT_PERMISSION_DENIED__';
 
+function originOf(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl));
+    return u.protocol === 'http:' || u.protocol === 'https:' ? u.origin : null;
+  } catch {
+    return null;
+  }
+}
+
 export class ExecutionEngine {
-  constructor({ api, store, channel, logger = () => {} }) {
+  constructor({ api, store, channel, logger = () => {}, debugStore = null, browser = null, now = () => Date.now() }) {
     this.api = api;         // { tabs, userScripts, webNavigation? }
     this.store = store;     // ScriptStore
     this.channel = channel; // ChannelClient（sendResult/sendError）
     this.log = logger;
+    this.debugStore = debugStore ?? new DebugSnapshotStore({ logger });
+    this.browser = browser ?? channel?.browser ?? 'unknown';
+    this.now = now;
     this.active = new Map(); // invocationId -> { tabId, timer, cancelled, settled, pageClosed }
     this.tabToInvocation = new Map(); // tabId -> invocationId：tabs.onRemoved 反查（L1）
   }
@@ -29,21 +44,46 @@ export class ExecutionEngine {
   async handleInvoke(msg) {
     if (msg.cancelled) return this.cancel(msg.id, msg);
     const { id, capability, name, params } = msg;
+    const debug = msg.debug === true;
+    const dbg = debug ? this.newDebugCtx({ capability: capability ?? name ?? null, receivedAt: this.now() }) : null;
+    const earlyError = async (code, message, stage, capabilityId) => {
+      let summary = null;
+      if (dbg) {
+        if (capabilityId != null) dbg.capability = capabilityId;
+        this.debugError(dbg, { code, stage, message });
+        summary = await this.settleDebugCtx(dbg, { error: { code, stage, message } });
+      }
+      return this.channel.sendError(id, code, message, undefined, summary);
+    };
     // 宿主按能力标识派发；短名兜底只为兼容旧宿主（同一版本两端一起换）
     const scripts = await this.store.list();
     const script = capability
       ? scripts.find((s) => s.id === capability)
       : scripts.find((s) => s.name === name);
     const label = capability ?? name;
-    if (!script) return this.channel.sendError(id, 'CAPABILITY_NOT_FOUND', `能力 ${label} 不存在`);
+    if (!script) return earlyError('CAPABILITY_NOT_FOUND', `能力 ${label} 不存在`, 'lookup', label);
     // 停用的脚本不进能力清单，但可能有人拿着过期清单直接点名调用——按同样语义拒绝，
     // 并说明"已停用"，Agent 才能给出正确建议（去选项页启用，而不是去装一个）
     if (script.enabled === false)
-      return this.channel.sendError(id, 'CAPABILITY_NOT_FOUND', `能力 ${script.id} 已停用，可在扩展选项页启用`);
+      return earlyError('CAPABILITY_NOT_FOUND', `能力 ${script.id} 已停用，可在扩展选项页启用`, 'lookup', script.id);
 
     // 1-2. 参数校验 + 入口渲染 + match 校验（不开页）
+    if (dbg) dbg.stage = 'validate';
     const check = checkInvocation(script, params);
-    if (!check.ok) return this.channel.sendError(id, check.error.code, check.error.message);
+    if (!check.ok) {
+      if (dbg) {
+        this.debugError(dbg, { code: check.error.code, stage: 'validate', message: check.error.message });
+        const summary = await this.settleDebugCtx(dbg, { error: { code: check.error.code, stage: 'validate', message: check.error.message } });
+        return this.channel.sendError(id, check.error.code, check.error.message, undefined, summary);
+      }
+      return this.channel.sendError(id, check.error.code, check.error.message);
+    }
+    if (dbg) {
+      dbg.capability = script.id;
+      dbg.name = script.name;
+      dbg.log.meta.origin = originOf(check.url);
+      this.debugStage(dbg, 'validated');
+    }
 
     let tabId = null;
     // 取消信号（ADR-0020）：可打断正在等待的加载/执行，且 cancel() 能在 finally 收完页后
@@ -57,35 +97,54 @@ export class ExecutionEngine {
       tabId: null, timer: null, cancelled: false, cancelReported: false,
       pageClosed: false, settled: false,
       stopWatch: null, cancelPromise, rejectCancel, done,
+      debug: dbg,
     };
     this.active.set(id, record);
     // 单一时间预算：页面加载等待与脚本执行共享 @timeout（spec：加载等待计入超时）
     const deadline = Date.now() + script.timeoutSeconds * 1000;
     try {
       // 3. 开 tab
+      if (dbg) dbg.stage = 'open_tab';
       const tab = await this.api.tabs.create({ url: check.url, active: script.visible === true });
       tabId = tab.id;
       record.tabId = tabId;
       this.tabToInvocation.set(tabId, id);
       await this.rememberTab(id, tabId);
+      if (dbg) this.debugStage(dbg, 'tab_created');
       if (record.cancelled || record.pageClosed) return;
 
       // 4. 等加载完成
+      if (dbg) dbg.stage = 'load';
       await this.waitForLoad(tabId, deadline, check.url, record);
+      if (dbg) this.debugStage(dbg, 'load_complete');
       if (record.cancelled || record.pageClosed) return;
 
       // 注入前一刻复核实际 URL：必须在 @match 内，且不得落在 @exclude 内
+      if (dbg) dbg.stage = 'url_check';
       const current = await this.api.tabs.get(tabId);
       const currentUrl = current.url ?? '';
       if (!script.matches.some((p) => urlMatchesPattern(currentUrl, p))) {
-        return this.fail(id, 'URL_MISMATCH', `页面实际 URL ${currentUrl} 不在 @match 范围内（可能被重定向到登录页）`);
+        return await this.fail(id, 'URL_MISMATCH', `页面实际 URL ${currentUrl} 不在 @match 范围内（可能被重定向到登录页）`);
       }
       if ((script.excludes ?? []).some((p) => urlMatchesPattern(currentUrl, p)))
-        return this.fail(id, 'URL_MISMATCH', `页面实际 URL ${currentUrl} 落在 @exclude 排除范围内`);
+        return await this.fail(id, 'URL_MISMATCH', `页面实际 URL ${currentUrl} 落在 @exclude 排除范围内`);
+      if (dbg) {
+        this.debugStage(dbg, 'url_checked');
+        const pageOrigin = originOf(currentUrl);
+        if (pageOrigin) dbg.log.meta.origin = pageOrigin;
+      }
 
       // 5. 注入执行，等 Promise。
       // 导航监听必须先挂、再注入：提交可能发生在 execute 返回之后、等待逻辑建立之前。
-      const wrapped = this.wrapScript(script, params);
+      const built = this.buildWrapped(script, params, { debug });
+      const wrapped = built.code;
+      if (dbg) {
+        dbg.bodyLine = built.bodyLine;
+        dbg.bodySourceLine = built.bodySourceLine;
+        dbg.bodyLineCount = built.bodyLineCount;
+        this.debugStage(dbg, 'inject_started');
+        dbg.stage = 'run';
+      }
       const startedAt = Date.now();
       const watch = this.watchNavigation(tabId, startedAt);
       record.stopWatch = watch.stop;
@@ -101,35 +160,42 @@ export class ExecutionEngine {
         watch.stop();
       }
       if (record.cancelled || record.pageClosed) return;
+      if (dbg) {
+        this.debugStage(dbg, 'executed');
+        dbg.stage = 'result';
+      }
 
       // 6. 结果处理
       const first = Array.isArray(results) ? results[0] : results;
-      if (first?.error) return this.failDetail(id, first.error);
+      if (first?.error) return await this.failDetail(id, first.error);
       const envelope = first?.result;
+      if (envelope && typeof envelope === 'object' && envelope.__agsDebug)
+        this.ingestPageDebug(dbg, envelope.__agsDebug);
       // 包裹脚本把成功/失败都包成 resolved 的包络对象再交回来：Chrome 对 async 脚本的
       // Promise rejection 只返回空 result、不填 error（实测），不能让失败被报成成功 null。
       if (envelope && typeof envelope === 'object' && envelope.__agsEnvelope === 'error')
-        return this.failDetail(id, envelope.error);
+        return await this.failDetail(id, envelope.error, envelope.errorInfo);
       const value = envelope && typeof envelope === 'object' && envelope.__agsEnvelope === 'ok'
         ? (envelope.value ?? null)
         : (first?.result ?? null);
       const json = JSON.stringify(value);
-      if (json === undefined) return this.fail(id, 'SCRIPT_ERROR', '返回值不可 JSON 序列化');
+      if (json === undefined) return await this.fail(id, 'SCRIPT_ERROR', '返回值不可 JSON 序列化');
       const bytes = new TextEncoder().encode(json).length;
       if (bytes > RESULT_LIMIT_BYTES)
-        return this.fail(id, 'RESULT_TOO_LARGE', '结果超过 1 MiB 上限', bytes);
+        return await this.fail(id, 'RESULT_TOO_LARGE', '结果超过 1 MiB 上限', bytes);
       if (!this.claimSettlement(record)) return;
-      this.channel.sendResult(id, value, bytes); // 字节数进调用记录（出参不入库）
+      const summary = dbg ? await this.settleDebugCtx(dbg, { ok: true }) : null;
+      this.channel.sendResult(id, value, bytes, summary); // 字节数进调用记录（出参不入库）
       this.active.delete(id);
     } catch (e) {
       if (record.cancelled || record.pageClosed) return;
-      if (e?.code === 'TIMEOUT') return this.fail(id, 'TIMEOUT', `执行超过 ${script.timeoutSeconds}s 超时`);
+      if (e?.code === 'TIMEOUT') return await this.fail(id, 'TIMEOUT', `执行超过 ${script.timeoutSeconds}s 超时`);
       const text = String(e?.message ?? e);
       if (this.isChromePageGone(text)) {
         record.pageClosed = true;
-        return this.fail(id, 'PAGE_CLOSED', this.pageClosedMessage({ detail: text }));
+        return await this.fail(id, 'PAGE_CLOSED', this.pageClosedMessage({ detail: text }));
       }
-      this.fail(id, 'SCRIPT_ERROR', text);
+      return await this.fail(id, 'SCRIPT_ERROR', text);
     } finally {
       // 7. 无论成败关页。先摘掉反查表：引擎自己关页（或被取消）触发的 onRemoved 不得误报成用户关页
       clearTimeout(record.timer);
@@ -146,22 +212,267 @@ export class ExecutionEngine {
     }
   }
 
+  // ---- 调试诊断（P1.2，议题 #21 / #18）----
+  newDebugCtx({ capability = null, receivedAt = this.now() } = {}) {
+    const log = new ObservationLog({
+      browser: this.browser,
+      origin: null,
+      startedAt: new Date(receivedAt).toISOString(),
+      layers: ['page', 'runtime'],
+      coverage: ['page.renderedHtml', 'runtime.stages', 'runtime.errors', 'runtime.console', 'runtime.selectorMisses'],
+      gaps: ['request'],
+    });
+    return {
+      capability,
+      name: null,
+      startedAtMs: receivedAt,
+      stages: [{ name: 'received', at: receivedAt, sinceStartMs: 0, durationMs: 0 }],
+      lastStageAt: receivedAt,
+      stage: 'received',
+      log,
+      redactor: new Redactor(),
+      pageStages: [],
+      consoleEntries: [],
+      selectorMisses: [],
+      page: null,
+      bodyLine: null,
+      bodySourceLine: null,
+      bodyLineCount: 0,
+      error: null,
+      settled: false,
+      summary: null,
+    };
+  }
+
+  debugStage(dbg, name) {
+    if (!dbg) return;
+    const at = this.now();
+    dbg.stages.push({
+      name,
+      at,
+      sinceStartMs: at - dbg.startedAtMs,
+      durationMs: Math.max(0, at - dbg.lastStageAt),
+    });
+    dbg.lastStageAt = at;
+    dbg.stage = name;
+  }
+
+  debugError(dbg, fields = {}) {
+    if (!dbg) return;
+    const err = dbg.error ?? { code: null, stage: null, name: null, rawMessage: '', rawStack: '', line: null };
+    if (fields.code != null) err.code = fields.code;
+    if (fields.stage != null) err.stage = fields.stage;
+    if (fields.name != null) err.name = fields.name;
+    if (fields.message != null) err.rawMessage = String(fields.message);
+    if (fields.stack != null) err.rawStack = String(fields.stack);
+    if ('line' in fields) err.line = fields.line;
+    dbg.error = err;
+  }
+
+  // 接收页面内包裹代码交回的调试素材（阶段、console、选择器未命中、错误、页面 HTML）
+  ingestPageDebug(dbg, info) {
+    if (!dbg || !info || typeof info !== 'object') return;
+    if (Array.isArray(info.stages)) {
+      for (const s of info.stages.slice(0, 30)) {
+        if (!s || typeof s.name !== 'string' || !Number.isFinite(Number(s.startedAt))) continue;
+        dbg.pageStages.push({
+          name: s.name,
+          at: Number(s.startedAt),
+          durationMs: Number.isFinite(Number(s.durationMs)) ? Math.max(0, Number(s.durationMs)) : 0,
+        });
+      }
+    }
+    if (Array.isArray(info.console)) {
+      for (const c of info.console.slice(0, MAX_DEBUG_CONSOLE_ENTRIES)) {
+        if (!c || typeof c !== 'object') continue;
+        dbg.consoleEntries.push({
+          level: String(c.level ?? 'log'),
+          at: Number.isFinite(Number(c.at)) ? Number(c.at) : null,
+          text: String(c.text ?? ''),
+        });
+      }
+    }
+    if (Array.isArray(info.selectorMisses)) {
+      for (const m of info.selectorMisses.slice(0, MAX_DEBUG_SELECTOR_MISSES)) {
+        if (!m || typeof m !== 'object') continue;
+        dbg.selectorMisses.push({
+          method: String(m.method ?? ''),
+          selector: String(m.selector ?? ''),
+          at: Number.isFinite(Number(m.at)) ? Number(m.at) : null,
+        });
+      }
+    }
+    if (info.error && typeof info.error === 'object') {
+      this.debugError(dbg, {
+        name: info.error.name ?? null,
+        message: info.error.message ?? '',
+        stack: info.error.stack ?? '',
+        stage: info.error.phase ?? null,
+      });
+    }
+    if (info.page && typeof info.page === 'object') {
+      dbg.page = {
+        url: String(info.page.url ?? ''),
+        title: String(info.page.title ?? ''),
+        readyState: info.page.readyState ?? null,
+        visibilityState: info.page.visibilityState ?? null,
+        html: String(info.page.html ?? ''),
+      };
+    }
+  }
+
+  // 把本次调试素材组装成观测信封（脱敏后）存入诊断快照，返回附在结果/错误上的摘要。
+  async settleDebugCtx(dbg, outcome = {}) {
+    if (!dbg) return null;
+    if (dbg.settled) return dbg.summary ?? null;
+    dbg.settled = true;
+    try {
+      const log = dbg.log;
+      const redactor = dbg.redactor;
+      const failure = outcome.error ?? null;
+      if (failure) {
+        this.debugError(dbg, {
+          code: failure.code ?? null,
+          stage: failure.stage ?? dbg.error?.stage ?? dbg.stage,
+          message: failure.message ?? null,
+        });
+      }
+      // 引擎阶段与页面内阶段合并到同一时间轴（同一进程时钟，按 epoch 毫秒排序）
+      const merged = [
+        ...dbg.stages.map((s) => ({ ...s, source: 'engine' })),
+        ...dbg.pageStages.map((s) => ({
+          name: s.name,
+          at: s.at,
+          sinceStartMs: s.at - dbg.startedAtMs,
+          durationMs: s.durationMs,
+          source: 'page',
+        })),
+      ].sort((a, b) => a.at - b.at);
+      for (const s of merged) {
+        const atIso = new Date(s.at).toISOString();
+        const sinceStartMs = Math.max(0, Math.round(s.sinceStartMs));
+        const durationMs = Math.max(0, Math.round(s.durationMs));
+        log.addRuntime('stage', {
+          name: s.name,
+          at: atIso,
+          sinceStartMs,
+          durationMs,
+          summary: `${s.name} (${durationMs}ms)`,
+        }, {
+          name: s.name,
+          source: s.source,
+          at: atIso,
+          sinceStartMs,
+          durationMs,
+        });
+      }
+      if (dbg.error) {
+        const err = dbg.error;
+        const mapped = mapStackTrace(err.rawStack, {
+          bodyLine: dbg.bodyLine,
+          bodySourceLine: dbg.bodySourceLine,
+          bodyLineCount: dbg.bodyLineCount,
+          maxFrames: MAX_STACK_FRAMES,
+        });
+        const message = redactText(err.rawMessage ?? '', redactor);
+        const stack = mapped.stack ? redactText(mapped.stack, redactor) : '';
+        const line = err.line ?? mapped.line ?? null;
+        const stage = err.stage ?? dbg.stage;
+        const name = err.name || 'Error';
+        const code = err.code || null;
+        const clipped = message.length > 160 ? `${message.slice(0, 159)}…` : message;
+        const catalog = { stage, name, summary: code ? `${code}: ${clipped}` : clipped };
+        if (code) catalog.code = code;
+        if (line != null) catalog.line = line;
+        const detail = { name, message, stage };
+        if (code) detail.code = code;
+        if (line != null) detail.line = line;
+        if (stack) detail.stack = stack;
+        log.addRuntime('error', catalog, detail);
+      }
+      for (const c of dbg.consoleEntries.slice(0, MAX_DEBUG_CONSOLE_ENTRIES)) {
+        const text = redactText(c.text, redactor);
+        const atIso = c.at != null ? new Date(c.at).toISOString() : null;
+        const clipped = text.length > 120 ? `${text.slice(0, 119)}…` : text;
+        const catalog = { level: c.level, summary: `${c.level}: ${clipped}` };
+        if (atIso) catalog.at = atIso;
+        const detail = { level: c.level, text };
+        if (atIso) detail.at = atIso;
+        log.addRuntime('console', catalog, detail);
+      }
+      for (const m of dbg.selectorMisses.slice(0, MAX_DEBUG_SELECTOR_MISSES)) {
+        const selector = redactText(m.selector, redactor);
+        const atIso = m.at != null ? new Date(m.at).toISOString() : null;
+        const catalog = { method: m.method, selector, summary: `${m.method}(${selector})` };
+        if (atIso) catalog.at = atIso;
+        const detail = { method: m.method, selector };
+        if (atIso) detail.at = atIso;
+        log.addRuntime('selector', catalog, detail);
+      }
+      if (dbg.page) {
+        const rawHtml = dbg.page.html.slice(0, MAX_DEBUG_PAGE_HTML_CHARS);
+        const origin = originOf(dbg.page.url);
+        if (origin) log.meta.origin = origin;
+        log.addPage({
+          phase: 'final',
+          url: redactUrl(dbg.page.url, redactor),
+          title: redactText(dbg.page.title, redactor),
+          readyState: dbg.page.readyState,
+          visibilityState: dbg.page.visibilityState,
+          html: redactHtml(rawHtml, redactor),
+        });
+      } else if (!log.meta.gaps.includes('page')) {
+        log.meta.gaps.push('page');
+      }
+      const envelope = log.finish(new Date(this.now()).toISOString());
+      const details = log.exportDetails();
+      const stored = await this.debugStore.put({
+        capability: dbg.capability,
+        name: dbg.name,
+        browser: this.browser,
+        envelope,
+        details,
+      });
+      dbg.summary = {
+        debugId: stored.debugId,
+        expiresAt: stored.expiresAt,
+        meta: envelope.meta,
+        catalog: envelope.catalog,
+      };
+    } catch (e) {
+      this.log(`debug snapshot failed: ${e?.message ?? e}`);
+      dbg.summary = null;
+    }
+    return dbg.summary;
+  }
+
   wrapScript(script, params) {
+    return this.buildWrapped(script, params, { debug: false }).code;
+  }
+
+  // 生成注入页面的包裹脚本；debug=true 时额外挂上 console 捕获、选择器未命中插桩、
+  // 阶段计时与最终页面 HTML 采集（全部在 finally 中还原/收尾）。
+  // 返回的 bodyLine 是脚本体在生成代码里的起始行（1-based），用于把错误栈映射回 .agent.js。
+  buildWrapped(script, params, { debug = false } = {}) {
     // 脚本体约定：async (params) => result，或 { assertCompatible?, run } 对象。
     // 入库的是完整 source；执行时重新解析取脚本体与权限声明（@exclude/@methods），
     // 并去掉尾随分号避免 (expr;) 语法错误。
     const parsed = parseScript(script.source);
     const body = parsed.body.replace(/;\s*$/, '');
+    const bodyIndex = script.source.lastIndexOf(parsed.body);
+    const bodySourceLine = bodyIndex >= 0 ? script.source.slice(0, bodyIndex).split('\n').length : 1;
+    const bodyLineCount = Math.max(1, parsed.body.split('\n').length);
     const sentinel = JSON.stringify(INCOMPATIBLE_SENTINEL);
     // 说明实际值用，不直接 JSON.stringify 整个值：循环引用会抛，超长对象会淹没报错。
     // 所有结果/异常都包进 resolved 的包络对象：Chrome 对 async 脚本的 rejection 只给空
     // result 不填 error，直接 reject 会让失败在 Chrome 上变成 ok:true / result:null。
-    return `(async () => {
+    const head = `(async () => {
   let __agsRestoreNet = () => {};
-  try {
+  let __agsEnvelope;
+${debug ? this.debugPageHelpers() : ''}  try {
     ${this.navigationGuard(parsed.matches, parsed.excludes)}
     __agsRestoreNet = ${this.networkGuard(parsed.methods)};
-    const __agsDescribe = (v) => {
+${debug ? `    __agsDbg.beginPhase('entry');\n` : ''}    const __agsDescribe = (v) => {
       if (v === undefined) return 'undefined';
       if (v === null) return 'null';
       const t = typeof v;
@@ -175,7 +486,9 @@ export class ExecutionEngine {
     const __agsIncompatible = (reason) => {
       throw new Error(${sentinel} + reason);
     };
-    const __agsEntry = (${body});
+    const __agsEntry = (`;
+    const bodyLine = head.split('\n').length;
+    const tail = `);
     let __agsRun;
     let __agsAssert = null;
     if (typeof __agsEntry === 'function') {
@@ -196,7 +509,7 @@ export class ExecutionEngine {
     const __agsParams = ${JSON.stringify(params)};
     if (__agsAssert) {
       let __agsResult;
-      try {
+${debug ? `      __agsDbg.beginPhase('assert_compatible');\n` : ''}      try {
         __agsResult = await __agsAssert.call(__agsEntry, __agsParams);
       } catch (e) {
         if (e instanceof Error) {
@@ -209,40 +522,215 @@ export class ExecutionEngine {
         __agsIncompatible('兼容性断言未通过（返回 ' + __agsDescribe(__agsResult) + '）');
       }
     }
-    const __agsValue = await __agsRun.call(__agsEntry, __agsParams);
-    return { __agsEnvelope: 'ok', value: __agsValue };
+${debug ? `    __agsDbg.beginPhase('run');\n` : ''}    const __agsValue = await __agsRun.call(__agsEntry, __agsParams);
+    __agsEnvelope = { __agsEnvelope: 'ok', value: __agsValue };
   } catch (e) {
-    return { __agsEnvelope: 'error', error: e && typeof e.message === 'string' ? e.message : String(e) };
-  } finally {
+    const __agsErrorText = e && typeof e.message === 'string' ? e.message : String(e);
+    __agsEnvelope = { __agsEnvelope: 'error', error: __agsErrorText };
+${debug ? `    __agsDbg.captureError(e);\n` : ''}  } finally {
     // 还原页面内被替换的请求入口：每页独立执行，恢复是为了不污染脚本前后同世界的环境
     try { __agsRestoreNet(); } catch (__agsRestoreNetErr) {}
-  }
+${debug ? `    try { __agsDbg.flush(); } catch (__agsDbgFlushErr) {}\n    try { __agsDbg.restore(); } catch (__agsDbgRestoreErr) {}\n    if (__agsEnvelope && __agsEnvelope.__agsEnvelope === 'error' && __agsDbg.error) {\n      __agsEnvelope.errorInfo = {\n        name: __agsDbg.error.name,\n        message: __agsDbg.error.message,\n        stack: __agsDbg.error.stack,\n        phase: __agsDbg.error.phase\n      };\n    }\n    __agsDbg.capturePage();\n    if (__agsEnvelope) __agsEnvelope.__agsDebug = __agsDbg.snapshot();\n` : ''}  }
+  return __agsEnvelope;
 })()`;
+    return { code: head + body + tail, bodyLine, bodySourceLine, bodyLineCount };
+  }
+
+  // 页面内调试采集器：只在 run --debug 时进入包裹脚本。所有采集点自带 try/catch，
+  // 保证诊断逻辑不影响脚本自身结果；console 与 DOM 查询方法在 finally 统一还原。
+  debugPageHelpers() {
+    return `  const __agsDbg = (function () {
+    var dbg = {
+      phase: null,
+      phaseStart: null,
+      stages: [],
+      console: [],
+      selectorMisses: [],
+      error: null,
+      page: null,
+      _restoreFns: [],
+      stringify: function (v) {
+        try {
+          if (v === undefined) return 'undefined';
+          if (v === null) return 'null';
+          var t = typeof v;
+          if (t === 'string') return v;
+          if (t === 'number' || t === 'boolean' || t === 'bigint' || t === 'symbol') return String(v);
+          if (t === 'function') return '[function]';
+          if (v instanceof Error) return (v.name || 'Error') + ': ' + String(v.message || '');
+          var s = JSON.stringify(v);
+          if (s === undefined) return Object.prototype.toString.call(v);
+          return s;
+        } catch (e) { return '[unserializable]'; }
+      },
+      beginPhase: function (name) {
+        try { this.flush(); this.phase = String(name); this.phaseStart = Date.now(); } catch (e) {}
+      },
+      flush: function () {
+        try {
+          if (this.phaseStart != null) {
+            this.stages.push({ name: this.phase, startedAt: this.phaseStart, durationMs: Math.max(0, Date.now() - this.phaseStart) });
+            this.phaseStart = null;
+          }
+        } catch (e) {}
+      },
+      restore: function () {
+        for (var i = this._restoreFns.length - 1; i >= 0; i--) {
+          try { this._restoreFns[i](); } catch (e) {}
+        }
+        this._restoreFns = [];
+      },
+      captureError: function (e) {
+        try {
+          this.flush();
+          var obj = e && typeof e === 'object' ? e : null;
+          this.error = {
+            name: obj && obj.name ? String(obj.name) : 'Error',
+            message: obj && typeof obj.message === 'string' ? obj.message : String(e),
+            stack: obj && typeof obj.stack === 'string' ? obj.stack : '',
+            phase: this.phase || null
+          };
+        } catch (x) { this.error = { name: 'Error', message: String(e), stack: '', phase: this.phase || null }; }
+      },
+      capturePage: function () {
+        try {
+          var doc = typeof document !== 'undefined' ? document : null;
+          var loc = typeof location !== 'undefined' ? location : null;
+          var root = doc && (doc.documentElement || doc.body);
+          this.page = {
+            url: loc && loc.href ? String(loc.href) : '',
+            title: doc && typeof doc.title === 'string' ? doc.title : '',
+            readyState: doc && doc.readyState ? String(doc.readyState) : null,
+            visibilityState: doc && doc.visibilityState ? String(doc.visibilityState) : null,
+            html: root && typeof root.outerHTML === 'string' ? root.outerHTML.slice(0, 524288) : ''
+          };
+        } catch (e) {}
+      },
+      snapshot: function () {
+        try { this.flush(); } catch (e) {}
+        return {
+          phase: this.phase || null,
+          stages: this.stages.slice(),
+          console: this.console.slice(),
+          selectorMisses: this.selectorMisses.slice(),
+          error: this.error,
+          page: this.page
+        };
+      }
+    };
+    try {
+      var con = typeof console !== 'undefined' ? console : null;
+      if (con) {
+        var levels = ['log', 'info', 'warn', 'error', 'debug'];
+        for (var i = 0; i < levels.length; i++) {
+          (function (level) {
+            try {
+              var orig = con[level];
+              if (typeof orig !== 'function') return;
+              var hadOwn = Object.prototype.hasOwnProperty.call(con, level);
+              con[level] = function () {
+                try {
+                  if (dbg.console.length < 100) {
+                    var parts = [];
+                    for (var j = 0; j < arguments.length && parts.length < 8; j++) parts.push(dbg.stringify(arguments[j]));
+                    var text = parts.join(' ');
+                    if (text.length > 1000) text = text.slice(0, 1000) + '…';
+                    dbg.console.push({ level: level, at: Date.now(), text: text });
+                  }
+                } catch (e) {}
+                try { return orig.apply(con, arguments); } catch (e) {}
+              };
+              dbg._restoreFns.push(function () {
+                if (hadOwn) con[level] = orig;
+                else { try { delete con[level]; } catch (e) { con[level] = orig; } }
+              });
+            } catch (e) {}
+          })(levels[i]);
+        }
+      }
+    } catch (e) {}
+    try {
+      var targets = [];
+      if (typeof Document !== 'undefined' && Document.prototype) targets.push(Document.prototype);
+      if (typeof Element !== 'undefined' && Element.prototype) targets.push(Element.prototype);
+      if (typeof DocumentFragment !== 'undefined' && DocumentFragment.prototype) targets.push(DocumentFragment.prototype);
+      var names = ['querySelector', 'querySelectorAll', 'getElementById', 'getElementsByClassName', 'getElementsByTagName'];
+      for (var t = 0; t < targets.length; t++) {
+        (function (proto) {
+          for (var n = 0; n < names.length; n++) {
+            (function (method) {
+              try {
+                var orig = proto[method];
+                if (typeof orig !== 'function') return;
+                proto[method] = function () {
+                  var out = orig.apply(this, arguments);
+                  try {
+                    var miss = out == null || (typeof out.length === 'number' && out.length === 0);
+                    if (miss && dbg.selectorMisses.length < 50) {
+                      dbg.selectorMisses.push({
+                        method: method,
+                        selector: arguments.length ? String(arguments[0]) : '',
+                        at: Date.now()
+                      });
+                    }
+                  } catch (e) {}
+                  return out;
+                };
+                dbg._restoreFns.push(function () { proto[method] = orig; });
+              } catch (e) {}
+            })(names[n]);
+          }
+        })(targets[t]);
+      }
+    } catch (e) {}
+    return dbg;
+  })();
+`;
   }
 
   // 把页面返回的错误串映射成协议错误码：兼容性断言未通过、网络权限越界、注入期导航、其余脚本报错。
-  failDetail(id, detail) {
+  failDetail(id, detail, errorInfo = null) {
     const text = String(detail ?? '');
+    const record = this.active.get(id);
+    const dbg = record?.debug ?? null;
+    const info = errorInfo && typeof errorInfo === 'object' ? errorInfo : null;
+    const note = (code, message, stage) => {
+      if (!dbg) return;
+      this.debugError(dbg, {
+        code,
+        stage: stage ?? info?.phase ?? dbg.stage,
+        message,
+        name: info?.name ?? null,
+        stack: info?.stack ?? null,
+      });
+    };
     if (text.includes(INCOMPATIBLE_SENTINEL)) {
       const idx = text.indexOf(INCOMPATIBLE_SENTINEL);
       const reason = text.slice(idx + INCOMPATIBLE_SENTINEL.length).trim();
+      note('PAGE_INCOMPATIBLE', reason || '兼容性断言未通过', 'assert_compatible');
       return this.fail(id, 'PAGE_INCOMPATIBLE', reason || '兼容性断言未通过');
     }
     if (text.includes(PERMISSION_DENIED_SENTINEL)) {
       const idx = text.indexOf(PERMISSION_DENIED_SENTINEL);
       const reason = text.slice(idx + PERMISSION_DENIED_SENTINEL.length).trim();
+      note('PERMISSION_DENIED', reason || '脚本的网络请求超出同源或 @methods 允许范围', info?.phase ?? 'run');
       return this.fail(id, 'PERMISSION_DENIED', reason || '脚本的网络请求超出同源或 @methods 允许范围');
     }
     // 注入那一刻页面已经不在允许范围内了：这不是脚本的错，重试才有意义
     if (text.includes(NAVIGATED_SENTINEL)) {
       const actual = text.split(NAVIGATED_SENTINEL)[1].trim();
-      return this.fail(id, 'PAGE_NAVIGATED', `注入时页面已跳走，实际地址 ${actual} 不在 @match 范围内或落在 @exclude 排除范围内`);
+      const message = `注入时页面已跳走，实际地址 ${actual} 不在 @match 范围内或落在 @exclude 排除范围内`;
+      note('PAGE_NAVIGATED', message, 'inject');
+      return this.fail(id, 'PAGE_NAVIGATED', message);
     }
     if (this.isChromePageGone(text)) {
-      const record = this.active.get(id);
-      if (record) record.pageClosed = true;
-      return this.fail(id, 'PAGE_CLOSED', this.pageClosedMessage({ detail: text }));
+      const rec = this.active.get(id);
+      if (rec) rec.pageClosed = true;
+      const message = this.pageClosedMessage({ detail: text });
+      note('PAGE_CLOSED', message, dbg?.stage);
+      return this.fail(id, 'PAGE_CLOSED', message);
     }
+    note('SCRIPT_ERROR', text, info?.phase ?? dbg?.stage);
     return this.fail(id, 'SCRIPT_ERROR', text);
   }
 
@@ -271,11 +759,15 @@ export class ExecutionEngine {
     const e = new Error('page closed');
     e.code = 'PAGE_CLOSED';
     record.rejectCancel?.(e);
-    this.channel.sendError(
-      id,
-      'PAGE_CLOSED',
-      this.pageClosedMessage({ windowClosing: removeInfo?.isWindowClosing === true }),
-    );
+    const message = this.pageClosedMessage({ windowClosing: removeInfo?.isWindowClosing === true });
+    if (record.debug) {
+      // 调试模式：快照异步组装后再结算（不阻塞 onRemoved 回调）
+      this.debugError(record.debug, { code: 'PAGE_CLOSED', stage: record.debug.stage, message });
+      this.settleDebugCtx(record.debug, { error: { code: 'PAGE_CLOSED', message, stage: record.debug.stage } })
+        .then((summary) => this.channel.sendError(id, 'PAGE_CLOSED', message, undefined, summary));
+    } else {
+      this.channel.sendError(id, 'PAGE_CLOSED', message);
+    }
     return true;
   }
 
@@ -554,10 +1046,25 @@ export class ExecutionEngine {
   }
 
   // bytes 只在"结果算出来了但被拒收"（RESULT_TOO_LARGE）时给：那时大小本身就是答案
-  fail(id, code, message, bytes) {
+  async fail(id, code, message, bytes) {
     const record = this.active.get(id);
     if (record && !this.claimSettlement(record)) return;
-    this.channel.sendError(id, code, message, bytes);
+    let summary = null;
+    if (record?.debug) {
+      if (!record.debug.error) {
+        this.debugError(record.debug, { code, stage: record.debug.stage, message });
+      } else {
+        this.debugError(record.debug, {
+          code,
+          stage: record.debug.error.stage ?? record.debug.stage,
+          message: record.debug.error.rawMessage || message,
+        });
+      }
+      summary = await this.settleDebugCtx(record.debug, {
+        error: { code, message, stage: record.debug.error?.stage ?? record.debug.stage },
+      });
+    }
+    await this.channel.sendError(id, code, message, bytes, summary);
   }
 
   // 硬终止（ADR-0020）：置取消标记、停定时器与导航监听、打断等待，等 finally 关掉临时页
@@ -575,8 +1082,16 @@ export class ExecutionEngine {
     await record.done;
     if (opts.reason === 'cancelled' && !record.cancelReported) {
       record.cancelReported = true;
-      if (this.claimSettlement(record))
-        await this.channel.sendError?.(id, 'INVOCATION_CANCELLED', opts.message ?? INVOCATION_CANCELLED_RUNNING_MESSAGE);
+      if (this.claimSettlement(record)) {
+        const message = opts.message ?? INVOCATION_CANCELLED_RUNNING_MESSAGE;
+        let summary = null;
+        if (record.debug) {
+          const stage = record.debug.stage;
+          this.debugError(record.debug, { code: 'INVOCATION_CANCELLED', stage, message });
+          summary = await this.settleDebugCtx(record.debug, { error: { code: 'INVOCATION_CANCELLED', message, stage } });
+        }
+        await this.channel.sendError?.(id, 'INVOCATION_CANCELLED', message, undefined, summary);
+      }
     }
     return true;
   }

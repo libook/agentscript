@@ -1094,3 +1094,136 @@ async fn find_validates_args_locally_and_merges_executor_results() {
 
     cleanup(&env);
 }
+
+#[tokio::test]
+async fn run_debug_surfaces_summary_and_debug_subcommands_validate_locally() {
+    let state_dir = temp_dir("agentscript-debug");
+    let port = free_port();
+    let env = CliEnv::new(state_dir.clone(), port);
+
+    // 用法/参数非法：本地拒（退出 2 / 1），不拉起宿主
+    for args in [
+        vec!["debug"],
+        vec!["debug", "dump"],
+        vec!["debug", "show"],
+        vec!["debug", "show", "dbg-1", "extra"],
+        vec!["debug", "clear", "dbg-1", "extra"],
+    ] {
+        let r = cli(&args, &env).await;
+        assert_eq!(r.code, 2, "{args:?}: {}", r.json);
+        assert_eq!(r.json["error"]["code"], "SYSTEM", "{args:?}: {}", r.json);
+    }
+    for args in [
+        vec!["debug", "show", "dbg-1", "--section", "cookies"],
+        vec!["debug", "show", "dbg-1", "--section"],
+        vec!["debug", "show", "dbg-1", "--id"],
+        vec!["debug", "clear", "dbg-1", "--section", "runtime"],
+        vec!["debug", "clear", "dbg-1", "--id", "page:1"],
+    ] {
+        let r = cli(&args, &env).await;
+        assert_eq!(r.code, 1, "{args:?}: {}", r.json);
+        assert_eq!(r.json["ok"], false);
+        assert_eq!(r.json["error"]["code"], "INVALID_PARAMS", "{args:?}: {}", r.json);
+    }
+    assert!(!state_dir.join("daemon.pid").exists(), "参数非法不应拉起宿主");
+
+    // 还没有执行器：EXECUTOR_OFFLINE
+    let offline = cli(&["debug", "show", "dbg-1"], &env).await;
+    assert_eq!(offline.code, 1, "{}", offline.json);
+    assert_eq!(offline.json["error"]["code"], "EXECUTOR_OFFLINE");
+
+    // 配对后：run --debug 传 debug 标志，输出并排附 debug 摘要（成功/失败都带）
+    let pair = cli(&["pair"], &env).await;
+    assert_eq!(pair.code, 0, "{}", pair.json);
+    let token = token_from_pair_url(pair.json["result"]["url"].as_str().unwrap());
+    let chrome = pair_executor(port, &token, "chrome", "chrome", vec![cli_cap()], 4, HOST_VERSION).await;
+    assert_eq!(chrome.hello["type"], "hello_ok", "握手失败：{}", chrome.hello);
+
+    let summary = json!({
+        "debugId": "dbg-cli-1",
+        "expiresAt": "2026-01-01T00:05:00.000Z",
+        "meta": {"browser": "chrome"},
+        "catalog": {"page": [], "request": [], "runtime": []}
+    });
+    let run_p = spawn_cli(&["run", "get-item", "--params", "{\"id\":\"a1\"}", "--debug"], &env);
+    let invoke = chrome.ws.next().await;
+    assert_eq!(invoke["type"], "invoke");
+    assert_eq!(invoke["debug"], true);
+    chrome.ws.send(json!({"type": "result", "id": invoke["id"], "result": {"title": "T"}, "debug": summary}));
+    let r = run_p.await.unwrap();
+    assert_eq!(r.code, 0, "{}", r.json);
+    assert_eq!(r.json["ok"], true);
+    assert_eq!(r.json["result"], json!({"title": "T"}));
+    assert_eq!(r.json["debug"], summary, "debug 摘要与原有结果并排输出");
+
+    let run_err_p = spawn_cli(&["run", "get-item", "--params", "{\"id\":\"a1\"}", "--debug"], &env);
+    let invoke2 = chrome.ws.next().await;
+    assert_eq!(invoke2["debug"], true);
+    chrome.ws.send(json!({"type": "invoke_error", "id": invoke2["id"], "code": "SCRIPT_ERROR", "message": "boom", "debug": summary}));
+    let r_err = run_err_p.await.unwrap();
+    assert_eq!(r_err.code, 1, "{}", r_err.json);
+    assert_eq!(r_err.json["ok"], false);
+    assert_eq!(r_err.json["error"]["code"], "SCRIPT_ERROR");
+    assert_eq!(r_err.json["debug"], summary, "失败结果同样带 debug 摘要");
+
+    let run_plain_p = spawn_cli(&["run", "get-item", "--params", "{\"id\":\"a1\"}"], &env);
+    let invoke3 = chrome.ws.next().await;
+    assert!(invoke3.get("debug").is_none(), "未加 --debug 不应带 debug 标志：{invoke3}");
+    chrome.ws.send(json!({"type": "result", "id": invoke3["id"], "result": {"title": "T"}}));
+    let r_plain = run_plain_p.await.unwrap();
+    assert_eq!(r_plain.code, 0, "{}", r_plain.json);
+    assert!(!r_plain.json.as_object().unwrap().contains_key("debug"));
+
+    // debug show：section 与重复 --id 透传，输出原样
+    let show_p = spawn_cli(
+        &["debug", "show", "dbg-cli-1", "--section", "runtime", "--id", "runtime:error:1", "--id", "page:1"],
+        &env,
+    );
+    let q = chrome.ws.next().await;
+    assert_eq!(q["type"], "query_debug");
+    assert_eq!(q["action"], "show");
+    assert_eq!(q["debugId"], "dbg-cli-1");
+    assert_eq!(q["section"], "runtime");
+    assert_eq!(q["ids"], json!(["runtime:error:1", "page:1"]));
+    chrome.ws.send(json!({
+        "type": "debug_result", "requestId": q["requestId"], "ok": true,
+        "debugId": "dbg-cli-1", "capability": "/get-item", "name": "get-item", "browser": "chrome",
+        "createdAt": "2026-01-01T00:00:00.000Z", "expiresAt": "2026-01-01T00:05:00.000Z",
+        "meta": {"browser": "chrome"},
+        "catalog": {"page": [], "request": [], "runtime": [{"id": "runtime:error:1", "kind": "error"}]},
+        "details": {"page": [], "request": [], "runtime": [{"id": "runtime:error:1", "kind": "error", "code": "SCRIPT_ERROR"}]},
+        "missing": ["page:1"]
+    }));
+    let shown = show_p.await.unwrap();
+    assert_eq!(shown.code, 0, "{}", shown.json);
+    assert_eq!(shown.json["ok"], true);
+    assert_eq!(shown.json["result"]["debugId"], "dbg-cli-1");
+    assert_eq!(shown.json["result"]["details"]["runtime"][0]["code"], "SCRIPT_ERROR");
+    assert_eq!(shown.json["result"]["missing"], json!(["page:1"]));
+    assert_eq!(shown.stderr, "");
+
+    // 过期错误原样透传（退出码 1）
+    let expired_p = spawn_cli(&["debug", "show", "dbg-cli-1"], &env);
+    let q2 = chrome.ws.next().await;
+    chrome.ws.send(json!({
+        "type": "debug_result", "requestId": q2["requestId"], "ok": false,
+        "error": {"code": "DEBUG_SNAPSHOT_EXPIRED", "message": "调试快照已过期（保留 5 分钟），请用 --debug 重新执行调用"}
+    }));
+    let expired = expired_p.await.unwrap();
+    assert_eq!(expired.code, 1, "{}", expired.json);
+    assert_eq!(expired.json["error"]["code"], "DEBUG_SNAPSHOT_EXPIRED");
+
+    // debug clear：不带 debugId 清当前快照
+    let clear_p = spawn_cli(&["debug", "clear"], &env);
+    let q3 = chrome.ws.next().await;
+    assert_eq!(q3["type"], "query_debug");
+    assert_eq!(q3["action"], "clear");
+    assert!(q3.get("debugId").is_none());
+    chrome.ws.send(json!({"type": "debug_result", "requestId": q3["requestId"], "ok": true, "cleared": true}));
+    let cleared = clear_p.await.unwrap();
+    assert_eq!(cleared.code, 0, "{}", cleared.json);
+    assert_eq!(cleared.json["result"], json!({"cleared": true}));
+
+    cleanup(&env);
+    let _ = fs::remove_dir_all(&state_dir);
+}

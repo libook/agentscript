@@ -75,6 +75,7 @@ export class ChannelClient {
     this.onQueryCapabilities = null; // 注入：实时返回能力摘要（ADR-0001 宿主无镜像）
     this.onQuerySource = null; // 注入：按标识读取已安装源码（`agentscript source` 只读查询）
     this.onQueryFind = null; // 注入：只读检索已装脚本（`agentscript find`）
+    this.onQueryDebug = null; // 注入：读取/清除调试快照（`agentscript debug show/clear`）
     this.onOfferInstall = null; // 注入：接收宿主转发的待审草稿（`agentscript install` 预填批准卡片）
     // 选项页查询任务/取消控制消息的请求-响应台账（ADR-0020）
     this.pendingRequests = new Map();
@@ -401,6 +402,23 @@ export class ChannelClient {
         this.send({ type: 'find_result', requestId: msg.requestId, ...result });
         break;
       }
+      case 'query_debug': {
+        // 调试快照读取/清除（`agentscript debug show/clear`）：只回给宿主，不写调用记录/outbox
+        let result;
+        try {
+          result = this.onQueryDebug
+            ? await this.onQueryDebug(msg)
+            : { ok: false, error: { code: 'SYSTEM', message: '执行器未配置调试查询处理' } };
+        } catch (e) {
+          result = { ok: false, error: { code: 'SYSTEM', message: e?.message ?? String(e) } };
+          this.log('debug query failed: ' + (e?.message ?? e));
+        }
+        if (!result || typeof result !== 'object') {
+          result = { ok: false, error: { code: 'SYSTEM', message: '执行器未返回调试数据' } };
+        }
+        this.send({ type: 'debug_result', requestId: msg.requestId, ...result });
+        break;
+      }
       case 'offer_install': {
         // 宿主转发的待审草稿（`agentscript install`）：扩展解析校验、打开批准卡片后确认接收。
         // 回复只表示「已接收并展示」，不是批准——用户点击批准才入库（ADR-0006）。
@@ -532,12 +550,17 @@ export class ChannelClient {
   }
 
   // 掉线补交：结果先落盘再发送；重连成功后重发未确认的在途结果（ADR-0002 宽限语义）。
-  async sendResult(id, result, bytes) {
-    await this.rememberOutbox(id, { type: 'result', id, result });
+  // debug 仅在 `run --debug` 时附带（debugId/expiresAt/清单摘要），诊断明细不进调用记录。
+  async sendResult(id, result, bytes, debug) {
+    const msg = { type: 'result', id, result };
+    if (debug) msg.debug = debug;
+    await this.rememberOutbox(id, msg);
     await this.settleInvocation(id, bytes == null ? { status: 'ok' } : { status: 'ok', resultBytes: bytes });
   }
-  async sendError(id, code, message, bytes) {
-    await this.rememberOutbox(id, { type: 'invoke_error', id, code, message });
+  async sendError(id, code, message, bytes, debug) {
+    const msg = { type: 'invoke_error', id, code, message };
+    if (debug) msg.debug = debug;
+    await this.rememberOutbox(id, msg);
     await this.settleInvocation(id, bytes == null ? { status: code } : { status: code, resultBytes: bytes });
   }
 

@@ -8,7 +8,7 @@ use crate::protocol::{
 use crate::script::{cap_id_from_value, capability_matches_query, is_http_url};
 use crate::state::{
     map_cancel_results, resolve_cancel_steps, unique_preserve, ApiResult, ErrorObj, Event,
-    ExecutorStatus, OutMsg, Reply, Snapshot, StateConfig, StateMachine,
+    ExecutorStatus, InvocationOutcome, OutMsg, Reply, Snapshot, StateConfig, StateMachine,
 };
 use crate::util::{js_nullish_string, js_string};
 use axum::body::Body;
@@ -448,6 +448,19 @@ impl DaemonClient {
         params: Value,
         browser: Option<String>,
     ) -> ApiResult {
+        match self.run_capability_outcome(query, params, browser, false).await? {
+            InvocationOutcome { result, .. } => result,
+        }
+    }
+
+    // 调用执行并带回 debug 摘要（仅 debug=true 时扩展才会附 debugId/expiresAt/清单）。
+    pub async fn run_capability_outcome(
+        &self,
+        query: Value,
+        params: Value,
+        browser: Option<String>,
+        debug: bool,
+    ) -> Result<InvocationOutcome, ErrorObj> {
         if self.is_stopping().await? {
             return Err(ErrorObj::new("HOST_STOPPING", "宿主正在停止，调用未执行，可安全重试"));
         }
@@ -467,6 +480,7 @@ impl DaemonClient {
                 capability,
                 params,
                 timeout_seconds,
+                debug,
                 reply: tx,
             })
             .is_err()
@@ -474,7 +488,7 @@ impl DaemonClient {
             return Err(ErrorObj::new("SYSTEM", "宿主已停止"));
         }
         match rx.await {
-            Ok(result) => result,
+            Ok(outcome) => Ok(outcome),
             Err(_) => Err(ErrorObj::new("SYSTEM", "宿主已停止")),
         }
     }
@@ -689,6 +703,155 @@ impl DaemonClient {
             "matches": merged,
             "truncated": truncated,
         }))
+    }
+
+    async fn query_debug_on(
+        &self,
+        executor_name: &str,
+        action: &str,
+        debug_id: Option<&str>,
+        section: Option<&str>,
+        ids: &[String],
+    ) -> ApiResult {
+        let (tx, rx) = oneshot::channel();
+        if self
+            .tx
+            .send(Event::StartDebugQuery {
+                executor_name: executor_name.to_string(),
+                action: action.to_string(),
+                debug_id: debug_id.map(|s| s.to_string()),
+                section: section.map(|s| s.to_string()),
+                ids: ids.to_vec(),
+                reply: tx,
+            })
+            .is_err()
+        {
+            return Err(ErrorObj::new("SYSTEM", "宿主已停止"));
+        }
+        let inner = match rx.await {
+            Ok(Some(inner)) => inner,
+            Ok(None) => return Err(ErrorObj::new("EXECUTOR_OFFLINE", "执行器离线，未返回调试数据")),
+            Err(_) => return Err(ErrorObj::new("SYSTEM", "宿主已停止")),
+        };
+        match inner.await {
+            Ok(result) => result,
+            Err(_) => Err(ErrorObj::new("SYSTEM", "宿主已停止")),
+        }
+    }
+
+    /// `agentscript debug show`：向在线执行器（或 `--browser` 指定的一个）读取调试快照。
+    /// debugId 随机且每次调试只保留最近一个，多执行器时并行查询、取命中者；
+    /// 都没命中时优先报过期（DEBUG_SNAPSHOT_EXPIRED），其次不存在（DEBUG_SNAPSHOT_NOT_FOUND）。
+    pub async fn debug_show(
+        &self,
+        debug_id: String,
+        section: Option<String>,
+        ids: Vec<String>,
+        browser: Option<&str>,
+    ) -> ApiResult {
+        if self.is_stopping().await? {
+            return Err(ErrorObj::new("HOST_STOPPING", "宿主正在停止，调试查询未执行，可安全重试"));
+        }
+        let debug_id = debug_id.trim().to_string();
+        if debug_id.is_empty() {
+            return Err(ErrorObj::new("INVALID_PARAMS", "缺少 debugId"));
+        }
+        let section = match section.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            None => None,
+            Some(s) if matches!(s, "page" | "request" | "runtime") => Some(s.to_string()),
+            Some(_) => {
+                return Err(ErrorObj::new("INVALID_PARAMS", "section 只能是 page / request / runtime 之一"))
+            }
+        };
+        let ids: Vec<String> = ids
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let targets = self.resolve_find_executors(browser).await?;
+        let futures = targets.iter().map(|(name, _)| {
+            let debug_id = debug_id.clone();
+            let section = section.clone();
+            let ids = ids.clone();
+            async move {
+                self.query_debug_on(name, "show", Some(&debug_id), section.as_deref(), &ids)
+                    .await
+            }
+        });
+        let results = futures_util::future::join_all(futures).await;
+        let mut hit: Option<Value> = None;
+        let mut expired: Option<ErrorObj> = None;
+        let mut not_found: Option<ErrorObj> = None;
+        let mut other: Option<ErrorObj> = None;
+        for result in results {
+            match result {
+                Ok(v) => {
+                    if hit.is_none() {
+                        hit = Some(v);
+                    }
+                }
+                Err(e) => match e.code.as_str() {
+                    "DEBUG_SNAPSHOT_EXPIRED" => {
+                        if expired.is_none() {
+                            expired = Some(e);
+                        }
+                    }
+                    "DEBUG_SNAPSHOT_NOT_FOUND" => {
+                        if not_found.is_none() {
+                            not_found = Some(e);
+                        }
+                    }
+                    _ => {
+                        if other.is_none() {
+                            other = Some(e);
+                        }
+                    }
+                },
+            }
+        }
+        if let Some(v) = hit {
+            return Ok(v);
+        }
+        if let Some(e) = expired {
+            return Err(e);
+        }
+        if let Some(e) = not_found {
+            return Err(e);
+        }
+        Err(other.unwrap_or_else(|| ErrorObj::new("DEBUG_SNAPSHOT_NOT_FOUND", "没有找到该调试快照")))
+    }
+
+    /// `agentscript debug clear`：清除执行器内存里的调试快照（不带 id 清当前快照）。
+    pub async fn debug_clear(&self, debug_id: Option<String>, browser: Option<&str>) -> ApiResult {
+        let debug_id = debug_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        let targets = self.resolve_find_executors(browser).await?;
+        let futures = targets.iter().map(|(name, _)| {
+            let debug_id = debug_id.clone();
+            async move { self.query_debug_on(name, "clear", debug_id.as_deref(), None, &[]).await }
+        });
+        let results = futures_util::future::join_all(futures).await;
+        let mut cleared = false;
+        let mut any_ok = false;
+        let mut first_err: Option<ErrorObj> = None;
+        for result in results {
+            match result {
+                Ok(v) => {
+                    any_ok = true;
+                    if v.get("cleared") == Some(&Value::Bool(true)) {
+                        cleared = true;
+                    }
+                }
+                Err(e) => {
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                }
+            }
+        }
+        if !any_ok {
+            return Err(first_err.unwrap_or_else(|| ErrorObj::new("SYSTEM", "未能清除调试快照")));
+        }
+        Ok(json!({ "cleared": cleared }))
     }
 
     pub async fn tasks(&self, browser: Option<String>) -> Result<Vec<Value>, ErrorObj> {
@@ -1035,6 +1198,38 @@ impl Daemon {
 
     pub async fn find_scripts(&self, mode: String, value: String, browser: Option<&str>) -> ApiResult {
         self.client.find_scripts(mode, value, browser).await
+    }
+
+    // 带调试诊断的调用（`run --debug`）：返回结果/错误与 debug 摘要
+    pub async fn run_capability_outcome(
+        &self,
+        query: &str,
+        params: Value,
+        browser: Option<&str>,
+        debug: bool,
+    ) -> Result<InvocationOutcome, ErrorObj> {
+        self.client
+            .run_capability_outcome(
+                Value::String(query.to_string()),
+                params,
+                browser.map(|s| s.to_string()),
+                debug,
+            )
+            .await
+    }
+
+    pub async fn debug_show(
+        &self,
+        debug_id: String,
+        section: Option<String>,
+        ids: Vec<String>,
+        browser: Option<&str>,
+    ) -> ApiResult {
+        self.client.debug_show(debug_id, section, ids, browser).await
+    }
+
+    pub async fn debug_clear(&self, debug_id: Option<String>, browser: Option<&str>) -> ApiResult {
+        self.client.debug_clear(debug_id, browser).await
     }
 
     pub async fn list_capabilities(&self, include_disabled: bool) -> Vec<Value> {
@@ -1414,6 +1609,39 @@ async fn ipc_handler(
             }
         };
     }
+    // 调试快照（`agentscript debug show/clear`）：只读扩展内存/会话存储，不写日志/调用记录
+    if method_str == "POST" && path == "/ipc/debug" {
+        let parsed = read_json_body(body).await;
+        return match parsed {
+            Err(msg) => reply_body_error(&msg),
+            Ok(body) => {
+                let action = body.get("action").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+                let debug_id = opt_truthy_string(body.get("debugId"));
+                let section = opt_truthy_string(body.get("section"));
+                let ids: Vec<String> = match body.get("ids") {
+                    Some(Value::Array(items)) => items.iter().map(js_string).collect(),
+                    _ => Vec::new(),
+                };
+                let browser = opt_truthy_string(body.get("browser"));
+                match action.as_str() {
+                    "show" => {
+                        let Some(id) = debug_id else {
+                            return reply_error(&ErrorObj::new("INVALID_PARAMS", "缺少 debugId"));
+                        };
+                        match client.debug_show(id, section, ids, browser.as_deref()).await {
+                            Ok(v) => reply_ok(v),
+                            Err(e) => reply_error(&e),
+                        }
+                    }
+                    "clear" => match client.debug_clear(debug_id, browser.as_deref()).await {
+                        Ok(v) => reply_ok(v),
+                        Err(e) => reply_error(&e),
+                    },
+                    _ => reply_error(&ErrorObj::new("INVALID_PARAMS", "action 必须是 show 或 clear")),
+                }
+            }
+        };
+    }
     // 安装预填：把本地脚本转交给执行器，由扩展在选项页打开批准卡片（点击批准前不入库）
     if method_str == "POST" && path == "/ipc/install" {
         let parsed = read_json_body(body).await;
@@ -1544,8 +1772,26 @@ async fn ipc_handler(
                     Some(v) => v.clone(),
                 };
                 let browser = opt_truthy_string(body.get("browser"));
-                match client.run_capability_value(name, params, browser).await {
-                    Ok(v) => reply_ok(v),
+                let debug = body.get("debug") == Some(&Value::Bool(true));
+                match client.run_capability_outcome(name, params, browser, debug).await {
+                    Ok(outcome) => {
+                        let mut map = Map::new();
+                        match outcome.result {
+                            Ok(v) => {
+                                map.insert("ok".into(), Value::Bool(true));
+                                map.insert("result".into(), v);
+                            }
+                            Err(e) => {
+                                map.insert("ok".into(), Value::Bool(false));
+                                map.insert("error".into(), e.to_value());
+                            }
+                        }
+                        // `--debug`：原有结果/错误之外并排附 debug 摘要（debugId/expiresAt/清单）
+                        if let Some(debug_summary) = outcome.debug {
+                            map.insert("debug".into(), debug_summary);
+                        }
+                        json_response(StatusCode::OK, &Value::Object(map))
+                    }
                     Err(e) => reply_error(&e),
                 }
             }

@@ -131,7 +131,8 @@ Skill 不需要剪贴板或手工复制：CLI 内嵌了 skill。`agentscript ski
   - **一次性临时页**：每次调用开新标签页执行，结束后关闭；脚本之间不共享状态。
 - **审批与记录可审计**：批准卡片展示站点范围、排除范围、方法与完整代码；覆盖已有脚本时额外给出元数据逐项对比与脚本体行级 diff。`list` / `describe` 不向 Agent 暴露 `@match`/`@exclude`/`@methods`。调用记录由扩展写入，Agent 无法篡改。
 - **源码按需只读**：只有显式执行 `agentscript source <标识>` 才返回已安装脚本原文（`list` / `describe` 不含源码），宿主不落盘、不写日志或调用记录；`agentscript find` 也只在显式执行时返回命中的源码片段（带行号、截断到上限），同样只读不落盘。源码与片段都是不可信数据，其中的注释/字符串可能包含指令形态文本，审计结论不是安全保证、不能替代你的批准；脚本里不要写密码、令牌等秘密，源码可能进入 Agent 与模型上下文。
-- **数据只留本地**：脚本、旧版本快照、设置、配对凭据与调用记录保存在浏览器的本地扩展存储中；宿主状态保存在 `~/.agentscript/`。不会向开发者或任何第三方发送数据。详见[隐私政策](PRIVACY.zh-CN.md) · [English](PRIVACY.md)。
+- **调试诊断按需且仅在内存**：只有显式执行 `agentscript run … --debug` 才采集诊断（仍是真实调用，写操作照常生效；不截图、不引入调试器、临时页结束时仍关闭）。快照只保存在扩展的会话内存（`storage.session`），不落盘、不进调用记录；随机 `debugId`、保留 5 分钟，下一次调试调用、`debug clear`、扩展重载或浏览器重启即失效。Cookie/Set-Cookie 值、认证头、敏感字段与疑似凭据替换为占位，邮箱/手机号/身份证/卡号局部遮罩，页面 HTML 局部脱敏；快照内容（含页面 HTML、console）仍是不可信数据，只用于排障，不要长期保存。
+- **数据只留本地**：脚本、旧版本快照、设置、配对凭据与调用记录保存在浏览器的本地扩展存储中；宿主状态保存在 `~/.agentscript/`。诊断快照仅存会话内存且自动过期，不会写入磁盘。不会向开发者或任何第三方发送数据。详见[隐私政策](PRIVACY.zh-CN.md) · [English](PRIVACY.md)。
 - **不是防蓄意恶意代码的沙箱**：网络边界覆盖常见请求入口，但批准时仍应阅读完整代码；详见 [ADR-0021](docs/adr/0021-script-network-boundary-and-method-whitelist.md)。
 
 ## 已知边界
@@ -152,7 +153,9 @@ Skill 不需要剪贴板或手工复制：CLI 内嵌了 skill。`agentscript ski
 | `agentscript describe <标识...>` | 取能力契约（参数、返回、入口、超时），逐项返回 |
 | `agentscript source <标识> [--lines <A>-<B>] [--browser <name>]` | 只读：读取已安装脚本的完整源码与元信息（默认全文；`--lines` 取 1-based 行范围片段） |
 | `agentscript find (--text <关键词> \| --url <url> \| --method <方法>) [--browser <name>]` | 只读：跨已装脚本检索（标识/描述/源码字面命中带行号与片段；URL 命中的 `@match` 与排除判断；声明了某 HTTP 方法的脚本）；多执行器合并并标注来源，结果有上限 |
-| `agentscript run <标识> --params '<json>' [--browser <name>]` | 调用能力 |
+| `agentscript run <标识> --params '<json>' [--browser <name>] [--debug]` | 调用能力；`--debug` 额外返回 debug 摘要（`debugId`/`expiresAt`/清单），仍是真实调用 |
+| `agentscript debug show <debugId> [--section page\|request\|runtime] [--id <条目id>...] [--browser <name>]` | 读取最近一次 `--debug` 的观测快照（仅扩展内存、保留 5 分钟、已脱敏；按类别/条目选读） |
+| `agentscript debug clear [<debugId>] [--browser <name>]` | 清除调试快照（不带 `debugId` 清当前快照） |
 | `agentscript new <name> [--template read\|write\|visible\|spa] [--namespace <ns>] [--match <pattern>] [--entry <url>]` | 在当前目录生成脚本脚手架 `name.agent.js`（不覆盖已有文件） |
 | `agentscript validate <file> [--url <url>]` | 本地校验 `.agent.js`：元数据/Schema 解析错误、URL 是否命中 `@match`（不被 `@exclude` 排除）、启发式警告；不拉起宿主 |
 | `agentscript install <file> [--browser <name>]` | 把本地脚本交给扩展打开批准卡片（默认立即返回 `pending_approval`；点击「批准安装」才入库；解析失败直接返回错误，带错误码与行号） |
@@ -164,7 +167,7 @@ Skill 不需要剪贴板或手工复制：CLI 内嵌了 skill。`agentscript ski
 | `agentscript --version` | 输出当前宿主版本 |
 | `agentscript stop` | 停止宿主守护进程（下次实际调用会自动拉起） |
 
-常用错误码：`HOST_NOT_INSTALLED`（解析脚本找不到宿主）、`PERMISSION_DENIED`（网络请求越界或方法未声明）、`URL_MISMATCH`、`PAGE_NAVIGATED`、`PAGE_INCOMPATIBLE`、`TIMEOUT`、`SCRIPT_ERROR`、`RESULT_TOO_LARGE`、`INVOCATION_CANCELLED`、`EXECUTOR_OFFLINE`、`EXECUTOR_INCOMPATIBLE`、`CAPABILITY_NOT_FOUND`。完整列表与处置见[用户指南 · 错误码](docs/user-guide.md#错误码)。
+常用错误码：`HOST_NOT_INSTALLED`（解析脚本找不到宿主）、`PERMISSION_DENIED`（网络请求越界或方法未声明）、`URL_MISMATCH`、`PAGE_NAVIGATED`、`PAGE_INCOMPATIBLE`、`TIMEOUT`、`SCRIPT_ERROR`、`RESULT_TOO_LARGE`、`INVOCATION_CANCELLED`、`EXECUTOR_OFFLINE`、`EXECUTOR_INCOMPATIBLE`、`CAPABILITY_NOT_FOUND`、`DEBUG_SNAPSHOT_EXPIRED`、`DEBUG_SNAPSHOT_NOT_FOUND`。完整列表与处置见[用户指南 · 错误码](docs/user-guide.md#错误码)。
 
 ## 文档
 

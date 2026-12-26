@@ -326,6 +326,8 @@
   "err_system": { "message": "Internal host error" },
   "err_unauthorized": { "message": "Unauthenticated connection" },
   "err_unknown_message": { "message": "Unrecognised message" },
+  "err_debug_snapshot_expired": { "message": "Debug snapshot expired (kept for 5 minutes); re-run with --debug" },
+  "err_debug_snapshot_not_found": { "message": "No such debug snapshot (replaced, cleared, expired, or extension reloaded)" },
 
   "err_js_syntax": { "message": "The script body is not valid JavaScript; fix the syntax error at the reported line" },
   "err_js_entry_shape": { "message": "The script body must be async (params) => {...} or an ({ assertCompatible, run }) object" },

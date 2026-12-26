@@ -114,6 +114,15 @@ export class ObservationLog {
     };
   }
 
+  // 导出全部条目详情（只给内部快照存储/序列化用，不随信封默认下发）
+  exportDetails() {
+    const out = {};
+    for (const s of SECTIONS) {
+      out[s] = [...this._details[s].values()].map((entry) => ({ ...entry }));
+    }
+    return out;
+  }
+
   // 按类别或 id 选读详情；指定 section 时只在类别内查 id，未知 id 收进 missing
   selectDetails({ section = null, ids = null } = {}) {
     if (section && !SECTIONS.includes(section)) throw new Error(`unknown section: ${section}`);

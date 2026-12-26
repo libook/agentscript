@@ -22,6 +22,8 @@ const NEW_USAGE: &str =
 const INSTALL_USAGE: &str = "用法: agentscript install <file> [--browser <name>]";
 const FIND_USAGE: &str =
     "用法: agentscript find (--text <关键词> | --url <url> | --method <方法>) [--browser <name>]";
+const DEBUG_USAGE: &str =
+    "用法: agentscript debug show <debugId> [--section <page|request|runtime>] [--id <条目id>...] [--browser <name>] | agentscript debug clear [<debugId>] [--browser <name>]";
 
 const HELP: &str = r#"agentscript — Agent 受控页面执行工具
 用法:
@@ -31,7 +33,13 @@ const HELP: &str = r#"agentscript — Agent 受控页面执行工具
   agentscript find (--text <关键词> | --url <url> | --method <方法>) [--browser <name>]
                                             只读检索已装脚本：关键词（标识/描述/源码，带行号片段）、URL 影响面（@match/@exclude）、声明方法；
                                             多执行器在线时默认汇总并标注来源，结果限条数与片段长度，不落盘
-  agentscript run <name> --params '<json>' [--browser <name>]
+  agentscript run <name> --params '<json>' [--browser <name>] [--debug]
+                                            执行真实调用；--debug 额外返回 debug 摘要（debugId、过期时间、观测清单），
+                                            不改变写操作，快照仅在扩展内存保留 5 分钟，用 debug show 按需读取
+  agentscript debug show <debugId> [--section <page|request|runtime>] [--id <条目id>...] [--browser <name>]
+                                            读取最近一次 `run --debug` 的观测快照（已脱敏；按类别/条目选读；过期返回 DEBUG_SNAPSHOT_EXPIRED）
+  agentscript debug clear [<debugId>] [--browser <name>]
+                                            清除调试快照（不带 debugId 清当前快照）
   agentscript new <name> [--template read|write|visible|spa] [--namespace <ns>] [--match <pattern>] [--entry <url>]
                                             生成新脚本脚手架（默认 read；未指定字段留占位并注明）
   agentscript validate <file> [--url <url>] 本地校验 .agent.js（不连宿主、不安装），通过时输出标识、契约与警告；
@@ -60,7 +68,7 @@ const HELP: &str = r#"agentscript — Agent 受控页面执行工具
 
 // 取值型参数吃掉了下一个词之后，`list --full foo` 会变成 full="foo"、搜索词丢了。
 // 所以布尔开关单独列出：它们不消费后面的位置参数。
-const BOOLEAN_FLAGS: [&str; 6] = ["full", "help", "queued", "check", "version", "force"];
+const BOOLEAN_FLAGS: [&str; 7] = ["full", "help", "queued", "check", "version", "force", "debug"];
 
 #[derive(Debug, Clone)]
 enum Flag {
@@ -71,11 +79,14 @@ enum Flag {
 struct ParsedArgs {
     positional: Vec<String>,
     flags: HashMap<String, Flag>,
+    // 可重复取值参数（如 `--id page:1 --id runtime:error:1`）的全部取值；单值参数仍以 flags 的最后一个为准
+    multi: HashMap<String, Vec<String>>,
 }
 
 fn parse_args(argv: &[String]) -> ParsedArgs {
     let mut positional = Vec::new();
     let mut flags = HashMap::new();
+    let mut multi: HashMap<String, Vec<String>> = HashMap::new();
     let mut i = 0;
     while i < argv.len() {
         let a = &argv[i];
@@ -83,6 +94,7 @@ fn parse_args(argv: &[String]) -> ParsedArgs {
             let is_bool = BOOLEAN_FLAGS.contains(&key);
             if !is_bool && i + 1 < argv.len() && !argv[i + 1].starts_with("--") {
                 flags.insert(key.to_string(), Flag::Str(argv[i + 1].clone()));
+                multi.entry(key.to_string()).or_default().push(argv[i + 1].clone());
                 i += 2;
                 continue;
             }
@@ -92,7 +104,7 @@ fn parse_args(argv: &[String]) -> ParsedArgs {
         }
         i += 1;
     }
-    ParsedArgs { positional, flags }
+    ParsedArgs { positional, flags, multi }
 }
 
 impl ParsedArgs {
@@ -105,6 +117,10 @@ impl ParsedArgs {
 
     fn flag_is_true(&self, key: &str) -> bool {
         matches!(self.flags.get(key), Some(Flag::Bool))
+    }
+
+    fn flag_strs(&self, key: &str) -> Vec<String> {
+        self.multi.get(key).cloned().unwrap_or_default()
     }
 }
 
@@ -1007,6 +1023,91 @@ pub fn run(argv: &[String]) -> i32 {
         find_body = Some(Value::Object(body));
     }
 
+    // debug show/clear：参数在本地先校验（不拉起宿主）；实际读取/清除发给在线执行器，不落盘
+    let mut debug_body: Option<Value> = None;
+    if cmd == "debug" {
+        let action = match args.positional.get(1).map(String::as_str) {
+            Some(a @ ("show" | "clear")) => a,
+            _ => return fail(DEBUG_USAGE),
+        };
+        let browser = match flag_string_arg(&args, "browser", DEBUG_USAGE) {
+            Ok(v) => v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+            Err(err) => return emit(&err, 1),
+        };
+        let mut body = Map::new();
+        body.insert("action".into(), Value::String(action.to_string()));
+        if action == "show" {
+            if args.positional.len() != 3 {
+                return fail(DEBUG_USAGE);
+            }
+            let debug_id = args.positional[2].trim().to_string();
+            if debug_id.is_empty() {
+                return fail(DEBUG_USAGE);
+            }
+            body.insert("debugId".into(), Value::String(debug_id));
+            let section = match flag_string_arg(&args, "section", DEBUG_USAGE) {
+                Ok(v) => v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+                Err(err) => return emit(&err, 1),
+            };
+            if let Some(section) = section {
+                if !matches!(section.as_str(), "page" | "request" | "runtime") {
+                    return emit(
+                        &json!({
+                            "ok": false,
+                            "error": {
+                                "code": "INVALID_PARAMS",
+                                "message": "section 只能是 page / request / runtime 之一"
+                            }
+                        }),
+                        1,
+                    );
+                }
+                body.insert("section".into(), Value::String(section));
+            }
+            if matches!(args.flags.get("id"), Some(Flag::Bool)) {
+                return emit(
+                    &json!({
+                        "ok": false,
+                        "error": {"code": "INVALID_PARAMS", "message": "--id 需要一个条目 id，例如 --id page:1"}
+                    }),
+                    1,
+                );
+            }
+            let ids: Vec<String> = args
+                .flag_strs("id")
+                .into_iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            if !ids.is_empty() {
+                body.insert(
+                    "ids".into(),
+                    Value::Array(ids.into_iter().map(Value::String).collect()),
+                );
+            }
+        } else {
+            if args.positional.len() > 3 {
+                return fail(DEBUG_USAGE);
+            }
+            if let Some(id) = args.positional.get(2).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+                body.insert("debugId".into(), Value::String(id));
+            }
+            if args.flags.contains_key("section") || args.flags.contains_key("id") {
+                return emit(
+                    &json!({
+                        "ok": false,
+                        "error": {"code": "INVALID_PARAMS", "message": "--section / --id 只适用于 debug show"}
+                    }),
+                    1,
+                );
+            }
+        }
+        if let Some(b) = browser {
+            body.insert("browser".into(), Value::String(b));
+        }
+        debug_body = Some(Value::Object(body));
+    }
+
     // install：先在本地读文件并解析；解析失败直接返错（含行号），不拉起宿主也不开卡
     let mut install_payload: Option<(String, String, usize, Option<String>)> = None;
     if cmd == "install" {
@@ -1185,9 +1286,13 @@ pub fn run(argv: &[String]) -> i32 {
             let body = find_body.unwrap_or_else(|| json!({}));
             ipc(&state_dir, port, "POST", "/ipc/find", Some(&body))
         }
+        "debug" => {
+            let body = debug_body.unwrap_or_else(|| json!({}));
+            ipc(&state_dir, port, "POST", "/ipc/debug", Some(&body))
+        }
         "run" => {
             let Some(name) = args.positional.get(1) else {
-                return fail("用法: agentscript run <name> --params '<json>'");
+                return fail("用法: agentscript run <name> --params '<json>' [--browser <name>] [--debug]");
             };
             let mut params = json!({});
             if let Some(flag) = args.flags.get("params") {
@@ -1219,6 +1324,9 @@ pub fn run(argv: &[String]) -> i32 {
                         body.insert("browser".into(), Value::Bool(true));
                     }
                 }
+            }
+            if args.flag_is_true("debug") {
+                body.insert("debug".into(), Value::Bool(true));
             }
             ipc(&state_dir, port, "POST", "/ipc/run", Some(&Value::Object(body)))
         }

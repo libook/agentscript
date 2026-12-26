@@ -22,6 +22,8 @@ pub const QUERY_CAPABILITIES_TIMEOUT_MS: u64 = 3000;
 pub const INSTALL_OFFER_TIMEOUT_MS: u64 = 5000;
 // 只读检索（`agentscript find`）等待执行器返回结果的时限：本地存储里扫一遍已装脚本，通常毫秒级
 pub const FIND_QUERY_TIMEOUT_MS: u64 = 5000;
+// 调试快照查询（`agentscript debug show/clear`）等待执行器返回的时限：只读扩展内存/会话存储
+pub const DEBUG_QUERY_TIMEOUT_MS: u64 = 5000;
 
 // 错误码是稳定标识（ADR-0012）：调用方与界面按码做判断，message 是中文详情，用于排障。
 pub const ERROR_CODES: &[&str] = &[
@@ -44,6 +46,8 @@ pub const ERROR_CODES: &[&str] = &[
     "HOST_NOT_RUNNING",
     "HOST_STOPPING",
     "SYSTEM",
+    "DEBUG_SNAPSHOT_EXPIRED",
+    "DEBUG_SNAPSHOT_NOT_FOUND",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

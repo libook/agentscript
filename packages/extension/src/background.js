@@ -8,6 +8,7 @@ import { InvocationLog } from './invocation-log.js';
 import { I18n } from './i18n.js';
 import { describeError } from './error-text.js';
 import { BANNER_PALETTE } from './banner-palette.js';
+import { DebugSnapshotStore } from './debug.js';
 
 const api = globalThis.browser ?? globalThis.chrome;
 const storage = {
@@ -69,10 +70,20 @@ const channel = new ChannelClient({
   },
   logger: (m) => console.log('[agentscript]', m),
 });
-engine = new ExecutionEngine({ api, store, channel, logger: (m) => console.log('[agentscript]', m) });
+// 调试快照只存扩展内存（storage.session：浏览器会话内跨 SW 挂起可读，重载/浏览器重启即清）
+const sessionArea = api.storage?.session ? {
+  async get(keys) { return api.storage.session.get(keys); },
+  async set(obj) { return api.storage.session.set(obj); },
+  async remove(keys) { return api.storage.session.remove(keys); },
+} : null;
+const debugStore = new DebugSnapshotStore({ area: sessionArea, logger: (m) => console.log('[agentscript]', m) });
+engine = new ExecutionEngine({
+  api, store, channel, logger: (m) => console.log('[agentscript]', m), debugStore, browser: channel.browser,
+});
 channel.onQueryCapabilities = (req) => store.capabilitySummaries({ includeDisabled: req?.includeDisabled === true });
 channel.onQuerySource = (id) => store.readInstalledSource(id);
 channel.onQueryFind = (req) => store.find({ mode: req?.mode, value: req?.value });
+channel.onQueryDebug = (req) => debugStore.handleQuery(req);
 
 // CLI 预填审批（`agentscript install <file>`）：待审草稿只存在后台内存里，不落盘；
 // 同一时间只保留一份（新的请求覆盖旧的），用户批准或取消即清除。

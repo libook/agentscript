@@ -326,6 +326,8 @@
   "err_system": { "message": "宿主内部错误" },
   "err_unauthorized": { "message": "连接未认证" },
   "err_unknown_message": { "message": "无法识别的消息" },
+  "err_debug_snapshot_expired": { "message": "调试快照已过期（保留 5 分钟），请用 --debug 重新执行调用" },
+  "err_debug_snapshot_not_found": { "message": "没有找到该调试快照（可能已被新的调试调用替换、已清除、已过期或扩展已重载）" },
 
   "err_js_syntax": { "message": "脚本体不是合法的 JavaScript，请按行号修正语法错误" },
   "err_js_entry_shape": { "message": "脚本体入口形态不对：应为 async (params) => {...} 或 ({ assertCompatible, run }) 对象" },

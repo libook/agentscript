@@ -738,3 +738,79 @@ test('query_find：只读检索回 find_result（同 requestId），不写 outbo
 
   assert.deepEqual(await storage.get(['outbox']), {}, '只读检索不写 outbox');
 });
+
+test('query_debug：调试快照查询回 debug_result（同 requestId），不写 outbox；出错与未注入按失败回', async () => {
+  const storage = memoryStorage();
+  const client = new ChannelClient({
+    port: 0, storage, WebSocketImpl: WebSocket, browser: 'chrome', version: EXT_VERSION,
+  });
+  const sent = [];
+  client.ws = { readyState: 1, send: (text) => sent.push(JSON.parse(text)) };
+  const queries = [];
+  client.onQueryDebug = async (msg) => {
+    queries.push({ action: msg.action, debugId: msg.debugId, section: msg.section, ids: msg.ids });
+    if (msg.action === 'show') {
+      return {
+        ok: true,
+        result: {
+          debugId: msg.debugId, capability: '/get-item', meta: { browser: 'chrome' },
+          catalog: { page: [], request: [], runtime: [] }, details: { page: [], request: [], runtime: [] }, missing: [],
+        },
+      };
+    }
+    return { ok: false, error: { code: 'DEBUG_SNAPSHOT_EXPIRED', message: '调试快照已过期' } };
+  };
+
+  await client.handleMessage({ type: 'query_debug', requestId: 'd1', action: 'show', debugId: 'dbg-1', section: 'runtime', ids: ['runtime:error:1'] });
+  assert.deepEqual(queries[0], { action: 'show', debugId: 'dbg-1', section: 'runtime', ids: ['runtime:error:1'] });
+  assert.equal(sent[0].type, 'debug_result');
+  assert.equal(sent[0].requestId, 'd1');
+  assert.equal(sent[0].ok, true);
+  assert.equal(sent[0].result.debugId, 'dbg-1');
+
+  await client.handleMessage({ type: 'query_debug', requestId: 'd2', action: 'clear', debugId: 'dbg-1' });
+  assert.equal(sent[1].type, 'debug_result');
+  assert.equal(sent[1].ok, false);
+  assert.equal(sent[1].error.code, 'DEBUG_SNAPSHOT_EXPIRED');
+
+  client.onQueryDebug = async () => { throw new Error('snapshot store unavailable'); };
+  await client.handleMessage({ type: 'query_debug', requestId: 'd3', action: 'show', debugId: 'dbg-1' });
+  assert.equal(sent[2].ok, false);
+  assert.equal(sent[2].error.code, 'SYSTEM');
+  assert.match(sent[2].error.message, /snapshot store unavailable/);
+
+  client.onQueryDebug = null;
+  await client.handleMessage({ type: 'query_debug', requestId: 'd4', action: 'show', debugId: 'dbg-1' });
+  assert.equal(sent[3].ok, false);
+  assert.equal(sent[3].error.code, 'SYSTEM');
+
+  assert.deepEqual(await storage.get(['outbox']), {}, '调试查询不写 outbox');
+});
+
+test('sendResult / sendError：仅当传入 debug 摘要时附带 debug 字段（线消息与 outbox 一致）', async () => {
+  const storage = memoryStorage();
+  const client = new ChannelClient({
+    port: 0, storage, WebSocketImpl: WebSocket, browser: 'chrome', version: EXT_VERSION,
+  });
+  const sent = [];
+  client.ws = { readyState: 1, send: (text) => sent.push(JSON.parse(text)) };
+  const summary = {
+    debugId: 'dbg-1', expiresAt: '2026-01-01T00:05:00.000Z',
+    meta: { browser: 'chrome' }, catalog: { page: [], request: [], runtime: [] },
+  };
+
+  await client.sendResult('r1', { ok: true });
+  assert.equal(sent[0].type, 'result');
+  assert.equal('debug' in sent[0], false);
+  assert.equal('debug' in (await storage.get(['outbox'])).outbox.r1, false);
+
+  await client.sendResult('r2', { ok: true }, 12, summary);
+  assert.equal(sent[1].type, 'result');
+  assert.deepEqual(sent[1].debug, summary);
+  assert.deepEqual((await storage.get(['outbox'])).outbox.r2.debug, summary, '掉线补交也带上 debug 摘要');
+
+  await client.sendError('r3', 'SCRIPT_ERROR', 'boom', undefined, summary);
+  assert.equal(sent[2].type, 'invoke_error');
+  assert.deepEqual(sent[2].debug, summary);
+  assert.deepEqual((await storage.get(['outbox'])).outbox.r3.debug, summary);
+});

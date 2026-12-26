@@ -1312,3 +1312,183 @@ async fn find_validates_params_and_reports_executor_errors_and_offline() {
     assert!(started.elapsed() < std::time::Duration::from_millis(2000), "不应等到 5 秒查询超时");
     daemon.close().await;
 }
+
+// ---- 调试诊断（run --debug / debug show / debug clear）----
+
+#[tokio::test]
+async fn run_debug_forwards_flag_and_returns_summary_for_success_and_failure() {
+    let daemon = start_daemon().await;
+    let paired = paired_default(&daemon).await;
+
+    // 未带 --debug：invoke 帧不出现 debug 字段，结果也不带摘要
+    let d = daemon.clone();
+    let p = tokio::spawn(async move {
+        d.run_capability_outcome("get-item", json!({"id": "a"}), None, false).await
+    });
+    let invoke = paired.ws.next().await;
+    assert_eq!(invoke["type"], "invoke");
+    assert!(invoke.get("debug").is_none(), "未调试不得带 debug 标志：{invoke}");
+    paired.ws.send(json!({
+        "type": "result", "id": invoke["id"], "result": {"title": "A"}
+    }));
+    let outcome = p.await.unwrap().unwrap();
+    assert_eq!(outcome.result.unwrap(), json!({"title": "A"}));
+    assert!(outcome.debug.is_none());
+
+    let summary = json!({
+        "debugId": "dbg-1",
+        "expiresAt": "2026-01-01T00:05:00.000Z",
+        "meta": {"browser": "chrome"},
+        "catalog": {"page": [], "request": [], "runtime": []}
+    });
+
+    // 带 --debug：invoke 帧带 debug=true，成功结果里的 debug 摘要原样带回
+    let d = daemon.clone();
+    let p = tokio::spawn(async move {
+        d.run_capability_outcome("get-item", json!({"id": "a"}), None, true).await
+    });
+    let invoke = paired.ws.next().await;
+    assert_eq!(invoke["type"], "invoke");
+    assert_eq!(invoke["debug"], true);
+    paired.ws.send(json!({
+        "type": "result", "id": invoke["id"], "result": {"title": "B"}, "debug": summary
+    }));
+    let outcome = p.await.unwrap().unwrap();
+    assert_eq!(outcome.result.unwrap(), json!({"title": "B"}));
+    assert_eq!(outcome.debug.unwrap(), summary);
+
+    // 失败调用同样带回 debug 摘要
+    let d = daemon.clone();
+    let p = tokio::spawn(async move {
+        d.run_capability_outcome("get-item", json!({"id": "a"}), None, true).await
+    });
+    let invoke = paired.ws.next().await;
+    assert_eq!(invoke["debug"], true);
+    paired.ws.send(json!({
+        "type": "invoke_error", "id": invoke["id"], "code": "SCRIPT_ERROR", "message": "boom", "debug": summary
+    }));
+    let outcome = p.await.unwrap().unwrap();
+    let err = outcome.result.unwrap_err();
+    assert_eq!(err.code, "SCRIPT_ERROR");
+    assert_eq!(outcome.debug.unwrap(), summary);
+
+    daemon.close().await;
+}
+
+#[tokio::test]
+async fn debug_show_fans_out_across_executors_and_prefers_expired_over_not_found() {
+    let daemon = start_daemon().await;
+    let chrome = paired_default(&daemon).await;
+    let firefox = paired_executor(
+        &daemon,
+        PairedOptions { name: "firefox".into(), browser: "firefox".into(), ..Default::default() },
+    )
+    .await;
+
+    // 1) 多执行器未指定 --browser：并行查询；chrome 过期、firefox 不存在 → 优先报过期
+    let d = daemon.clone();
+    let p = tokio::spawn(async move { d.debug_show("dbg-x".into(), None, vec![], None).await });
+    let q1 = chrome.ws.next().await;
+    let q2 = firefox.ws.next().await;
+    assert_eq!(q1["type"], "query_debug");
+    assert_eq!(q1["action"], "show");
+    assert_eq!(q1["debugId"], "dbg-x");
+    assert!(q1.get("section").is_none());
+    assert!(q1.get("ids").is_none());
+    assert_eq!(q2["type"], "query_debug");
+    assert_ne!(q1["requestId"], q2["requestId"], "每个执行器的请求 id 独立");
+    chrome.ws.send(json!({
+        "type": "debug_result", "requestId": q1["requestId"], "ok": false,
+        "error": {"code": "DEBUG_SNAPSHOT_EXPIRED", "message": "调试快照已过期"}
+    }));
+    firefox.ws.send(json!({
+        "type": "debug_result", "requestId": q2["requestId"], "ok": false,
+        "error": {"code": "DEBUG_SNAPSHOT_NOT_FOUND", "message": "没有找到"}
+    }));
+    let r = p.await.unwrap();
+    assert_eq!(err_code(&r), "DEBUG_SNAPSHOT_EXPIRED");
+
+    // 2) --browser 只问指定执行器，并透传 section 与多个 --id；命中者返回完整快照
+    let d = daemon.clone();
+    let p = tokio::spawn(async move {
+        d.debug_show(
+            "dbg-y".into(),
+            Some("runtime".into()),
+            vec!["runtime:error:1".into(), "page:1".into()],
+            Some("firefox"),
+        )
+        .await
+    });
+    let q = firefox.ws.next().await;
+    assert_eq!(q["type"], "query_debug");
+    assert_eq!(q["action"], "show");
+    assert_eq!(q["debugId"], "dbg-y");
+    assert_eq!(q["section"], "runtime");
+    assert_eq!(q["ids"], json!(["runtime:error:1", "page:1"]));
+    firefox.ws.send(json!({
+        "type": "debug_result", "requestId": q["requestId"], "ok": true,
+        "debugId": "dbg-y", "capability": "/get-item", "name": "get-item", "browser": "firefox",
+        "createdAt": "2026-01-01T00:00:00.000Z", "expiresAt": "2026-01-01T00:05:00.000Z",
+        "meta": {"browser": "firefox"},
+        "catalog": {"page": [], "request": [], "runtime": [{"id": "runtime:error:1", "kind": "error"}]},
+        "details": {"page": [], "request": [], "runtime": [{"id": "runtime:error:1", "kind": "error", "code": "SCRIPT_ERROR"}]},
+        "missing": ["page:1"]
+    }));
+    let v = p.await.unwrap().unwrap();
+    assert_eq!(v["debugId"], "dbg-y");
+    assert_eq!(v["capability"], "/get-item");
+    assert_eq!(v["name"], "get-item");
+    assert_eq!(v["browser"], "firefox");
+    assert_eq!(v["createdAt"], "2026-01-01T00:00:00.000Z");
+    assert_eq!(v["expiresAt"], "2026-01-01T00:05:00.000Z");
+    assert_eq!(v["meta"]["browser"], "firefox");
+    assert_eq!(v["details"]["runtime"][0]["code"], "SCRIPT_ERROR");
+    assert_eq!(v["missing"], json!(["page:1"]));
+
+    // 3) debug clear：广播给在线执行器，任一 cleared=true 即整体为 true
+    let d = daemon.clone();
+    let p = tokio::spawn(async move { d.debug_clear(Some("dbg-y".into()), None).await });
+    let c = chrome.ws.next().await;
+    let f = firefox.ws.next().await;
+    assert_eq!(c["type"], "query_debug");
+    assert_eq!(c["action"], "clear");
+    assert_eq!(c["debugId"], "dbg-y");
+    assert_eq!(f["type"], "query_debug");
+    assert_eq!(f["action"], "clear");
+    chrome.ws.send(json!({"type": "debug_result", "requestId": c["requestId"], "ok": true, "cleared": false}));
+    firefox.ws.send(json!({"type": "debug_result", "requestId": f["requestId"], "ok": true, "cleared": true}));
+    let cleared = p.await.unwrap().unwrap();
+    assert_eq!(cleared["cleared"], true);
+
+    daemon.close().await;
+}
+
+#[tokio::test]
+async fn debug_show_validates_params_and_reports_executor_offline_fast() {
+    let daemon = start_daemon().await;
+    let none = daemon.debug_show("dbg-a".into(), None, vec![], None).await;
+    assert_eq!(err_code(&none), "EXECUTOR_OFFLINE");
+    assert!(err_message(&none).contains("agentscript pair"), "{}", err_message(&none));
+    let unknown = daemon.debug_show("dbg-a".into(), None, vec![], Some("safari")).await;
+    assert_eq!(err_code(&unknown), "EXECUTOR_NOT_FOUND");
+
+    let paired = paired_default(&daemon).await;
+    for bad in ["cookies", "page,request", "Runtime"] {
+        let r = daemon.debug_show("dbg-a".into(), Some(bad.into()), vec![], None).await;
+        assert_eq!(err_code(&r), "INVALID_PARAMS", "{bad}: {}", err_message(&r));
+    }
+    let blank = daemon.debug_show("   ".into(), None, vec![], None).await;
+    assert_eq!(err_code(&blank), "INVALID_PARAMS");
+
+    // 执行器在回结果前断开：立即 EXECUTOR_OFFLINE，不等 5 秒超时
+    let d = daemon.clone();
+    let p = tokio::spawn(async move { d.debug_show("dbg-a".into(), None, vec![], None).await });
+    let q = paired.ws.next().await;
+    assert_eq!(q["type"], "query_debug");
+    paired.ws.close().await;
+    let started = std::time::Instant::now();
+    let r = p.await.unwrap();
+    assert_eq!(err_code(&r), "EXECUTOR_OFFLINE");
+    assert!(started.elapsed() < std::time::Duration::from_millis(2000), "不应等到 5 秒查询超时");
+    daemon.close().await;
+}

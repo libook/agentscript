@@ -62,6 +62,8 @@ export const TEXT_KEYS = {
   HOST_NOT_RUNNING: 'err_host_not_running',
   HOST_STOPPING: 'err_host_stopping',
   SYSTEM: 'err_system',
+  DEBUG_SNAPSHOT_EXPIRED: 'err_debug_snapshot_expired',
+  DEBUG_SNAPSHOT_NOT_FOUND: 'err_debug_snapshot_not_found',
   UNAUTHORIZED: 'err_unauthorized',
   UNKNOWN_MESSAGE: 'err_unknown_message',
   // ---- 扩展侧静态检查（acorn 解析器：语法与入口形态）----

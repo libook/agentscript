@@ -1,9 +1,9 @@
 // 守护进程状态机：单 owner 事件循环（ADR-0024）。
 // 所有可变状态都在这里串行迁移；连接任务与 HTTP 处理只负责 IO 与解析。
 use crate::protocol::{
-    DEFAULT_CONCURRENCY, FIND_QUERY_TIMEOUT_MS, HOST_VERSION, INSTALL_OFFER_TIMEOUT_MS,
-    INVOCATION_CANCELLED_QUEUED_MESSAGE, OFFLINE_GRACE_MS, PAIR_TOKEN_TTL_MS,
-    QUERY_CAPABILITIES_TIMEOUT_MS, RESULT_LIMIT_BYTES,
+    DEBUG_QUERY_TIMEOUT_MS, DEFAULT_CONCURRENCY, FIND_QUERY_TIMEOUT_MS, HOST_VERSION,
+    INSTALL_OFFER_TIMEOUT_MS, INVOCATION_CANCELLED_QUEUED_MESSAGE, OFFLINE_GRACE_MS,
+    PAIR_TOKEN_TTL_MS, QUERY_CAPABILITIES_TIMEOUT_MS, RESULT_LIMIT_BYTES,
 };
 use crate::util::{
     base64url_encode, iso_now, js_nullish_string, js_string, new_host_session_id, now_ms,
@@ -20,6 +20,14 @@ use tokio::sync::{mpsc, oneshot};
 
 pub type Reply<T> = oneshot::Sender<T>;
 pub type ApiResult = Result<Value, ErrorObj>;
+
+// `run --debug` 的调用结果：result 与 debug 摘要（debugId/expiresAt/清单）分开带回，
+// 由 /ipc/run 原样并排输出，不污染脚本自身返回值。
+#[derive(Debug, Clone)]
+pub struct InvocationOutcome {
+    pub result: ApiResult,
+    pub debug: Option<Value>,
+}
 
 #[derive(Debug, Clone)]
 pub struct ErrorObj {
@@ -163,12 +171,22 @@ pub enum Event {
         value: String,
         reply: Reply<Option<oneshot::Receiver<ApiResult>>>,
     },
+    // `agentscript debug show/clear`：调试快照读取/清除（action = show | clear）
+    StartDebugQuery {
+        executor_name: String,
+        action: String,
+        debug_id: Option<String>,
+        section: Option<String>,
+        ids: Vec<String>,
+        reply: Reply<Option<oneshot::Receiver<ApiResult>>>,
+    },
     EnqueueInvocation {
         executor_name: String,
         capability: String,
         params: Value,
         timeout_seconds: f64,
-        reply: Reply<ApiResult>,
+        debug: bool,
+        reply: Reply<InvocationOutcome>,
     },
     Close { reply: Reply<Option<oneshot::Receiver<()>>> },
     // WebSocket 连接
@@ -291,7 +309,9 @@ struct Pending {
     started_at: Option<i64>,
     dispatched: bool,
     grace_scheduled: bool,
-    reply: Option<oneshot::Sender<ApiResult>>,
+    debug: bool,
+    debug_summary: Option<Value>,
+    reply: Option<oneshot::Sender<InvocationOutcome>>,
     cancel_waiters: Vec<CancelWaiter>,
 }
 
@@ -311,6 +331,11 @@ struct InstallOfferEntry {
 }
 
 struct FindQueryEntry {
+    conn: u64,
+    reply: oneshot::Sender<ApiResult>,
+}
+
+struct DebugQueryEntry {
     conn: u64,
     reply: oneshot::Sender<ApiResult>,
 }
@@ -357,6 +382,7 @@ pub struct StateMachine {
     source_queries: HashMap<String, SourceQueryEntry>,
     install_offers: HashMap<String, InstallOfferEntry>,
     find_queries: HashMap<String, FindQueryEntry>,
+    debug_queries: HashMap<String, DebugQueryEntry>,
     next_uid: u64,
     next_waiter: u64,
     server_stop: Option<oneshot::Sender<()>>,
@@ -414,6 +440,7 @@ impl StateMachine {
             source_queries: HashMap::new(),
             install_offers: HashMap::new(),
             find_queries: HashMap::new(),
+            debug_queries: HashMap::new(),
             next_uid: 1,
             next_waiter: 1,
             server_stop: Some(server_stop),
@@ -579,8 +606,18 @@ impl StateMachine {
             Event::StartFindQuery { executor_name, mode, value, reply } => {
                 self.handle_start_find_query(&executor_name, &mode, &value, reply);
             }
-            Event::EnqueueInvocation { executor_name, capability, params, timeout_seconds, reply } => {
-                self.handle_enqueue(executor_name, capability, params, timeout_seconds, reply);
+            Event::StartDebugQuery { executor_name, action, debug_id, section, ids, reply } => {
+                self.handle_start_debug_query(
+                    &executor_name,
+                    &action,
+                    debug_id.as_deref(),
+                    section.as_deref(),
+                    &ids,
+                    reply,
+                );
+            }
+            Event::EnqueueInvocation { executor_name, capability, params, timeout_seconds, debug, reply } => {
+                self.handle_enqueue(executor_name, capability, params, timeout_seconds, debug, reply);
             }
             Event::Close { reply } => {
                 self.stopping = true;
@@ -602,7 +639,12 @@ impl StateMachine {
                 self.handle_ws_closed(conn, close_code, close_reason);
             }
             Event::QueryTimeout { request_id } => {
-                if let Some(entry) = self.find_queries.remove(&request_id) {
+                if let Some(entry) = self.debug_queries.remove(&request_id) {
+                    let _ = entry.reply.send(Err(ErrorObj::new(
+                        "TIMEOUT",
+                        "执行器未在时限内返回调试数据",
+                    )));
+                } else if let Some(entry) = self.find_queries.remove(&request_id) {
                     let _ = entry.reply.send(Err(ErrorObj::new(
                         "TIMEOUT",
                         "执行器未在时限内返回检索结果",
@@ -1045,6 +1087,45 @@ impl StateMachine {
                 };
                 let _ = entry.reply.send(result);
             }
+            "debug_result" => {
+                let Some(request_id) = msg.get("requestId").and_then(|v| v.as_str()) else { return };
+                let matches_conn = self
+                    .debug_queries
+                    .get(request_id)
+                    .map(|q| q.conn == conn)
+                    .unwrap_or(false);
+                if !matches_conn {
+                    return;
+                }
+                let entry = self.debug_queries.remove(request_id).unwrap();
+                let result = if msg.get("ok") == Some(&Value::Bool(true)) {
+                    let mut map = Map::new();
+                    for key in [
+                        "debugId", "capability", "name", "browser", "createdAt", "expiresAt",
+                        "meta", "catalog", "details", "missing", "cleared",
+                    ] {
+                        if let Some(v) = msg.get(key) {
+                            map.insert(key.to_string(), v.clone());
+                        }
+                    }
+                    Ok(Value::Object(map))
+                } else {
+                    let err = msg.get("error");
+                    let code = err
+                        .and_then(|e| e.get("code"))
+                        .and_then(|c| c.as_str())
+                        .unwrap_or("SYSTEM")
+                        .to_string();
+                    let message = err
+                        .and_then(|e| e.get("message"))
+                        .and_then(|m| m.as_str())
+                        .unwrap_or("执行器返回调试数据失败")
+                        .to_string();
+                    let line = err.and_then(|e| e.get("line")).and_then(|l| l.as_u64());
+                    Err(ErrorObj { code, message, line })
+                };
+                let _ = entry.reply.send(result);
+            }
             "install_offer" => {
                 let Some(request_id) = msg.get("requestId").and_then(|v| v.as_str()) else { return };
                 let matches_conn = self
@@ -1108,6 +1189,12 @@ impl StateMachine {
         if !self.pending.contains_key(&id) {
             return;
         }
+        // 调试摘要（有就保留，随结果一起回给 /ipc/run；明细不在宿主落盘/记录）
+        if let Some(debug) = msg.get("debug").filter(|v| !v.is_null()).cloned() {
+            if let Some(p) = self.pending.get_mut(&id) {
+                p.debug_summary = Some(debug);
+            }
+        }
         let result = msg.get("result").cloned().unwrap_or(Value::Null);
         let result = if result.is_null() { Value::Null } else { result };
         let serialized = serde_json::to_string(&result).unwrap_or_else(|_| "null".into());
@@ -1127,6 +1214,11 @@ impl StateMachine {
         };
         if !self.pending.contains_key(&id) {
             return;
+        }
+        if let Some(debug) = msg.get("debug").filter(|v| !v.is_null()).cloned() {
+            if let Some(p) = self.pending.get_mut(&id) {
+                p.debug_summary = Some(debug);
+            }
         }
         let code = match msg.get("code") {
             None | Some(Value::Null) => "SCRIPT_ERROR".to_string(),
@@ -1203,6 +1295,21 @@ impl StateMachine {
                 let _ = entry.reply.send(Err(ErrorObj::new(
                     "EXECUTOR_OFFLINE",
                     "执行器离线，未返回检索结果",
+                )));
+            }
+        }
+        // 调试快照查询同样立即以执行器离线收场，不必等 5 秒超时
+        let debug_ids: Vec<String> = self
+            .debug_queries
+            .iter()
+            .filter(|(_, q)| q.conn == conn)
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in debug_ids {
+            if let Some(entry) = self.debug_queries.remove(&key) {
+                let _ = entry.reply.send(Err(ErrorObj::new(
+                    "EXECUTOR_OFFLINE",
+                    "执行器离线，未返回调试数据",
                 )));
             }
         }
@@ -1374,6 +1481,53 @@ impl StateMachine {
         let _ = reply.send(Some(qrx));
     }
 
+    fn handle_start_debug_query(
+        &mut self,
+        executor_name: &str,
+        action: &str,
+        debug_id: Option<&str>,
+        section: Option<&str>,
+        ids: &[String],
+        reply: Reply<Option<oneshot::Receiver<ApiResult>>>,
+    ) {
+        let Some(ex) = self.executors.get(executor_name) else {
+            let _ = reply.send(None);
+            return;
+        };
+        if !ex.online || ex.conn.is_none() {
+            let _ = reply.send(None);
+            return;
+        }
+        let conn = ex.conn.unwrap();
+        let request_id = uuid_v4();
+        let (qtx, qrx) = oneshot::channel();
+        self.debug_queries.insert(request_id.clone(), DebugQueryEntry { conn, reply: qtx });
+        let mut frame = Map::new();
+        frame.insert("type".into(), Value::String("query_debug".into()));
+        frame.insert("requestId".into(), Value::String(request_id.clone()));
+        frame.insert("action".into(), Value::String(action.to_string()));
+        if let Some(id) = debug_id {
+            frame.insert("debugId".into(), Value::String(id.to_string()));
+        }
+        if let Some(section) = section {
+            frame.insert("section".into(), Value::String(section.to_string()));
+        }
+        if !ids.is_empty() {
+            frame.insert(
+                "ids".into(),
+                Value::Array(ids.iter().map(|s| Value::String(s.clone())).collect()),
+            );
+        }
+        self.send_json(conn, &Value::Object(frame));
+        let tx = self.tx.clone();
+        let rid = request_id.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(DEBUG_QUERY_TIMEOUT_MS)).await;
+            let _ = tx.send(Event::QueryTimeout { request_id: rid });
+        });
+        let _ = reply.send(Some(qrx));
+    }
+
     fn handle_start_install_offer(
         &mut self,
         executor_name: &str,
@@ -1443,17 +1597,24 @@ impl StateMachine {
         capability: String,
         params: Value,
         timeout_seconds: f64,
-        reply: Reply<ApiResult>,
+        debug: bool,
+        reply: Reply<InvocationOutcome>,
     ) {
         if self.stopping {
-            let _ = reply.send(Err(ErrorObj::new(
-                "HOST_STOPPING",
-                "宿主正在停止，调用未执行，可安全重试",
-            )));
+            let _ = reply.send(InvocationOutcome {
+                result: Err(ErrorObj::new(
+                    "HOST_STOPPING",
+                    "宿主正在停止，调用未执行，可安全重试",
+                )),
+                debug: None,
+            });
             return;
         }
         let Some(ex) = self.executors.get(&executor_name) else {
-            let _ = reply.send(Err(ErrorObj::new("EXECUTOR_OFFLINE", "执行器离线，调用未执行")));
+            let _ = reply.send(InvocationOutcome {
+                result: Err(ErrorObj::new("EXECUTOR_OFFLINE", "执行器离线，调用未执行")),
+                debug: None,
+            });
             return;
         };
         let (uid, ex_name, ex_browser) = (ex.uid, ex.name.clone(), ex.browser.clone());
@@ -1477,6 +1638,8 @@ impl StateMachine {
                 started_at: None,
                 dispatched: false,
                 grace_scheduled: false,
+                debug,
+                debug_summary: None,
                 reply: Some(reply),
                 cancel_waiters: Vec::new(),
             },
@@ -1508,9 +1671,10 @@ impl StateMachine {
                     p.capability.clone(),
                     p.params.clone(),
                     p.timeout_seconds,
+                    p.debug,
                 )
             };
-            let (pid, capability, params, timeout_seconds) = details;
+            let (pid, capability, params, timeout_seconds, debug) = details;
             let delay_ms = (timeout_seconds * 1000.0 + 15_000.0).max(0.0);
             let tx = self.tx.clone();
             let timer_id = pid.clone();
@@ -1518,14 +1682,16 @@ impl StateMachine {
                 tokio::time::sleep(Duration::from_secs_f64(delay_ms / 1000.0)).await;
                 let _ = tx.send(Event::InvocationTimeout { id: timer_id });
             });
-            let frame = json!({
-                "type": "invoke",
-                "id": pid,
-                "capability": capability,
-                "params": params
-            });
+            let mut frame = Map::new();
+            frame.insert("type".into(), Value::String("invoke".into()));
+            frame.insert("id".into(), Value::String(pid));
+            frame.insert("capability".into(), Value::String(capability));
+            frame.insert("params".into(), params);
+            if debug {
+                frame.insert("debug".into(), Value::Bool(true));
+            }
             if let Some(conn) = conn {
-                self.send_json(conn, &frame);
+                self.send_json(conn, &Value::Object(frame));
             }
         }
     }
@@ -1551,7 +1717,7 @@ impl StateMachine {
             let _ = waiter.tx.send(outcome.clone());
         }
         if let Some(reply_tx) = pending.reply {
-            let _ = reply_tx.send(reply);
+            let _ = reply_tx.send(InvocationOutcome { result: reply, debug: pending.debug_summary });
         }
     }
 
