@@ -608,3 +608,36 @@ test('调用记录：用户取消由执行器以 INVOCATION_CANCELLED 结算，�
   const [r] = (await invLog.list()).records;
   assert.equal(r.status, 'INVOCATION_CANCELLED');
 });
+
+test('query_source：回传已安装源码与元信息；找不到时回 CAPABILITY_NOT_FOUND，不写 outbox', async () => {
+  const storage = memoryStorage();
+  const client = new ChannelClient({
+    port: 0, storage, WebSocketImpl: WebSocket, browser: 'chrome', version: EXT_VERSION,
+  });
+  const sent = [];
+  client.ws = { readyState: 1, send: (text) => sent.push(JSON.parse(text)) };
+  const found = {
+    id: 'alice/todos', version: '1.2.3', installedAt: '2026-12-26T00:00:00.000Z', enabled: false,
+    length: 14, sha256: 'ab'.repeat(32), source: 'const x = 1;\n',
+  };
+  client.onQuerySource = async (id) => (id === 'alice/todos' ? found : null);
+
+  await client.handleMessage({ type: 'query_source', requestId: 'r1', id: 'alice/todos' });
+  assert.deepEqual(sent[0], { type: 'source', requestId: 'r1', ok: true, ...found });
+
+  await client.handleMessage({ type: 'query_source', requestId: 'r2', id: 'nope/x' });
+  assert.equal(sent[1].type, 'source');
+  assert.equal(sent[1].requestId, 'r2');
+  assert.equal(sent[1].ok, false);
+  assert.equal(sent[1].error.code, 'CAPABILITY_NOT_FOUND');
+  assert.ok(sent[1].error.message.includes('nope/x'));
+  assert.equal(sent[1].source, undefined);
+
+  // 注入回调抛错也按未找到回，不让查询挂死
+  client.onQuerySource = async () => { throw new Error('storage unavailable'); };
+  await client.handleMessage({ type: 'query_source', requestId: 'r3', id: 'alice/todos' });
+  assert.equal(sent[2].ok, false);
+  assert.equal(sent[2].error.code, 'CAPABILITY_NOT_FOUND');
+
+  assert.deepEqual(await storage.get(['outbox']), {}, '只读查询不写 outbox');
+});

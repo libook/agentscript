@@ -71,6 +71,7 @@ const channel = new ChannelClient({
 });
 engine = new ExecutionEngine({ api, store, channel, logger: (m) => console.log('[agentscript]', m) });
 channel.onQueryCapabilities = (req) => store.capabilitySummaries({ includeDisabled: req?.includeDisabled === true });
+channel.onQuerySource = (id) => store.readInstalledSource(id);
 
 async function refreshCapabilities() {
   const caps = await store.capabilitySummaries();

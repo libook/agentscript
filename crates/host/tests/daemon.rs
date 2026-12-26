@@ -841,3 +841,182 @@ async fn executor_connection_task_queries_and_cancel_messages() {
     let _ = p1.await.unwrap();
     daemon.close().await;
 }
+
+// ---- 已安装源码只读查询（agentscript source）----
+
+const SAMPLE_SOURCE: &str = "// ==AgentScript==\n// @name todos\n// ==/AgentScript==\nasync () => ({ ok: true });\n";
+const SAMPLE_SHA: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+async fn spawn_source(
+    daemon: &agentscript::daemon::Daemon,
+    query: &'static str,
+    browser: Option<&'static str>,
+    lines: Option<(usize, usize)>,
+) -> tokio::task::JoinHandle<agentscript::state::ApiResult> {
+    let client = daemon.client();
+    tokio::spawn(async move { client.source_capability(query, browser, lines).await })
+}
+
+fn source_reply(request_id: &Value, id: &str, enabled: bool, source: &str) -> Value {
+    json!({
+        "type": "source",
+        "requestId": request_id,
+        "ok": true,
+        "id": id,
+        "version": "1.2.3",
+        "installedAt": "2026-12-26T00:00:00.000Z",
+        "enabled": enabled,
+        "length": source.len(),
+        "sha256": SAMPLE_SHA,
+        "source": source,
+    })
+}
+
+#[tokio::test]
+async fn source_returns_full_text_metadata_and_reads_disabled_scripts() {
+    let daemon = start_daemon().await;
+    let mut disabled = cap();
+    disabled["id"] = json!("alice/todos");
+    disabled["namespace"] = json!("alice");
+    disabled["name"] = json!("todos");
+    disabled["enabled"] = json!(false);
+    let paired = paired_executor(&daemon, PairedOptions { capabilities: vec![], ..Default::default() }).await;
+    paired.ws.set_caps_all(vec![disabled]);
+
+    let p = spawn_source(&daemon, "todos", None, None).await;
+    let q = paired.ws.next().await;
+    assert_eq!(q["type"], "query_source", "宿主要向执行器发只读源码查询：{q}");
+    assert_eq!(q["id"], "alice/todos", "查询带解析后的完整标识");
+    paired.ws.send(source_reply(&q["requestId"], "alice/todos", false, SAMPLE_SOURCE));
+
+    let v = p.await.unwrap().unwrap();
+    assert_eq!(v["id"], "alice/todos");
+    assert_eq!(v["version"], "1.2.3");
+    assert_eq!(v["installedAt"], "2026-12-26T00:00:00.000Z");
+    assert_eq!(v["enabled"], false, "停用脚本可读且如实带 enabled:false");
+    assert_eq!(v["length"], SAMPLE_SOURCE.len());
+    assert_eq!(v["sha256"], SAMPLE_SHA);
+    assert_eq!(v["source"], SAMPLE_SOURCE);
+
+    // 不存在的标识：CAPABILITY_NOT_FOUND（不会给执行器发 query_source）
+    let missing = daemon.source_capability("nope", None, None).await;
+    assert_eq!(err_code(&missing), "CAPABILITY_NOT_FOUND");
+
+    // 未知 --browser：沿用 EXECUTOR_NOT_FOUND
+    let unknown = daemon.source_capability("todos", Some("safari"), None).await;
+    assert_eq!(err_code(&unknown), "EXECUTOR_NOT_FOUND");
+
+    daemon.close().await;
+}
+
+#[tokio::test]
+async fn source_extracts_line_range_but_keeps_full_length_and_sha() {
+    let daemon = start_daemon().await;
+    let paired = paired_default(&daemon).await;
+    let text = "l1\nl2\nl3\nl4\n";
+
+    // 2-3：切片保留完整源码的 length/sha256，并带 lineRange
+    let p = spawn_source(&daemon, "get-item", None, Some((2, 3))).await;
+    let q = paired.ws.next().await;
+    assert_eq!(q["type"], "query_source");
+    paired.ws.send(source_reply(&q["requestId"], "/get-item", true, text));
+    let v = p.await.unwrap().unwrap();
+    assert_eq!(v["source"], "l2\nl3");
+    assert_eq!(v["length"], text.len(), "length 仍是完整源码的字节数");
+    assert_eq!(v["sha256"], SAMPLE_SHA, "sha256 仍是完整源码的摘要");
+    assert_eq!(v["lineRange"], json!({"from": 2, "to": 3, "totalLines": 4}));
+
+    // 结束行超过总行数：收敛到末行，lineRange 如实反映生效范围
+    let p = spawn_source(&daemon, "get-item", None, Some((3, 99))).await;
+    let q = paired.ws.next().await;
+    paired.ws.send(source_reply(&q["requestId"], "/get-item", true, text));
+    let v = p.await.unwrap().unwrap();
+    assert_eq!(v["source"], "l3\nl4");
+    assert_eq!(v["lineRange"], json!({"from": 3, "to": 4, "totalLines": 4}));
+
+    // 起始行超出总行数：INVALID_PARAMS（在执行器回包之后校验）
+    let p = spawn_source(&daemon, "get-item", None, Some((9, 10))).await;
+    let q = paired.ws.next().await;
+    paired.ws.send(source_reply(&q["requestId"], "/get-item", true, text));
+    let r = p.await.unwrap();
+    assert_eq!(err_code(&r), "INVALID_PARAMS");
+    assert!(err_message(&r).contains("共 4 行"), "{}", err_message(&r));
+
+    // 非法范围在查询执行器之前就被拒（不会发出 query_source）
+    let bad = daemon.source_capability("get-item", None, Some((0, 1))).await;
+    assert_eq!(err_code(&bad), "INVALID_PARAMS");
+    let reversed = daemon.source_capability("get-item", None, Some((3, 2))).await;
+    assert_eq!(err_code(&reversed), "INVALID_PARAMS");
+
+    // 执行器返回的错误原样传出
+    let p = spawn_source(&daemon, "get-item", None, None).await;
+    let q = paired.ws.next().await;
+    paired.ws.send(json!({
+        "type": "source",
+        "requestId": q["requestId"],
+        "ok": false,
+        "error": {"code": "CAPABILITY_NOT_FOUND", "message": "没有已安装的脚本 /get-item"}
+    }));
+    let r = p.await.unwrap();
+    assert_eq!(err_code(&r), "CAPABILITY_NOT_FOUND");
+    assert!(err_message(&r).contains("没有已安装的脚本"), "{}", err_message(&r));
+
+    daemon.close().await;
+}
+
+#[tokio::test]
+async fn source_ambiguity_uses_browser_flag_and_offline_close_fails_fast() {
+    let daemon = start_daemon().await;
+    let chrome = paired_default(&daemon).await;
+    let firefox = paired_executor(
+        &daemon,
+        PairedOptions { name: "firefox".into(), browser: "firefox".into(), ..Default::default() },
+    )
+    .await;
+
+    let amb = daemon.source_capability("get-item", None, None).await;
+    assert_eq!(err_code(&amb), "AMBIGUOUS_CAPABILITY");
+    assert!(err_message(&amb).contains("chrome"), "{}", err_message(&amb));
+    assert!(err_message(&amb).contains("firefox"), "{}", err_message(&amb));
+
+    let p = spawn_source(&daemon, "get-item", Some("firefox"), None).await;
+    let q = firefox.ws.next().await;
+    assert_eq!(q["type"], "query_source");
+    firefox.ws.send(source_reply(&q["requestId"], "/get-item", true, SAMPLE_SOURCE));
+    let v = p.await.unwrap().unwrap();
+    assert_eq!(v["source"], SAMPLE_SOURCE);
+
+    // 执行器在回源码前断开：立即 EXECUTOR_OFFLINE，不等查询超时
+    let p = spawn_source(&daemon, "get-item", Some("chrome"), None).await;
+    let q = chrome.ws.next().await;
+    assert_eq!(q["type"], "query_source");
+    chrome.ws.close().await;
+    let started = std::time::Instant::now();
+    let r = p.await.unwrap();
+    assert_eq!(err_code(&r), "EXECUTOR_OFFLINE");
+    assert!(started.elapsed() < std::time::Duration::from_millis(2000), "不应等到 3 秒查询超时");
+
+    daemon.close().await;
+}
+
+#[tokio::test]
+async fn list_and_describe_never_expose_source() {
+    let daemon = start_daemon().await;
+    let mut leaked = cap();
+    leaked["source"] = json!("// secret body");
+    let paired = paired_executor(
+        &daemon,
+        PairedOptions { capabilities: vec![leaked], ..Default::default() },
+    )
+    .await;
+
+    let list = daemon.capability_list(true, vec![]).await.unwrap();
+    for cap in list.as_array().unwrap() {
+        assert!(cap.get("source").is_none(), "list --full 不得带源码：{cap}");
+    }
+    let desc = daemon.describe_capabilities(vec!["get-item".into()]).await.unwrap();
+    assert_eq!(desc[0]["ok"], true);
+    assert!(desc[0].get("source").is_none(), "describe 不得带源码：{}", desc[0]);
+    paired.ws.close().await;
+    daemon.close().await;
+}

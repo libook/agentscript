@@ -341,6 +341,7 @@ impl DaemonClient {
         &self,
         query: &Value,
         browser: Option<&str>,
+        include_disabled: bool,
     ) -> Result<(String, Value), ErrorObj> {
         let snapshot = self.snapshot().await?;
         let all = &snapshot.executors;
@@ -390,7 +391,7 @@ impl DaemonClient {
             }
         }
         let target_names: Vec<String> = targets.iter().map(|e| e.name.clone()).collect();
-        let lists = self.query_many(&target_names, false).await;
+        let lists = self.query_many(&target_names, include_disabled).await;
         let match_query = if query.is_null() { String::new() } else { js_string(query) };
         let display_query = js_string(query);
         let mut hits: Vec<(String, Value)> = Vec::new();
@@ -402,19 +403,21 @@ impl DaemonClient {
             }
         }
         if hits.is_empty() {
-            let disabled_lists = self.query_many(&target_names, true).await;
-            let mut disabled = Vec::new();
-            for list in disabled_lists.iter() {
-                for cap in list.iter() {
-                    if cap.get("enabled") == Some(&Value::Bool(false))
-                        && capability_matches_query(cap, &match_query)
-                    {
-                        disabled.push(cap.clone());
+            if !include_disabled {
+                let disabled_lists = self.query_many(&target_names, true).await;
+                let mut disabled = Vec::new();
+                for list in disabled_lists.iter() {
+                    for cap in list.iter() {
+                        if cap.get("enabled") == Some(&Value::Bool(false))
+                            && capability_matches_query(cap, &match_query)
+                        {
+                            disabled.push(cap.clone());
+                        }
                     }
                 }
-            }
-            if !disabled.is_empty() {
-                return Err(disabled_error(&disabled));
+                if !disabled.is_empty() {
+                    return Err(disabled_error(&disabled));
+                }
             }
             let fresh = self.snapshot().await.unwrap_or(snapshot);
             let any_offline = fresh.executors.iter().any(|e| !e.online);
@@ -448,7 +451,7 @@ impl DaemonClient {
         if self.is_stopping().await? {
             return Err(ErrorObj::new("HOST_STOPPING", "宿主正在停止，调用未执行，可安全重试"));
         }
-        let (executor_name, cap) = self.resolve_executor(&query, browser.as_deref()).await?;
+        let (executor_name, cap) = self.resolve_executor(&query, browser.as_deref(), false).await?;
         let capability = cap_id_from_value(&cap);
         let timeout_seconds = match cap.get("timeoutSeconds") {
             None | Some(Value::Null) => 30.0,
@@ -479,6 +482,60 @@ impl DaemonClient {
     pub async fn run_capability(&self, query: &str, params: Value, browser: Option<&str>) -> ApiResult {
         self.run_capability_value(Value::String(query.to_string()), params, browser.map(|s| s.to_string()))
             .await
+    }
+
+    // 向单个执行器要已安装脚本源码。只读：不在宿主落盘、不写日志或调用记录。
+    async fn query_source(&self, executor_name: &str, capability: &str) -> ApiResult {
+        let (tx, rx) = oneshot::channel();
+        if self
+            .tx
+            .send(Event::StartSourceQuery {
+                executor_name: executor_name.to_string(),
+                capability: capability.to_string(),
+                reply: tx,
+            })
+            .is_err()
+        {
+            return Err(ErrorObj::new("SYSTEM", "宿主已停止"));
+        }
+        let inner = match rx.await {
+            Ok(Some(inner)) => inner,
+            Ok(None) => {
+                return Err(ErrorObj::new("EXECUTOR_OFFLINE", "执行器离线，未返回脚本源码"));
+            }
+            Err(_) => return Err(ErrorObj::new("SYSTEM", "宿主已停止")),
+        };
+        match inner.await {
+            Ok(result) => result,
+            Err(_) => Err(ErrorObj::new("SYSTEM", "宿主已停止")),
+        }
+    }
+
+    /// `agentscript source`：读取已安装脚本完整源码与元信息（含停用脚本）。
+    /// 只读；`lines` 为 1-based 闭区间行范围，返回片段但保留完整源码的 length/sha256。
+    pub async fn source_capability(
+        &self,
+        query: &str,
+        browser: Option<&str>,
+        lines: Option<(usize, usize)>,
+    ) -> ApiResult {
+        if let Some((from, to)) = lines {
+            if from == 0 || to < from {
+                return Err(ErrorObj::new(
+                    "INVALID_PARAMS",
+                    "--lines 格式应为 <A>-<B>（1-based，A ≤ B）",
+                ));
+            }
+        }
+        let (executor_name, cap) = self
+            .resolve_executor(&Value::String(query.to_string()), browser, true)
+            .await?;
+        let capability = cap_id_from_value(&cap);
+        let source = self.query_source(&executor_name, &capability).await?;
+        match lines {
+            Some((from, to)) => apply_line_range(source, from, to),
+            None => Ok(source),
+        }
     }
 
     pub async fn tasks(&self, browser: Option<String>) -> Result<Vec<Value>, ErrorObj> {
@@ -522,6 +579,38 @@ impl DaemonClient {
     pub async fn set_concurrency(&self, name: String, value: Value) -> Result<bool, ErrorObj> {
         self.request(|reply| Event::SetConcurrency { name, value, reply }).await
     }
+}
+
+fn apply_line_range(mut value: Value, from: usize, to: usize) -> ApiResult {
+    let text = value
+        .get("source")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let raw_lines: Vec<&str> = if text.is_empty() { Vec::new() } else { text.split('\n').collect() };
+    let total = if text.is_empty() {
+        0
+    } else if text.ends_with('\n') {
+        raw_lines.len() - 1
+    } else {
+        raw_lines.len()
+    };
+    if from > total {
+        return Err(ErrorObj::new(
+            "INVALID_PARAMS",
+            format!("行范围超出源码范围：共 {total} 行，请求起始行 {from}"),
+        ));
+    }
+    let end = to.min(total);
+    let slice = raw_lines[from - 1..end].join("\n");
+    if let Value::Object(map) = &mut value {
+        map.insert("source".into(), Value::String(slice));
+        map.insert(
+            "lineRange".into(),
+            json!({"from": from, "to": end, "totalLines": total}),
+        );
+    }
+    Ok(value)
 }
 
 fn describe_one(
@@ -646,6 +735,15 @@ impl Daemon {
 
     pub async fn run_capability(&self, query: &str, params: Value, browser: Option<&str>) -> ApiResult {
         self.client.run_capability(query, params, browser).await
+    }
+
+    pub async fn source_capability(
+        &self,
+        query: &str,
+        browser: Option<&str>,
+        lines: Option<(usize, usize)>,
+    ) -> ApiResult {
+        self.client.source_capability(query, browser, lines).await
     }
 
     pub async fn list_capabilities(&self, include_disabled: bool) -> Vec<Value> {
@@ -969,6 +1067,44 @@ async fn ipc_handler(
         return match client.status_values().await {
             Ok(v) => reply_ok(Value::Array(v)),
             Err(e) => reply_error(&e),
+        };
+    }
+    // 只读源码查询：观察性质，不写 daemon 日志/调用记录，停止过程中也可读
+    if method_str == "POST" && path == "/ipc/source" {
+        let parsed = read_json_body(body).await;
+        return match parsed {
+            Err(msg) => reply_body_error(&msg),
+            Ok(body) => {
+                let id = match body.get("id") {
+                    None | Some(Value::Null) => String::new(),
+                    Some(v) => js_string(v),
+                };
+                let browser = opt_truthy_string(body.get("browser"));
+                let lines = match body.get("lines") {
+                    None | Some(Value::Null) => Ok(None),
+                    Some(v) => {
+                        let from = v.get("from").and_then(|n| n.as_u64());
+                        let to = v.get("to").and_then(|n| n.as_u64());
+                        match (from, to) {
+                            (Some(f), Some(t)) if f >= 1 && t >= f => {
+                                Ok(Some((f as usize, t as usize)))
+                            }
+                            _ => Err(ErrorObj::new(
+                                "INVALID_PARAMS",
+                                "--lines 格式应为 <A>-<B>（1-based，A ≤ B）",
+                            )),
+                        }
+                    }
+                };
+                match lines {
+                    Err(e) => reply_error(&e),
+                    Ok(lines) => match client.source_capability(&id, browser.as_deref(), lines).await
+                    {
+                        Ok(v) => reply_ok(v),
+                        Err(e) => reply_error(&e),
+                    },
+                }
+            }
         };
     }
     // 任务视图与取消是观察/收尾性质：宿主停止过程中仍可用，故放在 isStopping 拦截之前
