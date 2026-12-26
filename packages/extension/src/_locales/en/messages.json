@@ -54,6 +54,13 @@
   "row_deleted": { "message": "Deleted {id}" },
   "row_disabled": { "message": "Disabled" },
   "row_last_updated": { "message": "Last updated {time}" },
+  "row_history": { "message": "Old version" },
+  "history_title": { "message": "Previous version" },
+  "history_hint": { "message": "Restoring only loads the old source into the editor — nothing changes until you click Save." },
+  "history_meta": { "message": "Overwritten at {time} · previous version {version}" },
+  "history_restore": { "message": "Load into editor" },
+  "history_old_unparsable": { "message": "The old source cannot be parsed for metadata right now; only the source diff is shown." },
+  "history_loaded": { "message": "Loaded the previous version into the editor — click Save to apply it." },
 
   "empty_title": { "message": "No scripts yet" },
   "empty_step1_title": { "message": "Pair" },

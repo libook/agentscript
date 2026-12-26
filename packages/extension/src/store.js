@@ -10,6 +10,16 @@ import { findScripts, FIND_MODES } from './find.js';
 
 const KEY = 'scripts';
 const LEGACY_RESET_KEY = 'legacyResetAt';
+// 最小回滚（议题 #22 / P0.6）：每个脚本只保留最近 1 个被覆盖前的源码，存扩展本地。
+// 不上传宿主、不进能力摘要/日志/调用记录，也不随配置包导出（不导入导出）。
+const HISTORY_KEY = 'scriptHistory';
+// 所有脚本旧版本源码的总字节上限：超限时按 replacedAt 从旧到新淘汰；单条本身就超限时
+// 不保留该条（失败降级，安装/保存照常成功）。
+export const HISTORY_LIMIT_BYTES = 2 * 1024 * 1024;
+
+function byteLen(text) {
+  return new TextEncoder().encode(String(text ?? '')).length;
+}
 
 async function sha256Hex(bytes) {
   const digest = await crypto.subtle.digest('SHA-256', bytes);
@@ -17,7 +27,10 @@ async function sha256Hex(bytes) {
 }
 
 export class ScriptStore {
-  constructor(storage) { this.storage = storage; }
+  constructor(storage, { historyLimitBytes = HISTORY_LIMIT_BYTES } = {}) {
+    this.storage = storage;
+    this.historyLimitBytes = historyLimitBytes;
+  }
 
   async list() {
     const { [KEY]: scripts = {} } = await this.storage.get([KEY]);
@@ -25,9 +38,58 @@ export class ScriptStore {
     if (legacy.length > 0) {
       // 老记录没有 id（键还是 name）：整块丢弃，并留下痕迹好让选项页说明原因
       await this.storage.set({ [KEY]: {}, [LEGACY_RESET_KEY]: new Date().toISOString() });
+      try { await this.storage.remove([HISTORY_KEY]); } catch { /* 清理旧快照失败不影响数据重置 */ }
       return [];
     }
     return Object.values(scripts);
+  }
+
+  // 旧版本快照存储是尽力而为的旁路：读写失败都只影响回滚能力，不阻断安装/保存/删除
+  async _readHistory() {
+    try {
+      const { [HISTORY_KEY]: history } = await this.storage.get([HISTORY_KEY]);
+      return history && typeof history === 'object' ? history : {};
+    } catch {
+      return {};
+    }
+  }
+
+  async _writeHistory(history) {
+    try {
+      if (Object.keys(history).length === 0) await this.storage.remove([HISTORY_KEY]);
+      else await this.storage.set({ [HISTORY_KEY]: history });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // 覆盖前保留上一份源码；超过总配额时从最旧的其他脚本开始淘汰
+  async _rememberPrevious(id, previous) {
+    if (typeof previous?.source !== 'string') return;
+    const history = await this._readHistory();
+    const entry = {
+      source: previous.source,
+      version: previous.version ?? '',
+      installedAt: previous.installedAt ?? '',
+      replacedAt: new Date().toISOString(),
+    };
+    let kept = byteLen(entry.source) <= this.historyLimitBytes;
+    if (kept) history[id] = entry;
+    else delete history[id];
+    if (kept) {
+      let total = 0;
+      for (const item of Object.values(history)) total += byteLen(item?.source);
+      const others = Object.keys(history)
+        .filter((key) => key !== id)
+        .sort((a, b) => String(history[a]?.replacedAt ?? '').localeCompare(String(history[b]?.replacedAt ?? '')));
+      while (total > this.historyLimitBytes && others.length) {
+        const victim = others.shift();
+        total -= byteLen(history[victim]?.source);
+        delete history[victim];
+      }
+    }
+    await this._writeHistory(history);
   }
 
   async get(id) {
@@ -61,6 +123,7 @@ export class ScriptStore {
   async install(prepared, { enabled } = {}) {
     const { [KEY]: scripts = {} } = await this.storage.get([KEY]);
     const replacing = prepared.id in scripts;
+    const previous = scripts[prepared.id];
     // 警告是给批准卡片/编辑器看的提示，不写进脚本库记录（避免陈旧提示随版本残留）
     const { warnings: _warnings, ...record } = prepared;
     scripts[prepared.id] = {
@@ -69,6 +132,11 @@ export class ScriptStore {
       installedAt: new Date().toISOString(),
     };
     await this.storage.set({ [KEY]: scripts });
+    // 覆盖（批准更新、编辑器保存、改标识时先删旧再建新不在此列）且源码确有变化：
+    // 覆盖前快照旧源码（每脚本仅留最近 1 个；同源码重复安装不刷新旧快照）
+    if (replacing && previous && previous.source !== record.source) {
+      await this._rememberPrevious(record.id, previous);
+    }
     return { id: prepared.id, name: prepared.name, replacing };
   }
 
@@ -77,6 +145,12 @@ export class ScriptStore {
     const existed = id in scripts;
     delete scripts[id];
     await this.storage.set({ [KEY]: scripts });
+    // 删除随删除清除旧版本快照（改名走「删旧建新」，旧标识的快照随之丢弃）
+    const history = await this._readHistory();
+    if (id in history) {
+      delete history[id];
+      await this._writeHistory(history);
+    }
     return existed;
   }
 
@@ -128,6 +202,40 @@ export class ScriptStore {
       sha256: await sha256Hex(bytes),
       source,
     };
+  }
+
+  // 读取某脚本最近一次被覆盖前的旧版本（不存在或脚本已删除返回 null）。只读。
+  async getHistory(id) {
+    const rec = await this.get(id);
+    if (!rec) return null;
+    const entry = (await this._readHistory())[id];
+    if (!entry || typeof entry.source !== 'string') return null;
+    return {
+      id,
+      source: entry.source,
+      version: entry.version ?? '',
+      installedAt: entry.installedAt ?? '',
+      replacedAt: entry.replacedAt ?? '',
+    };
+  }
+
+  // 脚本库列表用的旧版本索引：只给出仍存在的脚本的快照，顺带清掉孤儿条目
+  async historyMap() {
+    const scripts = await this.list();
+    const history = await this._readHistory();
+    const live = new Set(scripts.map((s) => s.id));
+    const map = {};
+    let pruned = false;
+    for (const [id, entry] of Object.entries(history)) {
+      if (!live.has(id) || !entry || typeof entry.source !== 'string') {
+        delete history[id];
+        pruned = true;
+        continue;
+      }
+      map[id] = entry;
+    }
+    if (pruned) await this._writeHistory(history);
+    return map;
   }
 
   // hello 用的能力摘要（不含脚本体——能力摘要默认不含源码，源码仅在显式只读命令下按需返回）。

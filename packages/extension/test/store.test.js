@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { ScriptStore } from '../src/store.js';
+import { ScriptStore, HISTORY_LIMIT_BYTES } from '../src/store.js';
 import { memoryStorage } from '../src/channel.js';
 
 // seam：仓库的标识语义（ADR-0007）与 1.0.0 前不做迁移的决定。
@@ -137,4 +137,127 @@ test('readInstalledSource 找不到标识时返回 null（不改动存储）', a
   assert.equal(await store.readInstalledSource('nope/x'), null);
   assert.equal(await store.readInstalledSource(''), null);
   assert.deepEqual(await storage.get(['scripts']), before);
+});
+
+// ---- 最小回滚：每脚本保留最近 1 个被覆盖前的源码（P0.6 / 议题 #22）----
+
+const withBody = (name, body, ns = 'alice') => src(name, ns).replace('async () => ({ ok: true });', body);
+const padded = (name, tag, pad = 0) => withBody(name, `async () => ({ tag: '${tag}' });\n// ${'x'.repeat(pad)}`);
+
+test('首次安装不产生旧版本；覆盖后只保留最近 1 个旧版本源码', async () => {
+  const { store } = setup();
+  await store.install(store.prepare(withBody('todos', 'async () => ({ v: 1 });')));
+  assert.equal(await store.getHistory('alice/todos'), null, '首次安装没有旧版本');
+  assert.deepEqual(await store.historyMap(), {});
+
+  await store.install(store.prepare(withBody('todos', 'async () => ({ v: 2 });')));
+  const h1 = await store.getHistory('alice/todos');
+  assert.ok(h1, '覆盖后应留下旧版本');
+  assert.match(h1.source, /\{ v: 1 \}/);
+  assert.equal(h1.id, 'alice/todos');
+  assert.ok(h1.replacedAt);
+
+  await store.install(store.prepare(withBody('todos', 'async () => ({ v: 3 });')));
+  const h2 = await store.getHistory('alice/todos');
+  assert.match(h2.source, /\{ v: 2 \}/, '第二次覆盖后只保留刚被替换的那一版');
+  assert.doesNotMatch(h2.source, /\{ v: 1 \}/, '更老的版本不再保留');
+  assert.equal((await store.get('alice/todos')).source.includes("{ v: 3 }"), true);
+});
+
+test('同源码重复安装不产生也不刷新旧版本', async () => {
+  const { store } = setup();
+  const v1 = withBody('todos', 'async () => ({ v: 1 });');
+  await store.install(store.prepare(v1));
+  await store.install(store.prepare(v1));
+  assert.equal(await store.getHistory('alice/todos'), null);
+});
+
+test('旧版本总大小受配额限制：超限按最旧 replacedAt 淘汰，单条超限时降级不保留', async () => {
+  assert.ok(HISTORY_LIMIT_BYTES > 0, '默认配额应存在');
+  const aOld = padded('a', 'a1');
+  const bOld = padded('b', 'b1');
+  const limit = Buffer.byteLength(aOld, 'utf8') + Buffer.byteLength(bOld, 'utf8') - 1;
+  const store = new ScriptStore(memoryStorage(), { historyLimitBytes: limit });
+  await store.install(store.prepare(aOld));
+  await store.install(store.prepare(bOld));
+  await store.install(store.prepare(padded('a', 'a2')));
+  await store.install(store.prepare(padded('b', 'b2')));
+  const map = await store.historyMap();
+  assert.deepEqual(Object.keys(map), ['alice/b'], '超限时淘汰更早的旧版本，保留最新一条');
+  assert.match(map['alice/b'].source, /b1/);
+
+  const small = new ScriptStore(memoryStorage(), { historyLimitBytes: 200 });
+  await small.install(small.prepare(padded('big', 'big1', 400)));
+  const r = await small.install(small.prepare(padded('big', 'big2', 400)));
+  assert.equal(r.replacing, true);
+  assert.equal(await small.getHistory('alice/big'), null, '单条超出总配额时降级为不保留');
+  assert.match((await small.get('alice/big')).source, /big2/, '安装本身照常成功');
+});
+
+test('旧版本存储失败时降级：安装/保存照常成功', async () => {
+  const base = memoryStorage();
+  const storage = {
+    async get(keys) { return base.get(keys); },
+    async set(obj) {
+      if ('scriptHistory' in obj) throw new Error('quota');
+      return base.set(obj);
+    },
+    async remove(keys) { return base.remove(keys); },
+  };
+  const store = new ScriptStore(storage);
+  await store.install(store.prepare(withBody('todos', 'async () => ({ v: 1 });')));
+  const r = await store.install(store.prepare(withBody('todos', 'async () => ({ v: 2 });')));
+  assert.equal(r.replacing, true);
+  assert.match((await store.get('alice/todos')).source, /\{ v: 2 \}/, '新版本正常落盘');
+  assert.equal(await store.getHistory('alice/todos'), null, '快照写失败只影响回滚');
+});
+
+test('清理规则：删除清除旧版本，停用保留，改名不继承旧标识快照，旧数据重置一并清空', async () => {
+  const { storage, store } = setup();
+  const v1 = withBody('todos', 'async () => ({ v: 1 });');
+  const v2 = withBody('todos', 'async () => ({ v: 2 });');
+  await store.install(store.prepare(v1));
+  await store.install(store.prepare(v2));
+  await store.setEnabled('alice/todos', false);
+  assert.match((await store.getHistory('alice/todos')).source, /\{ v: 1 \}/, '停用不改动脚本与旧版本');
+
+  await store.remove('alice/todos');
+  assert.equal(await store.getHistory('alice/todos'), null, '删除时旧版本随之清除');
+  assert.equal((await storage.get(['scriptHistory'])).scriptHistory, undefined);
+
+  await store.install(store.prepare(v1));
+  await store.install(store.prepare(v2));
+  await store.remove('alice/todos');
+  await store.install(store.prepare(withBody('todos2', 'async () => ({ v: 2 });')));
+  assert.equal(await store.getHistory('alice/todos2'), null, '改名（删旧建新）后新标识不继承旧快照');
+
+  const storage2 = memoryStorage();
+  const store2 = new ScriptStore(storage2);
+  await store2.install(store2.prepare(v1));
+  await store2.install(store2.prepare(v2));
+  await storage2.set({ scripts: { legacy: { name: 'legacy', source: 'x' } } });
+  assert.deepEqual(await store2.list(), []);
+  assert.equal((await storage2.get(['scriptHistory'])).scriptHistory, undefined, '旧数据重置时旧版本一起清空');
+});
+
+test('historyMap 清理已不存在脚本的孤儿旧版本', async () => {
+  const { storage, store } = setup();
+  await store.install(store.prepare(withBody('todos', 'async () => ({ v: 1 });')));
+  await storage.set({ scriptHistory: { 'ghost/x': { source: 'x', replacedAt: '2020-01-01T00:00:00.000Z' } } });
+  assert.deepEqual(await store.historyMap(), {});
+  assert.equal((await storage.get(['scriptHistory'])).scriptHistory, undefined);
+});
+
+test('恢复流程：把旧源码重新安装后，被替换的当前源码成为新的旧版本（可来回恢复）', async () => {
+  const { store } = setup();
+  const v1 = store.prepare(withBody('todos', 'async () => ({ v: 1 });'));
+  const v2 = store.prepare(withBody('todos', 'async () => ({ v: 2 });'));
+  await store.install(v1);
+  await store.install(v2);
+  const h = await store.getHistory('alice/todos');
+  assert.match(h.source, /\{ v: 1 \}/);
+  // 「恢复」= 旧源码载入编辑器后用户点保存：再走一次 install
+  await store.install(store.prepare(h.source));
+  assert.match((await store.get('alice/todos')).source, /\{ v: 1 \}/, '当前版本回到 v1');
+  assert.match((await store.getHistory('alice/todos')).source, /\{ v: 2 \}/, '被替换的 v2 成为新的旧版本，可再恢复回去');
 });

@@ -588,6 +588,21 @@ pre.code { background: var(--surface-2); padding: var(--space-3); overflow: auto
   </div>
 </div>
 
+<!-- 旧版本快照（每脚本仅保留最近 1 个被覆盖前的源码）：只读看差异；
+     恢复=把旧源码载入编辑器，由用户显式保存，不静默替换脚本库 -->
+<div id="historyOverlay" class="overlay" hidden>
+  <div class="dialog wide" role="dialog" aria-modal="true" aria-labelledby="historyTitle">
+    <h2 id="historyTitle" data-i18n="history_title"></h2>
+    <p id="historyMeta" class="muted"></p>
+    <p class="muted" data-i18n="history_hint"></p>
+    <div id="historyBody"></div>
+    <div class="dialog-actions">
+      <button id="historyBack" data-i18n="action_close"></button>
+      <button id="historyRestore" class="primary" data-i18n="history_restore"></button>
+    </div>
+  </div>
+</div>
+
 <!-- 编辑器：全屏替换主区 -->
 <div id="editorOverlay" class="editor-view" hidden>
   <div class="editor-header">

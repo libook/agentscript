@@ -54,6 +54,13 @@
   "row_deleted": { "message": "已删除 {id}" },
   "row_disabled": { "message": "已停用" },
   "row_last_updated": { "message": "最后更新 {time}" },
+  "row_history": { "message": "旧版本" },
+  "history_title": { "message": "上一个版本" },
+  "history_hint": { "message": "恢复只会把旧源码载入编辑器；点「保存」后才会替换当前脚本。" },
+  "history_meta": { "message": "覆盖于 {time} · 旧版本 {version}" },
+  "history_restore": { "message": "载入编辑器" },
+  "history_old_unparsable": { "message": "旧源码当前解析不出元数据，只显示源码差异。" },
+  "history_loaded": { "message": "已把旧版本载入编辑器，检查后点「保存」才会生效。" },
 
   "empty_title": { "message": "还没有脚本" },
   "empty_step1_title": { "message": "配对" },

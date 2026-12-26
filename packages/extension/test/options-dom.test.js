@@ -28,7 +28,7 @@ test('options.html 的每个 id 都被用到（动态拼接的 tab/panel 除外�
   // 这两组由 tabEl()/panelEl() 按名字拼出来，不会以字面量出现在 $() 里
   const dynamic = ['tabScripts', 'tabTasks', 'tabLog', 'tabSettings', 'panelScripts', 'panelTasks', 'panelLog', 'panelSettings'];
   // 覆盖层的标题只做 aria-labelledby 的目标，不被 JS 读写
-  const labelledBy = ['addTitle', 'approvalTitle', 'importTitle'];
+  const labelledBy = ['addTitle', 'approvalTitle', 'importTitle', 'historyTitle'];
   // 表单里的提交按钮由 form 的 submit 事件驱动，不需要单独绑定
   const formSubmit = ['emptyUrlGo'];
   const unused = [...htmlIds].filter((id) => !jsIds.has(id) && !dynamic.includes(id) && !labelledBy.includes(id) && !formSubmit.includes(id));
@@ -36,7 +36,7 @@ test('options.html 的每个 id 都被用到（动态拼接的 tab/panel 除外�
 });
 
 test('覆盖层是模态：role=dialog + aria-modal + aria-labelledby', () => {
-  for (const id of ['addOverlay', 'approvalOverlay', 'importOverlay']) {
+  for (const id of ['addOverlay', 'approvalOverlay', 'importOverlay', 'historyOverlay']) {
     const block = new RegExp(`<div id="${id}"[\\s\\S]*?<div class="dialog[^"]*"([^>]*)>`).exec(html);
     assert.ok(block, `找不到 ${id} 的对话框`);
     assert.match(block[1], /role="dialog"/, `${id} 缺 role=dialog`);
@@ -300,7 +300,24 @@ test('CLI 预填审批：来源行展示文件名与大小，批准/取消后清
   assert.match(bg, /case 'clear_cli_offer'/, '选项页可清除待审草稿');
 });
 
-// 批量审批是一长串脚本的勾选页：复选框混在名称/徽标里时，一眼扫不出哪些选中了。
+// 最小回滚（P0.6）：旧版本只在覆盖前留 1 份，选项页能看差异并「恢复」。
+// 恢复必须是"载入编辑器 + 用户显式保存"，不能静默替换脚本库。
+test('旧版本快照：仅覆盖后出现入口，预览差异，恢复只载入编辑器并要求显式保存', () => {
+  assert.match(html, /id="historyOverlay"[\s\S]*?aria-labelledby="historyTitle"/, '旧版本预览必须是模态对话框');
+  assert.match(html, /data-i18n="history_restore"/, '要有恢复按钮');
+  assert.match(js, /Promise\.all\(\[store\.list\(\), store\.historyMap\(\)\]\)/, '列表刷新要同时取旧版本索引');
+  assert.match(js, /if \(scriptHistory\[s\.id\]\)[\s\S]*?t\('row_history'\)[\s\S]*?openHistory\(s\.id\)/, '仅在有旧版本时显示入口');
+  assert.match(js, /function buildHistoryDiff\(entry, current\)[\s\S]*?store\.prepare\(entry\.source\)[\s\S]*?buildSourceDiff\(entry\.source, current\.source\)/, '预览要展示元数据与源码差异');
+  assert.match(js, /store\.getHistory\(id\)/, '从扩展本地存储读取旧版本');
+  assert.match(js, /openOverlay\(\$\('historyOverlay'\), \{ focus: '#historyBack'/, '预览默认聚焦关闭而不是恢复');
+  assert.match(js, /openEditor\(\{ id, source: entry\.source, baseline: current\.source \}\)/, '恢复只把旧源码载入编辑器，并以当前源码为脏检测基准');
+  const restoreBlock = /\/\/ 旧版本预览：[\s\S]*?\$\('historyRestore'\)\.addEventListener\('click'[\s\S]*?\n\}\);/.exec(js);
+  assert.ok(restoreBlock, '找不到旧版本恢复处理器');
+  assert.doesNotMatch(restoreBlock[0], /store\.install\(|commitSave\(/, '恢复不能静默替换脚本库，必须走编辑器保存');
+  assert.match(js, /function saveEditor\(\)[\s\S]*?commitSave\(/, '编辑器保存仍走 store.install（保存后当前源码成为新的旧版本）');
+});
+
+// 批量批准是一长串脚本的勾选页：复选框混在名称/徽标里时，一眼扫不出哪些选中了。
 // 要求选择列独立成列、选中整行高亮；批量对话框也要给审计内容留出视野。
 test('批量批准列表的复选框独占一列，选中状态整行可见', () => {
   assert.match(html, /<div class="dialog wide batch"[^>]*aria-labelledby="importTitle"/, '批量批准对话框要有独立的宽版尺寸');

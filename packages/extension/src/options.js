@@ -69,6 +69,8 @@ let hostPlatform = { key: null, label: 'unknown', prefix: 'agentscript' };
 let i18n;
 let lastStatus = null;      // { state, queue, executor }
 let scripts = [];           // 最近一次读取的脚本库快照
+let scriptHistory = {};     // 各脚本最近一次被覆盖前的旧版本索引（id -> 快照元信息）
+let historyId = null;       // 旧版本预览覆盖层当前展示的脚本标识
 let prepared = null;        // 待批准的脚本（批准卡片里那份）
 let approvalOrigin = null;  // 批准卡片的来源（CLI 预填时带文件名与大小；其他入口为 null）
 let pendingFilled = false;  // 输入框里的内容是不是直达安装塞进来的
@@ -386,7 +388,9 @@ function recentRetryNote() {
 // ---------- 脚本页 ----------
 
 async function refreshScripts() {
-  scripts = await store.list();
+  const [list, history] = await Promise.all([store.list(), store.historyMap()]);
+  scripts = list;
+  scriptHistory = history;
   renderScripts();
 }
 
@@ -500,6 +504,15 @@ function scriptRow(s) {
   edit.textContent = t('row_edit');
   edit.onclick = () => openEditor({ id: s.id, source: s.source });
   actions.appendChild(edit);
+
+  // 旧版本：仅在覆盖前留过快照时出现；点开看差异，恢复要经编辑器显式保存
+  if (scriptHistory[s.id]) {
+    const historyBtn = document.createElement('button');
+    historyBtn.className = 'small';
+    historyBtn.textContent = t('row_history');
+    historyBtn.onclick = () => openHistory(s.id);
+    actions.appendChild(historyBtn);
+  }
 
   const exportBtn = document.createElement('button');
   exportBtn.className = 'small';
@@ -844,14 +857,8 @@ async function openCliInstall() {
   openApproval();
 }
 
-// 覆盖安装的差异视图：元数据逐项对比在上（@match 变化高亮），脚本体用行级 diff。
-// 返回节点而不是写进固定容器——导入配置包时每一行都要嵌一份。
-function buildDiffArea(existing, next) {
-  const area = document.createElement('div');
-  const heading = document.createElement('h3');
-  heading.textContent = t('approval_diff_title');
-  area.appendChild(heading);
-
+// 元数据逐项对比表：覆盖安装差异区与旧版本预览共用。
+function buildMetaDiffTable(existing, next) {
   const table = document.createElement('table');
   table.className = 'metaDiff';
   const head = document.createElement('tr');
@@ -880,18 +887,14 @@ function buildDiffArea(existing, next) {
     tr.appendChild(td);
     table.appendChild(tr);
   }
-  area.appendChild(table);
+  return table;
+}
 
-  if (versionUnchanged(existing, next)) {
-    const note = document.createElement('p');
-    note.className = 'faint';
-    note.textContent = t('approval_diff_version_unchanged');
-    area.appendChild(note);
-  }
-
+// 脚本体行级 diff：未变区块默认折叠。
+function buildSourceDiff(oldSource, newSource) {
   const host = document.createElement('div');
   host.className = 'diff';
-  const hunks = toHunks(diffLines(existing.source, next.source));
+  const hunks = toHunks(diffLines(oldSource, newSource));
   if (hunks.length === 0) host.textContent = t('approval_diff_same');
   for (const hunk of hunks) {
     if (hunk.type === 'fold') {
@@ -906,7 +909,24 @@ function buildDiffArea(existing, next) {
     }
     for (const line of hunk.lines) host.appendChild(diffLine(line));
   }
-  area.appendChild(host);
+  return host;
+}
+
+// 覆盖安装的差异视图：元数据逐项对比在上（@match 变化高亮），脚本体用行级 diff。
+// 返回节点而不是写进固定容器——导入配置包时每一行都要嵌一份。
+function buildDiffArea(existing, next) {
+  const area = document.createElement('div');
+  const heading = document.createElement('h3');
+  heading.textContent = t('approval_diff_title');
+  area.appendChild(heading);
+  area.appendChild(buildMetaDiffTable(existing, next));
+  if (versionUnchanged(existing, next)) {
+    const note = document.createElement('p');
+    note.className = 'faint';
+    note.textContent = t('approval_diff_version_unchanged');
+    area.appendChild(note);
+  }
+  area.appendChild(buildSourceDiff(existing.source, next.source));
   return area;
 }
 
@@ -924,6 +944,59 @@ function diffLine(line) {
   row.appendChild(text);
   return row;
 }
+
+// 旧版本预览：展示「旧快照 → 当前脚本」的元数据与源码差异；恢复只把旧源码载入编辑器，
+// 由用户显式点「保存」才替换脚本库（不静默替换）。
+function buildHistoryDiff(entry, current) {
+  const area = document.createElement('div');
+  let oldRec = null;
+  try { oldRec = store.prepare(entry.source); } catch { /* 旧源码解析不出元数据时只展示源码差异 */ }
+  if (oldRec) {
+    area.appendChild(buildMetaDiffTable(oldRec, current));
+  } else {
+    const note = document.createElement('p');
+    note.className = 'hint warn';
+    note.textContent = t('history_old_unparsable');
+    area.appendChild(note);
+  }
+  area.appendChild(buildSourceDiff(entry.source, current.source));
+  return area;
+}
+
+async function openHistory(id) {
+  const current = await store.get(id);
+  const entry = await store.getHistory(id);
+  if (!current || !entry) {
+    await refreshScripts();
+    return;
+  }
+  historyId = id;
+  $('historyBody').textContent = '';
+  $('historyMeta').textContent = t('history_meta', {
+    time: fmtDateTime(Date.parse(entry.replacedAt), i18n.lang),
+    version: entry.version || t('approval_none'),
+  });
+  $('historyBody').appendChild(buildHistoryDiff(entry, current));
+  openOverlay($('historyOverlay'), { focus: '#historyBack', onEscape: closeHistory });
+}
+
+function closeHistory() {
+  historyId = null;
+  closeOverlay($('historyOverlay'));
+}
+
+$('historyBack').addEventListener('click', closeHistory);
+$('historyRestore').addEventListener('click', async () => {
+  const id = historyId;
+  if (!id) return;
+  const [current, entry] = await Promise.all([store.get(id), store.getHistory(id)]);
+  closeHistory();
+  if (!current || !entry) return;
+  // 只载入编辑器：editorInitial 用当前已安装源码，界面立刻显示"未保存"，
+  // 用户点「保存」才走 store.install（届时当前源码又会被记成新的旧版本，可来回恢复）
+  openEditor({ id, source: entry.source, baseline: current.source });
+  showNotice(t('history_loaded'));
+});
 
 // ---------- 配置包（设置页：整份配置的备份与迁移）----------
 
@@ -1695,9 +1768,11 @@ $('editorConfirmYes').addEventListener('click', async () => {
   await action();
 });
 
-function openEditor({ id, source }) {
+function openEditor({ id, source, baseline }) {
   editingId = id ?? null;
-  editorInitial = source;
+  // baseline 仅在「旧版本恢复」时传入：内容仍是旧源码，但脏检测以当前已安装源码为基准，
+  // 让界面直接标出未保存，避免用户以为已经替换成功
+  editorInitial = baseline ?? source;
   $('editorTitle').textContent = editingId ? t('editor_title_edit', { id: editingId }) : t('editor_title_new');
   $('editorHint').textContent = t('editor_hint');
   $('editorError').hidden = true;
@@ -1837,6 +1912,7 @@ window.addEventListener('beforeunload', (e) => {
     if (!$('panelTasks').hidden) refreshTasks({ force: true });
     if (!$('importOverlay').hidden) renderImportList();
     if (!$('approvalOverlay').hidden && prepared) renderApproval();
+    if (!$('historyOverlay').hidden && historyId) openHistory(historyId);
   });
 
   $('concurrency').value = concurrency;
