@@ -152,7 +152,8 @@ Skill 不需要剪贴板或手工复制：CLI 内嵌了 skill。`agentscript ski
 | `agentscript describe <标识...>` | 取能力契约（参数、返回、入口、超时），逐项返回 |
 | `agentscript source <标识> [--lines <A>-<B>] [--browser <name>]` | 只读：读取已安装脚本的完整源码与元信息（默认全文；`--lines` 取 1-based 行范围片段） |
 | `agentscript run <标识> --params '<json>' [--browser <name>]` | 调用能力 |
-| `agentscript validate <file>` | 本地校验 `.agent.js`，不拉起宿主 |
+| `agentscript new <name> [--template read\|write\|visible\|spa] [--namespace <ns>] [--match <pattern>] [--entry <url>]` | 在当前目录生成脚本脚手架 `name.agent.js`（不覆盖已有文件） |
+| `agentscript validate <file> [--url <url>]` | 本地校验 `.agent.js`：元数据/Schema 解析错误、URL 是否命中 `@match`（不被 `@exclude` 排除）、启发式警告；不拉起宿主 |
 | `agentscript pair` / `unpair <name>` | 生成配对链接 / 撤销配对 |
 | `agentscript status` | 执行器连接与队列状态（不自动拉起宿主） |
 | `agentscript tasks` / `cancel <id...>` / `cancel --queued` | 查看与取消调用、清空排队项（不自动拉起宿主） |
@@ -261,7 +262,7 @@ curl http://127.0.0.1:8787/api/notes                             # 验证写操�
 - 脚本体可写函数表达式 `async (params) => ...`，或对象 `({ assertCompatible?, run })`。
 - 兼容性断言 `assertCompatible` 先于 `run` 执行；只有严格 `await assertCompatible(params) === true` 才继续，否则调用以 `PAGE_INCOMPATIBLE` 结束、主体不执行、页面立即关闭、不自动重试。
 - 脚本只能访问当前页同源，且受 `@methods` 约束；返回值必须可 JSON 序列化，上限 1 MiB。
-- 写完先本地校验：`agentscript validate path/to/script.agent.js`（不连宿主、不安装，给出错误码与行号）。
+- 写完先本地校验：`agentscript new my-script --template read` 生成脚手架（模板 `read` / `write` / `visible` / `spa`），改完再 `agentscript validate path/to/script.agent.js --url <目标页面 URL>`（不连宿主、不安装；报告错误码、行号、URL 命中结果与启发式警告）。
 
 Agent 侧编写与调用规范见 [`skills/agentscript`](skills/agentscript/SKILL.md)。
 

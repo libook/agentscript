@@ -152,7 +152,8 @@ Every command writes a single-line JSON to stdout: `{"ok":true,"result":...}` or
 | `agentscript describe <id...>` | Fetch capability contracts (params, returns, entry, timeout), item by item |
 | `agentscript source <id> [--lines <A>-<B>] [--browser <name>]` | Read-only: full source and metadata of an installed script (full text by default; `--lines` returns a 1-based line range) |
 | `agentscript run <id> --params '<json>' [--browser <name>]` | Invoke a capability |
-| `agentscript validate <file>` | Validate a `.agent.js` locally without starting the host |
+| `agentscript new <name> [--template read\|write\|visible\|spa] [--namespace <ns>] [--match <pattern>] [--entry <url>]` | Scaffold a script at `<name>.agent.js` in the current directory (never overwrites) |
+| `agentscript validate <file> [--url <url>]` | Validate a `.agent.js` locally: metadata/schema errors, URL match against `@match`/`@exclude`, heuristic warnings; does not start the host |
 | `agentscript pair` / `unpair <name>` | Create a pairing link / revoke pairing |
 | `agentscript status` | Executor connections and queue (does not start the host) |
 | `agentscript tasks` / `cancel <id...>` / `cancel --queued` | Inspect/cancel invocations, clear queued items (does not start the host) |
@@ -261,7 +262,7 @@ Metadata tags: `@name` (required), `@namespace` (identity = namespace + name), `
 - The script body is either a function expression `async (params) => ...` or an object `({ assertCompatible?, run })`.
 - The compatibility assertion `assertCompatible` runs before `run`; only a strict `await assertCompatible(params) === true` lets `run` proceed. Otherwise the call ends with `PAGE_INCOMPATIBLE`, the body does not run, the tab closes immediately, and there is no automatic retry.
 - Scripts can only reach the current page's origin and are bound by `@methods`; the return value must be JSON-serializable and at most 1 MiB.
-- Validate locally before installing: `agentscript validate path/to/script.agent.js` (no host, no install; reports error code and line).
+- Validate locally before installing: `agentscript new my-script --template read` scaffolds a script (templates: `read` / `write` / `visible` / `spa`), then `agentscript validate path/to/script.agent.js --url <target page URL>` (no host, no install; reports error codes with line numbers, URL match results and heuristic warnings).
 
 Agent-facing guidance for authoring and calling scripts lives in [`skills/agentscript`](skills/agentscript/SKILL.md).
 

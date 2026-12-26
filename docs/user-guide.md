@@ -107,7 +107,49 @@ agentscript run agentscript-examples-alice/item-by-id --params '{"id":"pear"}'  
 
 ## 编写脚本
 
-一个能力 = 一个 `.agent.js` 文件，三部分：元数据块、Schema 块、脚本体。下面这个文件可以直接用（就是 `examples/get-item.agent.js`）：
+一个能力 = 一个 `.agent.js` 文件，三部分：元数据块、Schema 块、脚本体。
+
+### 脚手架、校验与警告
+
+不必从空文件开始：
+
+```bash
+agentscript new my-script --template read --namespace alice --match 'https://example.com/*' --entry 'https://example.com/page'
+```
+
+`agentscript new <name> [--template read|write|visible|spa] [--namespace <ns>] [--match <pattern>] [--entry <url>]` 在当前目录生成 `<name>.agent.js`，已存在同名文件时不覆盖（退出码 2）。模板对应四类常见脚本：
+
+| 模板 | 适用场景 |
+|---|---|
+| `read`（默认） | 只读 DOM 并返回数据 |
+| `write` | 写操作：表单提交后按页面反馈确认结果（注释提醒 `@methods`） |
+| `visible` | `@visible true` + 较长 `@timeout`，前台页面等待用户完成登录/验证/人工确认 |
+| `spa` | 单页应用异步渲染，轮询等待列表出现 |
+
+没传的 `@namespace`、`@match`、`@entry` 会用占位值并**在文件里用注释标出待替换**；模板里的 `TODO：` 描述、`REPLACE_ME` 选择器也要换成真实值。四个模板生成的脚本都能直接通过 `validate`。
+
+写完本地校验（不拉起宿主、不安装）：
+
+```bash
+agentscript validate my-script.agent.js --url 'https://example.com/page'
+```
+
+- **错误**（退出码 1）：`error.code` 与 `error.line` 指出问题；`PARSE_*` / `SCHEMA_*` 是元数据与 Schema 的解析错误；传了 `--url` 时，URL 不命中任何 `@match` 或被 `@exclude` 排除会返回 `URL_NOT_MATCHED`（附 `matchedPattern`、`excludedPattern`、`matchPatterns`、`excludePatterns`），不是合法 http/https URL 返回 `INVALID_PARAMS`。
+- **URL 预检**：命中时退出码 0，并附 `urlCheck: {url, matched: true, matchedPattern, excluded: false}`。
+- **警告**（`result.warnings`，不阻断、退出码仍为 0）：启发式提示，通常意味着运行期会被拒或脚本对 Agent 不可见。每条形如 `{code, message, line?}`：
+
+| 警告码 | 含义与处理 |
+|---|---|
+| `WARN_DESCRIPTION` | `@description` 缺失或少于 8 个字符；`list` 里唯一的判断依据，补写「做什么 + 什么时候用 + 适用站点」 |
+| `WARN_NO_ASSERT_COMPATIBLE` | 没有兼容性断言；建议补只读的 `assertCompatible`（显式 `return true`） |
+| `WARN_UNDECLARED_WRITE_METHOD` | 脚本体有可见写请求但 `@methods` 未声明对应方法；运行期会被 `PERMISSION_DENIED` 拒绝，补 `// @methods GET, POST` 之类 |
+| `WARN_UNDECLARED_PARAM_REF` | 脚本体用了 `params.x` 但 `params.properties` 没声明它；补进 Schema |
+| `WARN_UNUSED_PARAM` | Schema 声明了参数但脚本体没用到；删掉或使用 |
+| `WARN_METHODS_UNUSED` | 声明了 `@methods` 但脚本里看不到网络/表单提交调用；检查是否多写了写方法 |
+
+**语法与入口形态**由扩展在编辑器、导入与批准前用纯 JS 解析器（acorn，只解析不执行）检查：语法错误是 `JS_SYNTAX_ERROR`，入口形态错误是 `JS_ENTRY_SHAPE`（`function main() {}`、多条语句、缺 `run`、`run`/`assertCompatible` 不是函数等），带行号，**带错不能批准**。`agentscript validate` 只解析元数据与 Schema、不解析 JS，所以这类错误只在扩展界面出现。
+
+下面这个文件可以直接用（就是 `examples/get-item.agent.js`）：
 
 ```js
 // ==AgentScript==
@@ -188,7 +230,7 @@ agentscript run agentscript-examples-alice/item-by-id --params '{"id":"pear"}'  
 - 校验器是纯解释执行实现（扩展页面的 CSP 禁止 eval），支持 `type` / `properties` / `required` / `additionalProperties` / `items` / `enum` / `const` / `pattern` / `format` / 数值与长度约束 / `anyOf` `oneOf` `allOf` / 文档内 `$defs` + `$ref`；**不支持远程 `$ref`**。写错的关键字（如 `"type": "strng"`）在安装阶段就报错，不会拖到调用时。
 - **脚本体**有两种形态，都支持同步或异步函数，接收同一份已校验的 `params`，`this` 绑定为入口对象：
   - 函数表达式 `async (params) => result`：等价于只有 `run`，旧脚本无需改动（其余示例如 `wait-late`、`submit-note` 仍是这种形态）。
-  - 对象 `({ assertCompatible?, run })`（写成 `({ ... })` 或 `{ ... }` 对象字面量表达式都行）：`run` 必填且必须是函数；`assertCompatible` 可选，写了就必须是函数。不要写 `function main(){}` 或 `export`。入口形态写错（不是函数也不是带 `run` 函数的对象、`run` 缺失或不是函数、`assertCompatible` 不是函数）会在运行时以 `SCRIPT_ERROR` 失败，message 写明实际形态；`agentscript validate` 只做静态解析，不执行 JS，查不出这类问题。
+  - 对象 `({ assertCompatible?, run })`（写成 `({ ... })` 或 `{ ... }` 对象字面量表达式都行）：`run` 必填且必须是函数；`assertCompatible` 可选，写了就必须是函数。不要写 `function main(){}` 或 `export`。入口形态写错（不是函数也不是带 `run` 函数的对象、`run` 缺失或不是函数、`assertCompatible` 不是函数）或脚本体有语法错误，扩展在编辑器、导入与批准前静态拦截（`JS_SYNTAX_ERROR` / `JS_ENTRY_SHAPE`，带行号，带错不能批准）；运行期以 `SCRIPT_ERROR` 兜底。`agentscript validate` 只解析元数据与 Schema、不解析 JS，查不出这类问题。
   - **兼容性断言** `assertCompatible(params)` 在每次 `run` 前自动执行，用来确认脚本依赖的页面结构与 Web API 仍然成立（站点改版后就不适配了）。只有**显式 `return true`** 才算通过——`await assertCompatible()` 严格等于 `true` 才放行：返回 `false`、忘了 `return` 得到 `undefined`、返回其它值、抛出 `Error` 或其它值，全部算未通过，调用以 `PAGE_INCOMPATIBLE` 结束，主体不执行、页面立刻关闭、不自动重试。原因会原样带回：抛出带 message 的 `Error` 用该 message（建议写清缺了什么、可能是什么原因）；空 message 的 `Error`、抛出的非 Error 值、或任何非 `true` 返回值会客观说明「兼容性断言未通过」以及实际抛/返回了什么（如「返回 undefined」）。
   - 断言可以 `async` 轮询等待懒加载元素；等待计入共享 `@timeout`（与主体共用同一预算，整体超时仍报 `TIMEOUT`）。断言期间页面发生整页导航，沿用执行期导航语义（`SCRIPT_ERROR`，message 带新地址）。断言和主体共用同一份批准源码、同一个 `@match` 边界与同一次注入；需要访问额外 URL 时，必须把对应地址一并写进 `@match`（批准时展示的范围也随之扩大）。
   - 不做运行时沙箱：断言与主体同权，靠批准时审计完整源码与规范约束。**断言只做只读、轻量的技术适配检查**：查 DOM、查 Web API 是否存在、等待轮询、必要滚动；不要提交表单、不要调用写接口、不要点击会改变状态的按钮。它只判断「页面还能不能被这个脚本操作」，不承担「订单是否已发货」这类业务前置条件（业务判断放在 `run` 里）。
@@ -216,7 +258,7 @@ agentscript run agentscript-examples-alice/item-by-id --params '{"id":"pear"}'  
 2. **直达安装**：在浏览器里打开一个以 `.agent.js` 结尾的 URL，页面顶部会出现横幅「这是 AgentScript 脚本 —— 查看并安装」。点它会在**新标签页**打开安装流程，你正在看的源码页保持不动。
 3. **配置包**：见下节（同样的批量批准列表与审计详情，覆盖项默认展开详情）。
 
-批准卡片展示：标识、描述、版本、匹配站点、排除范围（`@exclude`）、可用方法（`@methods`；默认只读时给出提示，含写方法时危险色警告）、入口模板、参数契约、`@visible` 提示，以及完整代码。
+批准卡片展示：标识、描述、版本、匹配站点、排除范围（`@exclude`）、可用方法（`@methods`；默认只读时给出提示，含写方法时危险色警告）、入口模板、参数契约、`@visible` 提示，以及完整代码。解析失败（含语法错误 `JS_SYNTAX_ERROR`、入口形态错误 `JS_ENTRY_SHAPE`，带行号）的文件不能批准；启发式警告（如缺兼容性断言、写请求未声明 `@methods`）会列在卡片与批量批准详情里，但不阻断批准。
 
 **覆盖同标识脚本时，审批界面会多出差异区**：元数据逐项对比（`@match`、`@exclude`、`@methods` 变化整行高亮——匹配范围或方法范围扩大意味着脚本能碰到更多站点或发更多写请求），脚本体给行级 diff，未变区块默认折叠。全新安装没有差异区。
 
@@ -227,8 +269,8 @@ agentscript run agentscript-examples-alice/item-by-id --params '{"id":"pear"}'  
 选项页的「已安装脚本」按 `@namespace` 分组（无命名空间归「未分组」置底），组内按名称排序，组标题带数量。每行显示名称、`v1.2.0 · 描述`、匹配站点；`@visible true` 与已停用的脚本有角标。顶部搜索框按名称 / 命名空间 / 描述过滤。
 
 - **启用 / 停用**：停用的脚本仍然留在库里、可查看可编辑，但不进能力清单，`agentscript list` 看不到它。直接点名调用会得到 `CAPABILITY_NOT_FOUND`，message 会说明「已停用」——Agent 因此能建议你去启用，而不是建议你重装。`agentscript source <标识>` 仍可读取它的源码（结果带 `enabled:false`）。
-- **编辑**：点行内「编辑」进入编辑器（CodeMirror，带高亮、行号、折叠）。保存时只做格式校验，**不走批准**——这是你自己的笔。改了 `@name` 或 `@namespace` 会先问一句「标识从 A 改为 B，将删除旧脚本并新建」。
-- **新建**：标题栏「新建脚本」给一份能直接跑的骨架。
+- **编辑**：点行内「编辑」进入编辑器（CodeMirror，带高亮、行号、折叠）。保存时只做格式校验，**不走批准**——这是你自己的笔。编辑器实时显示解析错误与启发式警告（警告不阻断保存；错误带行号）。改了 `@name` 或 `@namespace` 会先问一句「标识从 A 改为 B，将删除旧脚本并新建」。
+- **新建**：标题栏「新建脚本」打开编辑器并给出模板下拉（`read` / `write` / `visible` / `spa`，默认 `read`），生成的骨架与 `agentscript new` 相同，可直接保存；未设置的 `@namespace`/`@match`/`@entry` 与 `REPLACE_ME` 选择器都有占位注释，切换模板前如有未保存改动会先确认。
 - **导出**：编辑器里「导出 .agent.js」下载当前源码，可拿去分享或在别处安装。
 - **删除**：行内二次确认。
 
@@ -285,7 +327,9 @@ agentscript source get-item --lines 1-40            # 按 1-based 行范围取�
 agentscript run get-item --params '{"id":"apple"}'                             # 短名（全库唯一时可用）
 agentscript run agentscript-examples/get-item --params '{"id":"apple"}'       # 完整标识
 agentscript run get-item --params '{"id":"apple"}' --browser firefox          # 多浏览器同名时消歧
+agentscript new my-script --template read           # 生成脚本脚手架（不拉起宿主；模板 read/write/visible/spa，可加 --namespace/--match/--entry）
 agentscript validate my.agent.js                    # 本地校验脚本（不连宿主、不安装），失败时给出错误码与行号
+agentscript validate my.agent.js --url 'https://example.com/page'   # 顺带预检 URL 是否命中 @match（不被 @exclude 排除）
 agentscript status                                  # 连接与队列状态（不自动启动宿主）
 agentscript tasks [--browser <name>]                # 列出宿主侧排队中与执行中的调用（不自动启动宿主）
 agentscript cancel <id...>                          # 取消指定调用（排队中直接取消；执行中硬终止并等执行器确认）
@@ -302,7 +346,7 @@ agentscript stop                                    # 结束宿主（下次实�
 
 退出码：`0` 成功 / `1` 能力错误 / `2` 系统错误。
 
-`validate` 是本地命令：只读取并解析 `.agent.js`，不拉起宿主、不碰状态目录。通过时输出标识与契约（不回显脚本体）；失败时 `error.code` 就是安装阶段的 `PARSE_*` 错误码，`error.line` 给出行号——与选项页安装走的是同一个解析器，所以校验通过就等于能装上。它不检查页面选择器是否真的能选中东西，也不执行脚本体（入口形态、兼容性断言结果只能在调用时验证）。
+`validate` 是本地命令：只读取并解析 `.agent.js`，不拉起宿主、不碰状态目录。通过时输出标识、契约与 `warnings`（不回显脚本体）；`warnings` 是启发式警告、不阻断（退出码仍 0）。失败时退出码 1，`error.code` 是安装阶段同一个解析器的 `PARSE_*` / `SCHEMA_*` 错误码，`error.line` 给出行号。传 `--url <url>` 时还会预检 URL 是否命中 `@match` 且不被 `@exclude` 排除：命中时附 `urlCheck`，不命中或被排除返回 `URL_NOT_MATCHED`（带 `matchedPattern`、`excludedPattern`、`matchPatterns`、`excludePatterns`），URL 不合法返回 `INVALID_PARAMS`。它不检查页面选择器是否真的能选中东西，也不解析脚本体 JS（语法/入口形态错误由扩展在编辑、导入与批准前静态检查）。
 
 `upgrade` 不拉起宿主：`agentscript upgrade --check` 只读发布元数据，返回 `{"ok":true,"result":{"currentVersion","latestVersion","tag","upToDate","installerStarted"}}`；`agentscript --version` 返回 `{"ok":true,"result":{"version":"…"}}`。真正升级会联网下载产物并替换宿主，需由用户显式执行（或由 Agent 在说明并取得明确同意后执行）：Windows 成功启动安装器时 `result.installerStarted` 为 `true`，macOS/Linux 成功就地替换时为 `updated: true`（若刷新了托管 skill 另带 `skillUpdated: true`），并附 `note`；所有失败按 `SYSTEM` 错误（退出码 2）返回，安装目录不可写时 message 给出 deb/包管理器指引。`agentscript skill install [--force]` 输出单行 JSON `{"ok":true,"result":{"path","action":"installed"|"updated"|"unchanged","files","version?}}`，不拉起宿主、不碰状态目录。
 
@@ -334,6 +378,7 @@ agentscript stop                                    # 结束宿主（下次实�
 | 码 | 含义 | Agent 应对 |
 |---|---|---|
 | `INVALID_PARAMS` | 参数不合 Schema | 修参数重试 |
+| `URL_NOT_MATCHED` | 仅来自 `agentscript validate --url`：URL 未命中任何 `@match`，或命中了 `@exclude` 排除范围（`error` 带 `matchedPattern`、`excludedPattern`、`matchPatterns`、`excludePatterns`） | 改 `@match`/`@exclude` 或核对 URL；不要为通过校验放宽到任意站点 |
 | `CAPABILITY_NOT_FOUND` | 无已连接执行器提供该能力；或脚本已停用 | 先 `list`；message 说「已停用」就去选项页启用，否则让用户装脚本 |
 | `AMBIGUOUS_CAPABILITY` | 短名对应多个脚本，或多执行器同名 | message 里会列出全部候选：同名不同命名空间用完整标识，跨浏览器用 `--browser` |
 | `URL_MISMATCH` | 入口渲染越界（不在 `@match` 或落在 `@exclude` 内）或页面被重定向（如跳登录页、验证/挑战页） | 看 message 里的实际 URL；停在登录/验证/挑战页时请用户在本浏览器完成后再重跑；若因 `@exclude`/端口范围被拒则属预期，改脚本范围需重新批准 |
@@ -352,6 +397,8 @@ agentscript stop                                    # 结束宿主（下次实�
 | `HOST_NOT_RUNNING` | 宿主没在跑；`status`、`tasks`、`cancel` 不自动拉起宿主 | 不是错误：下一条 `list`/`run`/`pair`/`unpair` 会自动启动宿主 |
 | `HOST_STOPPING` | 宿主正在停止，调用未派发 | 一定是"没执行"，可安全重试；下一条命令会重新拉起宿主 |
 | `SYSTEM` | 宿主/端口等系统问题 | 查看 `~/.agentscript/daemon.log` |
+| `JS_SYNTAX_ERROR` | 仅出现在扩展的编辑、导入与批准界面：脚本体不是合法 JavaScript（带行号） | 按 message 修语法 |
+| `JS_ENTRY_SHAPE` | 仅出现在扩展的编辑、导入与批准界面：脚本体入口形态错误（具名函数 `function main(){}`、多条语句、缺 `run`、`run`/`assertCompatible` 不是函数等，带行号） | 改成单个箭头/匿名函数表达式或 `({ assertCompatible?, run })` 对象 |
 
 ### 并发
 
@@ -393,6 +440,9 @@ npm run build -w @agentscript/extension
 
 **任务页看不到调用 / 提示宿主未连接。**
 `tasks` 与 `cancel` 和 `status` 一样**不会拉起宿主**（宿主没运行时报 `HOST_NOT_RUNNING`）。先在终端跑任意一条实际命令（如 `agentscript list`）把宿主叫起来；任务只存在宿主内存里，宿主一重启列表就是空的。
+
+**`agentscript validate` 通过，但选项页报 `JS_SYNTAX_ERROR` 或 `JS_ENTRY_SHAPE`。**
+`validate` 只解析元数据与 Schema，不解析脚本体 JavaScript；语法错误与入口形态错误由扩展在编辑器、导入与批准前静态检查（纯 JS 解析器，只解析不执行）。按扩展给出的错误码与行号改脚本体：入口只能是单个箭头/匿名函数表达式，或 `({ assertCompatible?, run })` 对象。
 
 **升级后发现装的脚本全没了。**
 1.0.0 之前不做数据迁移：脚本库的键从 `name` 改成 `namespace/name`，旧记录被整块清空。选项页会提示一次「旧版本脚本数据已清空」。重新安装即可——配置包是迁移的正路：升级前导出一份，升级后导入并批量批准。

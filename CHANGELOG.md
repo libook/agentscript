@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### 新增
+
+- **脚本编写支持（P0.1 / P0.2 / P0.3，议题 #23）**：
+  - **模板脚手架 `agentscript new <name> [--template read|write|visible|spa] [--namespace <ns>] [--match <pattern>] [--entry <url>]`**（P0.1）：在当前目录生成 `<name>.agent.js`，已存在同名文件不覆盖（`SYSTEM`，退出 2）；未设置的 `@namespace`/`@match`/`@entry` 写占位注释，`@entry` 的 `{{占位}}` 自动进入 Schema 的 `required`，`--entry` 缺省由 `--match` 派生；四模板（只读 DOM / 写操作确认 / 可见等待 / SPA 轮询）均直接通过 `validate` 且零警告。core（`packages/core/src/authoring.js`）与宿主（`crates/host/src/templates.rs`）双端实现，靠共享夹具（`packages/core/test/fixtures/templates/`）与测试保持一致；编辑器「新建脚本」改用同一份 `read` 模板并提供模板下拉（切换模板前如有未保存改动先用页内确认）。
+  - **校验增强**（P0.2）：`agentscript validate <file> --url <url>` 预检 URL 是否命中 `@match` 且不被 `@exclude` 排除——不命中/被排除返回 `URL_NOT_MATCHED`（带 `matchedPattern`/`excludedPattern`/`matchPatterns`/`excludePatterns`，退出 1），非法 URL 为 `INVALID_PARAMS`，命中时结果附 `urlCheck`；`validate` 与 `new` 输出启发式 `warnings`（`WARN_DESCRIPTION`、`WARN_NO_ASSERT_COMPATIBLE`、`WARN_UNDECLARED_WRITE_METHOD`、`WARN_UNDECLARED_PARAM_REF`、`WARN_UNUSED_PARAM`、`WARN_METHODS_UNUSED`，脚本体警告带行号，不阻断），宿主（`crates/host/src/warnings.rs`）与 core（`scriptWarnings`）共享样例（`packages/core/test/fixtures/warning-samples.json`）一致。扩展新增纯 JS 静态检查（`script-check.js`，引入 `acorn`，只解析不执行、符合 MV3 CSP）：编辑器实时诊断、导入/批量批准、批准卡片与直达安装解析都会拦脚本体语法错误（`JS_SYNTAX_ERROR`）与入口形态错误（`JS_ENTRY_SHAPE`，如 `function main(){}`、多语句、缺 `run`、`run`/`assertCompatible` 不是函数），带行号、带错不能批准；警告码在批准卡片、批量批准详情与编辑器中按本地化文案展示（不阻断，也不写入脚本库记录）。宿主不引入 JS 解析器。
+  - **文档**（P0.3）：`skills/agentscript`（升至 1.7.0）`references/script.md` 新增快速参考、`new`/`validate --url` 与错误码/警告码改法表；新增 `references/migrate-userscript.md`（Userscript 标签与脚本主体映射、GM API 替代、迁移步骤与对照示例）；`SKILL.md` 入口表与总体原则同步；README 中英文、`docs/user-guide.md`（编写脚本、批准卡片、编辑器/新建、CLI、错误码）、`docs/agents/releasing.md` 同步。
+
 ## 0.7.5 — 2026-12-26
 
 ### 新增

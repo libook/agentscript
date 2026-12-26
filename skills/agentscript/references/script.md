@@ -1,14 +1,28 @@
 # 编写脚本
 
-一个能力 = 一个 `.agent.js` 文件。现有能力不满足需求，或用户明确要求为新站点写脚本时，走这条流程。你负责产出文件并自检通过；**安装与批准由用户在浏览器扩展的选项页完成**，你无法代劳。
+一个能力 = 一个 `.agent.js` 文件。现有能力不满足需求，或用户明确要求为新站点写脚本时，走这条流程。你负责产出文件并自检通过；**安装与批准由用户在浏览器扩展的选项页完成**，你无法代劳。用户给的是现成 Userscript（Tampermonkey 等）时，先读 [从 Userscript 迁移](migrate-userscript.md)。
+
+## 快速参考
+
+写脚本的最小闭环（都不需要宿主在跑，也不安装）：
+
+| 步骤 | 命令 | 说明 |
+|---|---|---|
+| 起脚手架 | `agentscript new <name> --template read\|write\|visible\|spa [--namespace <ns>] [--match <pattern>] [--entry <url>]` | 在当前目录生成 `<name>.agent.js`；已存在同名文件时不覆盖 |
+| 改占位 | — | 未指定的 `@namespace`/`@match`/`@entry`、`TODO：` 描述、`REPLACE_ME` 选择器都会在文件里标注，逐项换成真实值 |
+| 校验 | `agentscript validate <file> [--url <目标页面 URL>]` | 解析元数据与 Schema + URL 是否命中 `@match`（不被 `@exclude` 排除）+ 启发式警告；不拉起宿主 |
+| 交给用户 | — | 用户在扩展选项页选择文件批准（或导入配置包）；Agent 不能代批，也不能声称已装好 |
+
+- 模板：`read`（只读 DOM，默认）、`write`（写操作：表单提交并按页面反馈确认）、`visible`（`@visible true` 前台可见等待：登录/验证码/人工确认）、`spa`（单页应用异步渲染轮询）。
+- 分层：**错误**（`ok:false`、非零退出码）必须改，阻断 `validate` 与安装；**警告**（`result.warnings`）不阻断，但通常意味着运行期会被拒或对 Agent 不可见；扩展在编辑、导入与批准前还会用纯 JS 解析器拦**语法错误**（`JS_SYNTAX_ERROR`）与**入口形态错误**（`JS_ENTRY_SHAPE`），带错不能批准。
 
 ## 流程
 
 1. **问清需求。** 需要的只有：目标页面 URL（或站点 + 页面路径）、要读哪些数据或做哪个动作、输入参数、期望返回字段、是不是写操作。能从用户已有信息里推断的就不要反问；确实缺目标 URL 或页面动作时先问一句。
 2. **先查已有能力。** `agentscript list`（或带关键词）确认没有现成的；已有能力能覆盖就别重造。
 3. **确认页面结构。** 用你有的取页能力（如抓取目标 URL 的 HTML）确认标题、列表项、表单、按钮的真实标签、class、id、属性，以及页面是否为异步渲染、提交后结果写在哪。需要登录态的页面抓不到时，请用户开开发者工具贴出相关元素的外层 HTML 或截图描述，**不要编造选择器**。
-4. **写文件。** 按下面的格式写成一个 `.agent.js` 文件，保存到用户可访问的路径（用户没指定就放在当前工作目录，文件名用能力名）。
-5. **校验。** `agentscript validate <file>`，失败就按 `error.code` 与 `error.line` 改，直到 `ok: true`。校验只证明脚本能装上，不证明选择器在真实页面上选得中——交付时不要说"已经验证能跑"。
+4. **写文件。** 优先 `agentscript new <name> --template <模板>` 生成脚手架，再按下面的格式改占位、补全选择器与逻辑；文件放在用户可访问的路径（用户没指定就放在当前工作目录，文件名用能力名）。
+5. **校验。** `agentscript validate <file> --url <目标页面 URL>`：失败按 `error.code` 与 `error.line` 改，直到退出码 0；`result.warnings` 逐条核对并按建议处理。校验只证明脚本能装上，不证明选择器在真实页面上选得中——交付时不要说"已经验证能跑"。
 6. **交付。** 告诉用户：文件绝对路径、能力标识（`命名空间/名称`）、一句话说明它做什么、参数示例、是否写操作；并说明安装方式：在浏览器扩展的 AgentScript 选项页选择这个文件（或粘贴内容）→「解析并预览批准卡片」→「批准安装」。装好后可 `agentscript list` 确认、再按调用流程试调。
 
 ## 文件结构
@@ -119,7 +133,7 @@
 - 元数据块和 schema 块之后的全部内容就是脚本体，形态二选一，都支持同步或异步函数，接收同一份已校验的 `params`，`this` 绑定为入口对象：
   - **函数表达式**：`async (params) => { ... }` 或 `async () => ({ ... })`，等价于只有 `run`，向后兼容老脚本；
   - **对象**：`({ assertCompatible?, run })`（写成 `({ ... })` 或 `{ ... }` 对象字面量表达式都行）：`run` 必填且必须是函数；`assertCompatible` 可选，写了就必须是函数。不要写 `function main() {}`、`export`、`import`。
-- 入口形态在**运行时**校验（`agentscript validate` 与安装只静态解析，不执行 JS）：不是函数也不是带 `run` 函数的对象、`run` 缺失/不是函数、`assertCompatible` 不是函数，都得到 `SCRIPT_ERROR`，message 写明实际形态与期望形态。
+- 语法与入口形态由**扩展在编辑、导入与批准前**用纯 JS 解析器（acorn，只解析不执行）静态检查：语法错误是 `JS_SYNTAX_ERROR`，入口形态错误是 `JS_ENTRY_SHAPE`（`function main() {}`、多条语句、非函数表达式、`({})` 缺 `run`、`run`/`assertCompatible` 不是函数），都带行号，**带错不能批准**。`agentscript validate` 只解析元数据与 Schema、不解析 JS，查不出这类问题；运行时仍以 `SCRIPT_ERROR` 兜底。
 - **兼容性断言（`assertCompatible`，ADR-0018）**：每次调用先执行它，确认脚本依赖的页面结构与 Web API 仍成立；只有 `await assertCompatible(params) === true` 才通过，随后才运行 `run`。其余一律 `PAGE_INCOMPATIBLE`，`run` 不执行、页面立刻关闭、不自动重试：
   - 抛出带 message 的 `Error` → 该 message 原样作为原因。缺元素/接口时优先这样写：`throw new Error('页面缺少 h1.title：站点可能已改版')`；
   - 抛出空 message 的 `Error`、抛出非 `Error` 值，或返回任何非 `true` 值（`false`、忘了 `return` 的 `undefined`、`null`、字符串、对象等）→ 运行时客观说明「兼容性断言未通过」以及实际抛出/返回了什么，如 `兼容性断言未通过（返回 undefined）`。所以**必须显式 `return true`**，不能只写条件表达式而不返回，也不能靠"没抛错"就算通过。
@@ -230,13 +244,15 @@
 
 ## 校验与常见错误
 
-写完先跑：
+写完先跑（`--url` 传脚本实际要打开的目标页面地址）：
 
 ```bash
-agentscript validate path/to/script.agent.js
+agentscript validate path/to/script.agent.js --url 'https://example.com/orders/42'
 ```
 
-通过时退出码 0，输出标识、`matches`、`excludes`、`methods`、`entry`、`contract` 等（不回显脚本体）；失败时退出码 1，`error.code` 是安装阶段同一个解析器的错误码，`error.line` 是出问题的行号。
+- 通过时退出码 0，输出 `file`、`id`、`name`、`namespace`、`version`、`description`、`matches`、`excludes`、`methods`、`entry`、`timeoutSeconds`、`visible`、`contract`、`warnings: [...]`（不回显脚本体）；传了 `--url` 还附 `urlCheck: {url, matched: true, matchedPattern, excluded: false}`。
+- 退出码 1：解析/校验错误（`error.code`、`error.line`）；`--url` 未命中任何 `@match` 或被 `@exclude` 排除（`URL_NOT_MATCHED`，`error` 带 `url`、`matchedPattern`、`excludedPattern`、`matchPatterns`、`excludePatterns`）；`--url` 不是合法的 http/https URL（`INVALID_PARAMS`）。
+- `warnings` 里的警告**不阻断**、退出码仍为 0：每条形如 `{code, message, line?}`，处理方式见下方警告表。
 
 | 错误码 | 原因与改法 |
 |---|---|
@@ -256,10 +272,24 @@ agentscript validate path/to/script.agent.js
 | `PARSE_SCHEMA_MISSING_PARAMS` | `@schema` 里缺 `params` |
 | `PARSE_CODE_BEFORE_SCHEMA` / `PARSE_SCHEMA_BEFORE_META` / `PARSE_MULTIPLE_SCHEMA` | 块的位置或数量不对：元数据块 → `@schema` → 脚本体，中间只留空白 |
 | `SCHEMA_*` | Schema 写法有误（`type` 取值非法、`required` 非字符串数组、`pattern` 非法正则等），按 message 指出的位置改 |
+| `URL_NOT_MATCHED` | 仅来自 `validate --url`：给的 URL 不命中任何 `@match`，或命中了 `@exclude` 排除范围。看 `error.matchedPattern`（命中哪条 `@match`，没有则 `null`）、`error.excludedPattern`（被哪条 `@exclude` 排除）、`error.matchPatterns` / `error.excludePatterns`（脚本声明的全部模式）：改 `@match`/`@exclude`，或确认 `--url` 是否写错了目标页；别为了通过就放宽到 `*://*/*` |
+| `JS_SYNTAX_ERROR` | 脚本体不是合法 JavaScript（扩展在编辑、导入与批准前检查，带行号）；按 message 与行号修语法。`validate` 不解析 JS，所以这一项只在扩展界面出现 |
+| `JS_ENTRY_SHAPE` | 脚本体入口形态不对（扩展静态检查，带行号）：写了 `function main() {}`、多条语句、非函数表达式、`({})` 缺少 `run`、`run` 或 `assertCompatible` 不是函数。改成单个箭头/匿名函数表达式，或 `({ assertCompatible?, run })` 对象 |
+
+`result.warnings` 的警告码（启发式提示，不阻断；不处理往往会在运行期被拒或让能力难以被选中）：
+
+| 警告码 | 原因与改法 |
+|---|---|
+| `WARN_DESCRIPTION` | `@description` 缺失或过短（少于 8 个字符）：它是 `list` 里唯一的判断依据，写清「做什么 + 什么时候用 + 适用站点」 |
+| `WARN_NO_ASSERT_COMPATIBLE` | 脚本没有兼容性断言（对象缺 `assertCompatible`，或函数表达式形态）：站点改版时只能等运行期零散报错；建议补只读的 `assertCompatible`（显式 `return true`） |
+| `WARN_UNDECLARED_WRITE_METHOD` | 脚本体看得见写请求（`fetch`/XHR 的 `POST`/`PUT`/`PATCH`/`DELETE`、`open('POST', ...)`、`sendBeacon`）但 `@methods` 没声明对应方法：运行期会被 `PERMISSION_DENIED` 拒绝；在元数据声明所需方法（如 `// @methods GET, POST`） |
+| `WARN_UNDECLARED_PARAM_REF` | 脚本体用了 `params.x`（或 `params['x']`）但 `@schema` 的 `params.properties` 没声明 `x`：补进 Schema（参数为 `undefined`，或直接被 `INVALID_PARAMS` 拒绝） |
+| `WARN_UNUSED_PARAM` | `@schema` 声明了某个参数但脚本体从未引用：删掉多余参数，或确认它是否该用在 `@entry` 占位符 / 脚本逻辑里 |
+| `WARN_METHODS_UNUSED` | 声明了 `@methods` 但脚本体看不到任何网络或表单提交调用（`fetch`/`XMLHttpRequest`/`sendBeacon`/`WebSocket`/`EventSource`/`submit`/`requestSubmit`）：检查是否多声明了写方法（会扩大批准卡片上的权限范围） |
 
 校验通过后，仍要提醒用户：选择器是否选得中、页面结构是否如你所见，只有装好实际调用一次才知道；第一次调用建议选只读参数，或先让用户确认。
 
-`agentscript validate` 只做静态解析，不执行 JS，所以查不出入口形态错误和兼容性断言是否通过；这些在调用时暴露：入口形态错误/脚本抛错是 `SCRIPT_ERROR`，兼容性断言未通过是 `PAGE_INCOMPATIBLE`（不要重试，转告用户脚本已不适配当前页面、需要作者更新或停用）。
+`agentscript validate` 只做元数据/Schema 解析、URL 命中与启发式警告，不解析 JS；脚本体语法与入口形态由扩展在编辑、导入和批准前静态检查（`JS_SYNTAX_ERROR` / `JS_ENTRY_SHAPE`，带行号），带错误不能批准；兼容性断言是否通过只能在调用时验证：入口形态兜底与脚本抛错是 `SCRIPT_ERROR`，兼容性断言未通过是 `PAGE_INCOMPATIBLE`（不要重试，转告用户脚本已不适配当前页面、需要作者更新或停用）。
 
 ## 交付话术
 

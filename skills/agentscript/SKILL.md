@@ -5,7 +5,7 @@ description: 安全地将任何网站转换成 Agent 可调用的工具：通过
 disable-model-invocation: true
 metadata:
   author: lidyt@dcits.com
-  version: 1.6.0
+  version: 1.7.0
 ---
 
 # AgentScript 页面操作
@@ -74,7 +74,8 @@ metadata:
 | 用户要做什么 | 读什么 |
 |---|---|
 | 在页面上读数据、点按钮、填表提交 | [调用能力](references/call.md) |
-| 现有能力不够用，或用户要为新站点写脚本 | [编写脚本](references/script.md) |
+| 现有能力不够用，或用户要为新站点写脚本 | [编写脚本](references/script.md)（含模板脚手架、`validate --url` 与错误码/警告码改法） |
+| 把现成 Userscript（Tampermonkey 等）迁移成能力 | [从 Userscript 迁移](references/migrate-userscript.md) |
 | 要查看已安装脚本的源码做审计或排障 | [读取已安装脚本源码](references/call.md#读取已安装脚本源码审计与排障) |
 | 不确定现有能力够不够 | 先按 [调用能力](references/call.md) 的发现流程查，确认没有再读 [编写脚本](references/script.md) |
 
@@ -83,7 +84,7 @@ metadata:
 1. **先发现、再取契约、最后调用。** 固定顺序：`agentscript list [关键词...]` 挑能力 → `agentscript describe <标识>` 拿参数与返回契约 → `agentscript run <标识> --params '<json>'`。不要凭记忆猜能力名、参数名或返回字段。
 2. **只信 stdout 的 JSON。** 整行解析；判断看 `ok` 与 `error.code`，不要靠中文文案做分支。
 3. **写操作先与用户确认。** 会改站点数据的能力（描述或名称含提交、保存、删除、发送等），执行前把能力、参数和影响讲清楚。`EXECUTOR_OFFLINE` 的「结果未知」不要盲目重试。
-4. **脚本只产出文件，不安装。** 写好用 `agentscript validate <file>` 校验通过，再把文件和标识交给用户，由用户在选项页安装批准；不要声称已经装好或可以立即调用。
+4. **脚本只产出文件，不安装。** 优先用 `agentscript new <name> --template read|write|visible|spa` 起步（会标注待替换的占位），写好用 `agentscript validate <file> --url <目标页面 URL>` 校验：错误码带行号必须改，`warnings` 是启发式提示、不阻断但要按建议处理；再把文件和标识交给用户，由用户在选项页安装批准；不要声称已经装好或可以立即调用。脚本语法与入口形态错误由扩展在导入/批准前静态拦截（`JS_SYNTAX_ERROR` / `JS_ENTRY_SHAPE`），带错不能批准。
 5. **能力缺失不是失败。** `CAPABILITY_NOT_FOUND` 先看 message：说「已停用」就请用户去选项页启用；说「有执行器离线」就先 `agentscript status` 并请用户打开浏览器；确认没有这个能力，再走编写脚本流程。
 6. **页面不兼容不要重试。** `PAGE_INCOMPATIBLE` 表示脚本的兼容性断言判断当前页面已不适配（常见于站点改版）。重试不会解决；把 message 里的原因转告用户，说明脚本需要作者更新或停用。
 7. **版本不兼容不要重试。** `EXECUTOR_INCOMPATIBLE` 表示扩展与宿主版本不兼容（要求主版本和次版本一致）。凭据仍有效、无需重新配对；请用户更新扩展或 CLI 使两者版本一致（Windows 宿主可在说明并取得同意后运行 `agentscript upgrade`，先用 `agentscript upgrade --check` 看是否有新版本），并可用 `agentscript status` 查看 `extensionVersion` / `compatible` / `incompatibleReason`。
