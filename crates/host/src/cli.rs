@@ -20,12 +20,17 @@ use std::time::{Duration, Instant};
 const NEW_USAGE: &str =
     "用法: agentscript new <name> [--template read|write|visible|spa] [--namespace <ns>] [--match <pattern>] [--entry <url>]";
 const INSTALL_USAGE: &str = "用法: agentscript install <file> [--browser <name>]";
+const FIND_USAGE: &str =
+    "用法: agentscript find (--text <关键词> | --url <url> | --method <方法>) [--browser <name>]";
 
 const HELP: &str = r#"agentscript — Agent 受控页面执行工具
 用法:
   agentscript list [关键词...] [--full]      能力清单：默认只给 id 与 description，够判断该不该调
   agentscript describe <name...>             一次取一个或多个能力的完整契约（怎么调）
   agentscript source <name> [--lines <A>-<B>] [--browser <name>]  读取已安装脚本源码与元信息（只读；--lines 按 1-based 行范围取片段）
+  agentscript find (--text <关键词> | --url <url> | --method <方法>) [--browser <name>]
+                                            只读检索已装脚本：关键词（标识/描述/源码，带行号片段）、URL 影响面（@match/@exclude）、声明方法；
+                                            多执行器在线时默认汇总并标注来源，结果限条数与片段长度，不落盘
   agentscript run <name> --params '<json>' [--browser <name>]
   agentscript new <name> [--template read|write|visible|spa] [--namespace <ns>] [--match <pattern>] [--entry <url>]
                                             生成新脚本脚手架（默认 read；未指定字段留占位并注明）
@@ -897,6 +902,111 @@ pub fn run(argv: &[String]) -> i32 {
         return run_new(&args);
     }
 
+    // find：参数在本地先校验（不拉起宿主）；实际检索发给在线执行器，只读、不落盘
+    let mut find_body: Option<Value> = None;
+    if cmd == "find" {
+        if args.positional.len() != 1 {
+            return fail(FIND_USAGE);
+        }
+        let text = match flag_string_arg(&args, "text", FIND_USAGE) {
+            Ok(v) => v,
+            Err(err) => return emit(&err, 1),
+        };
+        let url = match flag_string_arg(&args, "url", FIND_USAGE) {
+            Ok(v) => v,
+            Err(err) => return emit(&err, 1),
+        };
+        let method = match flag_string_arg(&args, "method", FIND_USAGE) {
+            Ok(v) => v,
+            Err(err) => return emit(&err, 1),
+        };
+        let mut given: Vec<(&str, String)> = Vec::new();
+        if let Some(v) = text {
+            given.push(("text", v));
+        }
+        if let Some(v) = url {
+            given.push(("url", v));
+        }
+        if let Some(v) = method {
+            given.push(("method", v));
+        }
+        if given.is_empty() {
+            return fail(FIND_USAGE);
+        }
+        if given.len() > 1 {
+            return emit(
+                &json!({
+                    "ok": false,
+                    "error": {"code": "INVALID_PARAMS", "message": "一次只能指定一种查询：--text / --url / --method"}
+                }),
+                1,
+            );
+        }
+        let (mode, raw) = given.into_iter().next().unwrap();
+        let value = match mode {
+            "text" => {
+                if raw.trim().is_empty() {
+                    return emit(
+                        &json!({
+                            "ok": false,
+                            "error": {"code": "INVALID_PARAMS", "message": "--text 关键词不能为空"}
+                        }),
+                        1,
+                    );
+                }
+                raw
+            }
+            "url" => {
+                let normalized = raw.trim().to_string();
+                if !is_http_url(&normalized) {
+                    return emit(
+                        &json!({
+                            "ok": false,
+                            "error": {
+                                "code": "INVALID_PARAMS",
+                                "message": format!("--url 需要合法的 http/https URL：{normalized}")
+                            }
+                        }),
+                        1,
+                    );
+                }
+                normalized
+            }
+            _ => {
+                let normalized = raw.trim().to_ascii_uppercase();
+                if !matches!(
+                    normalized.as_str(),
+                    "GET" | "HEAD" | "OPTIONS" | "POST" | "PUT" | "PATCH" | "DELETE"
+                ) {
+                    return emit(
+                        &json!({
+                            "ok": false,
+                            "error": {
+                                "code": "INVALID_PARAMS",
+                                "message": format!(
+                                    "不支持的 HTTP 方法：{normalized}（可用：GET HEAD OPTIONS POST PUT PATCH DELETE）"
+                                )
+                            }
+                        }),
+                        1,
+                    );
+                }
+                normalized
+            }
+        };
+        let browser = match flag_string_arg(&args, "browser", FIND_USAGE) {
+            Ok(v) => v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+            Err(err) => return emit(&err, 1),
+        };
+        let mut body = Map::new();
+        body.insert("mode".into(), Value::String(mode.to_string()));
+        body.insert("value".into(), Value::String(value));
+        if let Some(b) = browser {
+            body.insert("browser".into(), Value::String(b));
+        }
+        find_body = Some(Value::Object(body));
+    }
+
     // install：先在本地读文件并解析；解析失败直接返错（含行号），不拉起宿主也不开卡
     let mut install_payload: Option<(String, String, usize, Option<String>)> = None;
     if cmd == "install" {
@@ -1070,6 +1180,10 @@ pub fn run(argv: &[String]) -> i32 {
                 body.insert("browser".into(), Value::String(browser));
             }
             ipc(&state_dir, port, "POST", "/ipc/install", Some(&Value::Object(body)))
+        }
+        "find" => {
+            let body = find_body.unwrap_or_else(|| json!({}));
+            ipc(&state_dir, port, "POST", "/ipc/find", Some(&body))
         }
         "run" => {
             let Some(name) = args.positional.get(1) else {

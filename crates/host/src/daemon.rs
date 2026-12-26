@@ -5,7 +5,7 @@ use crate::paths::ensure_ipc_token;
 use crate::protocol::{
     version_incompatible_reason, CANCEL_CONFIRM_MS, DEFAULT_PORT, HOST_VERSION, SHUTDOWN_GRACE_MS,
 };
-use crate::script::{cap_id_from_value, capability_matches_query};
+use crate::script::{cap_id_from_value, capability_matches_query, is_http_url};
 use crate::state::{
     map_cancel_results, resolve_cancel_steps, unique_preserve, ApiResult, ErrorObj, Event,
     ExecutorStatus, OutMsg, Reply, Snapshot, StateConfig, StateMachine,
@@ -538,6 +538,159 @@ impl DaemonClient {
         }
     }
 
+    // 只读检索的目标执行器：多个在线时全部查询（结果按执行器标注来源），--browser 时只取匹配的
+    async fn resolve_find_executors(&self, browser: Option<&str>) -> Result<Vec<(String, String)>, ErrorObj> {
+        let snapshot = self.snapshot().await?;
+        let all = &snapshot.executors;
+        let online: Vec<&ExecutorStatus> = all.iter().filter(|e| e.online).collect();
+        let targets: Vec<&ExecutorStatus> = match browser {
+            Some(b) => online.iter().copied().filter(|e| e.name == b || e.browser == b).collect(),
+            None => online,
+        };
+        if let Some(b) = browser {
+            if targets.is_empty() {
+                if let Some(inc) = all
+                    .iter()
+                    .find(|e| e.compatible == Some(false) && (e.name == b || e.browser == b))
+                {
+                    return Err(incompatible_error(inc));
+                }
+                let known = snapshot.credentials.iter().any(|c| c.name == b || c.browser == b);
+                if !known {
+                    let names: Vec<&str> = snapshot.credentials.iter().map(|c| c.name.as_str()).collect();
+                    let hint = if names.is_empty() {
+                        "尚未配对任何浏览器".to_string()
+                    } else {
+                        format!("可用：{}", names.join(", "))
+                    };
+                    return Err(ErrorObj::new(
+                        "EXECUTOR_NOT_FOUND",
+                        format!("没有名为 {b} 的执行器，{hint}"),
+                    ));
+                }
+                return Err(ErrorObj::new(
+                    "EXECUTOR_OFFLINE",
+                    format!(
+                        "执行器 {b} 未连接。若浏览器开着，扩展可能正在重连或已被挂起：点一下浏览器里的 AgentScript 图标即可立刻唤醒"
+                    ),
+                ));
+            }
+        } else if targets.is_empty() {
+            if let Some(inc) = all.iter().find(|e| e.compatible == Some(false)) {
+                return Err(incompatible_error(inc));
+            }
+            if snapshot.credentials.is_empty() {
+                return Err(ErrorObj::new(
+                    "EXECUTOR_OFFLINE",
+                    "没有已连接的执行器：请先在浏览器安装并打开 AgentScript 扩展，再运行 agentscript pair 完成配对",
+                ));
+            }
+            let names: Vec<&str> = snapshot.credentials.iter().map(|c| c.name.as_str()).collect();
+            return Err(ErrorObj::new(
+                "EXECUTOR_OFFLINE",
+                format!(
+                    "执行器离线（已配对：{}）：请打开对应的浏览器；若浏览器已打开，点一下工具栏的 AgentScript 图标唤醒扩展",
+                    names.join(", ")
+                ),
+            ));
+        }
+        Ok(targets.into_iter().map(|e| (e.name.clone(), e.browser.clone())).collect())
+    }
+
+    async fn query_find_on(&self, executor_name: &str, mode: &str, value: &str) -> ApiResult {
+        let (tx, rx) = oneshot::channel();
+        if self
+            .tx
+            .send(Event::StartFindQuery {
+                executor_name: executor_name.to_string(),
+                mode: mode.to_string(),
+                value: value.to_string(),
+                reply: tx,
+            })
+            .is_err()
+        {
+            return Err(ErrorObj::new("SYSTEM", "宿主已停止"));
+        }
+        let inner = match rx.await {
+            Ok(Some(inner)) => inner,
+            Ok(None) => return Err(ErrorObj::new("EXECUTOR_OFFLINE", "执行器离线，未返回检索结果")),
+            Err(_) => return Err(ErrorObj::new("SYSTEM", "宿主已停止")),
+        };
+        match inner.await {
+            Ok(result) => result,
+            Err(_) => Err(ErrorObj::new("SYSTEM", "宿主已停止")),
+        }
+    }
+
+    /// `agentscript find`：只读检索已装脚本。text 搜标识/描述/源码，url 查 @match 影响面，
+    /// method 按声明方法过滤。多执行器在线时逐个查询并合并（每条结果带 executor/browser）；
+    /// 不落盘、不写调用记录。
+    pub async fn find_scripts(&self, mode: String, value: String, browser: Option<&str>) -> ApiResult {
+        if self.is_stopping().await? {
+            return Err(ErrorObj::new("HOST_STOPPING", "宿主正在停止，检索请求未执行，可安全重试"));
+        }
+        let mode = mode.trim().to_ascii_lowercase();
+        let value = match mode.as_str() {
+            "text" => value,
+            "url" => value.trim().to_string(),
+            "method" => value.trim().to_ascii_uppercase(),
+            _ => return Err(ErrorObj::new("INVALID_PARAMS", "检索方式必须是 text / url / method 之一")),
+        };
+        if value.trim().is_empty() {
+            return Err(ErrorObj::new("INVALID_PARAMS", "检索值不能为空"));
+        }
+        match mode.as_str() {
+            "url" if !is_http_url(&value) => {
+                return Err(ErrorObj::new(
+                    "INVALID_PARAMS",
+                    format!("--url 需要合法的 http/https URL：{value}"),
+                ));
+            }
+            "method"
+                if !matches!(
+                    value.as_str(),
+                    "GET" | "HEAD" | "OPTIONS" | "POST" | "PUT" | "PATCH" | "DELETE"
+                ) =>
+            {
+                return Err(ErrorObj::new(
+                    "INVALID_PARAMS",
+                    format!("不支持的 HTTP 方法：{value}（可用：GET HEAD OPTIONS POST PUT PATCH DELETE）"),
+                ));
+            }
+            _ => {}
+        }
+        let targets = self.resolve_find_executors(browser).await?;
+        let futures = targets.iter().map(|(name, _)| {
+            let mode = mode.clone();
+            let value = value.clone();
+            async move { self.query_find_on(name, &mode, &value).await }
+        });
+        let results = futures_util::future::join_all(futures).await;
+        let mut merged: Vec<Value> = Vec::new();
+        let mut truncated = false;
+        for ((name, browser_type), result) in targets.iter().zip(results.into_iter()) {
+            let payload = result?;
+            if payload.get("truncated") == Some(&Value::Bool(true)) {
+                truncated = true;
+            }
+            if let Some(items) = payload.get("matches").and_then(|v| v.as_array()) {
+                for item in items {
+                    let mut item = item.clone();
+                    if let Some(obj) = item.as_object_mut() {
+                        obj.insert("executor".into(), Value::String(name.clone()));
+                        obj.insert("browser".into(), Value::String(browser_type.clone()));
+                    }
+                    merged.push(item);
+                }
+            }
+        }
+        Ok(json!({
+            "query": {"mode": mode, "value": value},
+            "matches": merged,
+            "truncated": truncated,
+        }))
+    }
+
     pub async fn tasks(&self, browser: Option<String>) -> Result<Vec<Value>, ErrorObj> {
         self.request(|reply| Event::Tasks { browser, reply }).await
     }
@@ -878,6 +1031,10 @@ impl Daemon {
         browser: Option<&str>,
     ) -> ApiResult {
         self.client.offer_install(source, filename, size, browser).await
+    }
+
+    pub async fn find_scripts(&self, mode: String, value: String, browser: Option<&str>) -> ApiResult {
+        self.client.find_scripts(mode, value, browser).await
     }
 
     pub async fn list_capabilities(&self, include_disabled: bool) -> Vec<Value> {
@@ -1237,6 +1394,22 @@ async fn ipc_handler(
                         Ok(v) => reply_ok(v),
                         Err(e) => reply_error(&e),
                     },
+                }
+            }
+        };
+    }
+    // 只读检索（`agentscript find`）：把查询转给在线执行器，结果按执行器合并；不改脚本库、不写日志/调用记录
+    if method_str == "POST" && path == "/ipc/find" {
+        let parsed = read_json_body(body).await;
+        return match parsed {
+            Err(msg) => reply_body_error(&msg),
+            Ok(body) => {
+                let mode = body.get("mode").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let value = body.get("value").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let browser = opt_truthy_string(body.get("browser"));
+                match client.find_scripts(mode, value, browser.as_deref()).await {
+                    Ok(v) => reply_ok(v),
+                    Err(e) => reply_error(&e),
                 }
             }
         };

@@ -1002,3 +1002,95 @@ async fn install_prefills_approval_card_and_rejects_unparsable_files_without_hos
     cleanup(&env);
     let _ = fs::remove_dir_all(&scripts);
 }
+
+#[tokio::test]
+async fn find_validates_args_locally_and_merges_executor_results() {
+    let state_dir = temp_dir("agentscript-find");
+    let port = free_port();
+    let env = CliEnv::new(state_dir.clone(), port);
+
+    // 参数非法在本地就拒（退出 1，不拉起宿主）
+    let usage = cli(&["find"], &env).await;
+    assert_eq!(usage.code, 2, "{}", usage.json);
+    assert_eq!(usage.json["error"]["code"], "SYSTEM");
+    for args in [
+        vec!["find", "--text", "price", "--method", "GET"],
+        vec!["find", "--method", "TRACE"],
+        vec!["find", "--url", "not-a-url"],
+        vec!["find", "--url", "ftp://example.com/x"],
+        vec!["find", "--text", ""],
+        vec!["find", "--text"],
+    ] {
+        let r = cli(&args, &env).await;
+        assert_eq!(r.code, 1, "{args:?}: {}", r.json);
+        assert_eq!(r.json["ok"], false);
+        assert_eq!(r.json["error"]["code"], "INVALID_PARAMS", "{args:?}: {}", r.json);
+    }
+    assert!(!state_dir.join("daemon.pid").exists(), "参数非法不应拉起宿主");
+
+    // 还没有执行器：EXECUTOR_OFFLINE + 配对指引（退出 1）
+    let offline = cli(&["find", "--text", "price"], &env).await;
+    assert_eq!(offline.code, 1, "{}", offline.json);
+    assert_eq!(offline.json["error"]["code"], "EXECUTOR_OFFLINE");
+    assert!(offline.json["error"]["message"].as_str().unwrap().contains("agentscript pair"), "{}", offline.json);
+
+    // 配对后：查询经执行器转发，结果带 executor/browser
+    let pair = cli(&["pair"], &env).await;
+    assert_eq!(pair.code, 0, "{}", pair.json);
+    let token = token_from_pair_url(pair.json["result"]["url"].as_str().unwrap());
+    let chrome = pair_executor(port, &token, "chrome", "chrome", vec![cli_cap()], 4, HOST_VERSION).await;
+    assert_eq!(chrome.hello["type"], "hello_ok", "握手失败：{}", chrome.hello);
+
+    let find_p = spawn_cli(&["find", "--text", "price"], &env);
+    let q = chrome.ws.next().await;
+    assert_eq!(q["type"], "query_find", "只读检索要发给执行器：{q}");
+    assert_eq!(q["mode"], "text");
+    assert_eq!(q["value"], "price");
+    chrome.ws.send(json!({
+        "type": "find_result",
+        "requestId": q["requestId"],
+        "ok": true,
+        "matches": [{
+            "id": "agentscript-examples/get-item",
+            "name": "get-item",
+            "namespace": "agentscript-examples",
+            "description": "读取一个条目的标题与价格",
+            "enabled": true,
+            "hits": [{"field": "source", "line": 12, "snippet": "const price = document.querySelector('.price');"}],
+        }],
+        "truncated": false,
+    }));
+    let r = find_p.await.unwrap();
+    assert_eq!(r.code, 0, "{}", r.json);
+    assert_eq!(r.json["ok"], true);
+    assert_eq!(r.json["result"]["query"], json!({"mode": "text", "value": "price"}));
+    assert_eq!(r.json["result"]["truncated"], false);
+    let item = &r.json["result"]["matches"][0];
+    assert_eq!(item["id"], "agentscript-examples/get-item");
+    assert_eq!(item["executor"], "chrome");
+    assert_eq!(item["browser"], "chrome");
+    assert_eq!(item["hits"][0]["line"], 12);
+    assert_eq!(r.stderr, "");
+
+    // --url 查询：mode=url，返回命中模式
+    let url_p = spawn_cli(&["find", "--url", "https://example.com/items/1", "--browser", "chrome"], &env);
+    let q2 = chrome.ws.next().await;
+    assert_eq!(q2["type"], "query_find");
+    assert_eq!(q2["mode"], "url");
+    assert_eq!(q2["value"], "https://example.com/items/1");
+    chrome.ws.send(json!({
+        "type": "find_result",
+        "requestId": q2["requestId"],
+        "ok": true,
+        "matches": [{"id": "/get-item", "matchedPattern": "https://example.com/items/*"}],
+        "truncated": true,
+    }));
+    let r2 = url_p.await.unwrap();
+    assert_eq!(r2.code, 0, "{}", r2.json);
+    assert_eq!(r2.json["result"]["query"], json!({"mode": "url", "value": "https://example.com/items/1"}));
+    assert_eq!(r2.json["result"]["truncated"], true);
+    assert_eq!(r2.json["result"]["matches"][0]["matchedPattern"], "https://example.com/items/*");
+    assert_eq!(r2.json["result"]["matches"][0]["executor"], "chrome");
+
+    cleanup(&env);
+}

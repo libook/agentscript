@@ -72,6 +72,7 @@ const channel = new ChannelClient({
 engine = new ExecutionEngine({ api, store, channel, logger: (m) => console.log('[agentscript]', m) });
 channel.onQueryCapabilities = (req) => store.capabilitySummaries({ includeDisabled: req?.includeDisabled === true });
 channel.onQuerySource = (id) => store.readInstalledSource(id);
+channel.onQueryFind = (req) => store.find({ mode: req?.mode, value: req?.value });
 
 // CLI 预填审批（`agentscript install <file>`）：待审草稿只存在后台内存里，不落盘；
 // 同一时间只保留一份（新的请求覆盖旧的），用户批准或取消即清除。

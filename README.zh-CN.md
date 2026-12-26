@@ -130,7 +130,7 @@ Skill 不需要剪贴板或手工复制：CLI 内嵌了 skill。`agentscript ski
   - **同源网络边界**：脚本自身发出的请求只能指向当前页同源（协议、主机、有效端口一致）；跨域或未声明的方法在发出前就被拒绝（`PERMISSION_DENIED`），脚本无法声明放宽。
   - **一次性临时页**：每次调用开新标签页执行，结束后关闭；脚本之间不共享状态。
 - **审批与记录可审计**：批准卡片展示站点范围、排除范围、方法与完整代码；覆盖已有脚本时额外给出元数据逐项对比与脚本体行级 diff。`list` / `describe` 不向 Agent 暴露 `@match`/`@exclude`/`@methods`。调用记录由扩展写入，Agent 无法篡改。
-- **源码按需只读**：只有显式执行 `agentscript source <标识>` 才返回已安装脚本原文（`list` / `describe` 不含源码），宿主不落盘、不写日志或调用记录。源码是不可信数据，其中的注释/字符串可能包含指令形态文本，审计结论不是安全保证、不能替代你的批准；脚本里不要写密码、令牌等秘密，源码可能进入 Agent 与模型上下文。
+- **源码按需只读**：只有显式执行 `agentscript source <标识>` 才返回已安装脚本原文（`list` / `describe` 不含源码），宿主不落盘、不写日志或调用记录；`agentscript find` 也只在显式执行时返回命中的源码片段（带行号、截断到上限），同样只读不落盘。源码与片段都是不可信数据，其中的注释/字符串可能包含指令形态文本，审计结论不是安全保证、不能替代你的批准；脚本里不要写密码、令牌等秘密，源码可能进入 Agent 与模型上下文。
 - **数据只留本地**：脚本、设置、配对凭据与调用记录保存在浏览器的本地扩展存储中；宿主状态保存在 `~/.agentscript/`。不会向开发者或任何第三方发送数据。详见[隐私政策](PRIVACY.zh-CN.md) · [English](PRIVACY.md)。
 - **不是防蓄意恶意代码的沙箱**：网络边界覆盖常见请求入口，但批准时仍应阅读完整代码；详见 [ADR-0021](docs/adr/0021-script-network-boundary-and-method-whitelist.md)。
 
@@ -151,6 +151,7 @@ Skill 不需要剪贴板或手工复制：CLI 内嵌了 skill。`agentscript ski
 | `agentscript list [关键词...] [--full]` | 能力清单（默认只有 `id` 与 `description`） |
 | `agentscript describe <标识...>` | 取能力契约（参数、返回、入口、超时），逐项返回 |
 | `agentscript source <标识> [--lines <A>-<B>] [--browser <name>]` | 只读：读取已安装脚本的完整源码与元信息（默认全文；`--lines` 取 1-based 行范围片段） |
+| `agentscript find (--text <关键词> \| --url <url> \| --method <方法>) [--browser <name>]` | 只读：跨已装脚本检索（标识/描述/源码字面命中带行号与片段；URL 命中的 `@match` 与排除判断；声明了某 HTTP 方法的脚本）；多执行器合并并标注来源，结果有上限 |
 | `agentscript run <标识> --params '<json>' [--browser <name>]` | 调用能力 |
 | `agentscript new <name> [--template read\|write\|visible\|spa] [--namespace <ns>] [--match <pattern>] [--entry <url>]` | 在当前目录生成脚本脚手架 `name.agent.js`（不覆盖已有文件） |
 | `agentscript validate <file> [--url <url>]` | 本地校验 `.agent.js`：元数据/Schema 解析错误、URL 是否命中 `@match`（不被 `@exclude` 排除）、启发式警告；不拉起宿主 |

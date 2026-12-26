@@ -6,6 +6,7 @@
 // 由用户重新安装。宁可让人重装一遍，也不背一段只服务于开发期的迁移代码。
 import { scriptWarnings } from '@agentscript/core';
 import { parseAndCheck } from './script-check.js';
+import { findScripts, FIND_MODES } from './find.js';
 
 const KEY = 'scripts';
 const LEGACY_RESET_KEY = 'legacyResetAt';
@@ -93,6 +94,21 @@ export class ScriptStore {
     if (!at) return null;
     await this.storage.remove([LEGACY_RESET_KEY]);
     return at;
+  }
+
+  // 只读检索（`agentscript find`）：在当前安装记录里按关键词/URL/声明方法查询（含停用项）。
+  // 只读：不写存储、不进调用记录/outbox；返回的源码片段是不可信数据。
+  async find({ mode, value } = {}) {
+    if (!FIND_MODES.includes(mode)) {
+      return { ok: false, error: { code: 'INVALID_PARAMS', message: '检索方式必须是 text / url / method 之一' } };
+    }
+    if (typeof value !== 'string' || !value.trim()) {
+      return { ok: false, error: { code: 'INVALID_PARAMS', message: '检索值不能为空' } };
+    }
+    const scripts = await this.list();
+    const normalized = mode === 'method' ? value.trim().toUpperCase() : mode === 'url' ? value.trim() : value;
+    const { matches, truncated } = findScripts(scripts, { mode, value: normalized });
+    return { ok: true, matches, truncated };
   }
 
   // 按标识读取已安装脚本的完整源码与元信息（含停用项）。只读：不写存储、不进调用记录；

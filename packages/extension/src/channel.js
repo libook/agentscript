@@ -74,6 +74,7 @@ export class ChannelClient {
     this.stopped = false;
     this.onQueryCapabilities = null; // 注入：实时返回能力摘要（ADR-0001 宿主无镜像）
     this.onQuerySource = null; // 注入：按标识读取已安装源码（`agentscript source` 只读查询）
+    this.onQueryFind = null; // 注入：只读检索已装脚本（`agentscript find`）
     this.onOfferInstall = null; // 注入：接收宿主转发的待审草稿（`agentscript install` 预填批准卡片）
     // 选项页查询任务/取消控制消息的请求-响应台账（ADR-0020）
     this.pendingRequests = new Map();
@@ -381,6 +382,23 @@ export class ChannelClient {
             error: { code: 'CAPABILITY_NOT_FOUND', message: `没有已安装的脚本 ${id}` },
           });
         }
+        break;
+      }
+      case 'query_find': {
+        // 只读检索（`agentscript find`）：只回给宿主，不写调用记录/outbox（宿主也不落盘）
+        let result;
+        try {
+          result = this.onQueryFind
+            ? await this.onQueryFind(msg)
+            : { ok: false, error: { code: 'SYSTEM', message: '执行器未配置检索处理' } };
+        } catch (e) {
+          result = { ok: false, error: { code: 'SYSTEM', message: e?.message ?? String(e) } };
+          this.log('find query failed: ' + (e?.message ?? e));
+        }
+        if (!result || typeof result !== 'object') {
+          result = { ok: false, error: { code: 'SYSTEM', message: '执行器未返回检索结果' } };
+        }
+        this.send({ type: 'find_result', requestId: msg.requestId, ...result });
         break;
       }
       case 'offer_install': {

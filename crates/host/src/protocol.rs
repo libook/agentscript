@@ -20,6 +20,8 @@ pub const QUERY_CAPABILITIES_TIMEOUT_MS: u64 = 3000;
 // 向执行器转交待审草稿（`agentscript install`）后等它确认接收的上限：
 // 扩展只需静态解析 + 存待审槽位 + 广播/打开选项页，回环上很快
 pub const INSTALL_OFFER_TIMEOUT_MS: u64 = 5000;
+// 只读检索（`agentscript find`）等待执行器返回结果的时限：本地存储里扫一遍已装脚本，通常毫秒级
+pub const FIND_QUERY_TIMEOUT_MS: u64 = 5000;
 
 // 错误码是稳定标识（ADR-0012）：调用方与界面按码做判断，message 是中文详情，用于排障。
 pub const ERROR_CODES: &[&str] = &[

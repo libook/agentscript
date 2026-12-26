@@ -1,8 +1,9 @@
 // 守护进程状态机：单 owner 事件循环（ADR-0024）。
 // 所有可变状态都在这里串行迁移；连接任务与 HTTP 处理只负责 IO 与解析。
 use crate::protocol::{
-    DEFAULT_CONCURRENCY, HOST_VERSION, INSTALL_OFFER_TIMEOUT_MS, INVOCATION_CANCELLED_QUEUED_MESSAGE,
-    OFFLINE_GRACE_MS, PAIR_TOKEN_TTL_MS, QUERY_CAPABILITIES_TIMEOUT_MS, RESULT_LIMIT_BYTES,
+    DEFAULT_CONCURRENCY, FIND_QUERY_TIMEOUT_MS, HOST_VERSION, INSTALL_OFFER_TIMEOUT_MS,
+    INVOCATION_CANCELLED_QUEUED_MESSAGE, OFFLINE_GRACE_MS, PAIR_TOKEN_TTL_MS,
+    QUERY_CAPABILITIES_TIMEOUT_MS, RESULT_LIMIT_BYTES,
 };
 use crate::util::{
     base64url_encode, iso_now, js_nullish_string, js_string, new_host_session_id, now_ms,
@@ -155,6 +156,13 @@ pub enum Event {
         size: usize,
         reply: Reply<Option<oneshot::Receiver<ApiResult>>>,
     },
+    // `agentscript find`：只读检索请求（mode = text | url | method），由扩展在本地脚本库里查询
+    StartFindQuery {
+        executor_name: String,
+        mode: String,
+        value: String,
+        reply: Reply<Option<oneshot::Receiver<ApiResult>>>,
+    },
     EnqueueInvocation {
         executor_name: String,
         capability: String,
@@ -302,6 +310,11 @@ struct InstallOfferEntry {
     reply: oneshot::Sender<ApiResult>,
 }
 
+struct FindQueryEntry {
+    conn: u64,
+    reply: oneshot::Sender<ApiResult>,
+}
+
 struct ConnInfo {
     out: mpsc::UnboundedSender<OutMsg>,
     is_pair_page: bool,
@@ -343,6 +356,7 @@ pub struct StateMachine {
     queries: HashMap<String, QueryEntry>,
     source_queries: HashMap<String, SourceQueryEntry>,
     install_offers: HashMap<String, InstallOfferEntry>,
+    find_queries: HashMap<String, FindQueryEntry>,
     next_uid: u64,
     next_waiter: u64,
     server_stop: Option<oneshot::Sender<()>>,
@@ -399,6 +413,7 @@ impl StateMachine {
             queries: HashMap::new(),
             source_queries: HashMap::new(),
             install_offers: HashMap::new(),
+            find_queries: HashMap::new(),
             next_uid: 1,
             next_waiter: 1,
             server_stop: Some(server_stop),
@@ -561,6 +576,9 @@ impl StateMachine {
             Event::StartInstallOffer { executor_name, source, filename, size, reply } => {
                 self.handle_start_install_offer(&executor_name, source, filename, size, reply);
             }
+            Event::StartFindQuery { executor_name, mode, value, reply } => {
+                self.handle_start_find_query(&executor_name, &mode, &value, reply);
+            }
             Event::EnqueueInvocation { executor_name, capability, params, timeout_seconds, reply } => {
                 self.handle_enqueue(executor_name, capability, params, timeout_seconds, reply);
             }
@@ -584,7 +602,12 @@ impl StateMachine {
                 self.handle_ws_closed(conn, close_code, close_reason);
             }
             Event::QueryTimeout { request_id } => {
-                if let Some(entry) = self.install_offers.remove(&request_id) {
+                if let Some(entry) = self.find_queries.remove(&request_id) {
+                    let _ = entry.reply.send(Err(ErrorObj::new(
+                        "TIMEOUT",
+                        "执行器未在时限内返回检索结果",
+                    )));
+                } else if let Some(entry) = self.install_offers.remove(&request_id) {
                     let _ = entry.reply.send(Err(ErrorObj::new(
                         "TIMEOUT",
                         "执行器未在时限内确认安装请求；请确认浏览器扩展已打开并重试",
@@ -987,6 +1010,41 @@ impl StateMachine {
                 };
                 let _ = entry.reply.send(result);
             }
+            "find_result" => {
+                let Some(request_id) = msg.get("requestId").and_then(|v| v.as_str()) else { return };
+                let matches_conn = self
+                    .find_queries
+                    .get(request_id)
+                    .map(|q| q.conn == conn)
+                    .unwrap_or(false);
+                if !matches_conn {
+                    return;
+                }
+                let entry = self.find_queries.remove(request_id).unwrap();
+                let result = if msg.get("ok") == Some(&Value::Bool(true)) {
+                    let matches = match msg.get("matches") {
+                        Some(Value::Array(items)) => Value::Array(items.clone()),
+                        _ => Value::Array(Vec::new()),
+                    };
+                    let truncated = msg.get("truncated") == Some(&Value::Bool(true));
+                    Ok(json!({"matches": matches, "truncated": truncated}))
+                } else {
+                    let err = msg.get("error");
+                    let code = err
+                        .and_then(|e| e.get("code"))
+                        .and_then(|c| c.as_str())
+                        .unwrap_or("SYSTEM")
+                        .to_string();
+                    let message = err
+                        .and_then(|e| e.get("message"))
+                        .and_then(|m| m.as_str())
+                        .unwrap_or("执行器返回检索结果失败")
+                        .to_string();
+                    let line = err.and_then(|e| e.get("line")).and_then(|l| l.as_u64());
+                    Err(ErrorObj { code, message, line })
+                };
+                let _ = entry.reply.send(result);
+            }
             "install_offer" => {
                 let Some(request_id) = msg.get("requestId").and_then(|v| v.as_str()) else { return };
                 let matches_conn = self
@@ -1133,6 +1191,21 @@ impl StateMachine {
                 )));
             }
         }
+        // 只读检索同样立即以执行器离线收场，不必等 5 秒超时
+        let find_ids: Vec<String> = self
+            .find_queries
+            .iter()
+            .filter(|(_, q)| q.conn == conn)
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in find_ids {
+            if let Some(entry) = self.find_queries.remove(&key) {
+                let _ = entry.reply.send(Err(ErrorObj::new(
+                    "EXECUTOR_OFFLINE",
+                    "执行器离线，未返回检索结果",
+                )));
+            }
+        }
         let Some((uid, name)) = self.conn_owner.remove(&conn) else { return };
         let still_bound = self
             .executors
@@ -1261,6 +1334,41 @@ impl StateMachine {
         let rid = request_id.clone();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(QUERY_CAPABILITIES_TIMEOUT_MS)).await;
+            let _ = tx.send(Event::QueryTimeout { request_id: rid });
+        });
+        let _ = reply.send(Some(qrx));
+    }
+
+    fn handle_start_find_query(
+        &mut self,
+        executor_name: &str,
+        mode: &str,
+        value: &str,
+        reply: Reply<Option<oneshot::Receiver<ApiResult>>>,
+    ) {
+        let Some(ex) = self.executors.get(executor_name) else {
+            let _ = reply.send(None);
+            return;
+        };
+        if !ex.online || ex.conn.is_none() {
+            let _ = reply.send(None);
+            return;
+        }
+        let conn = ex.conn.unwrap();
+        let request_id = uuid_v4();
+        let (qtx, qrx) = oneshot::channel();
+        self.find_queries.insert(request_id.clone(), FindQueryEntry { conn, reply: qtx });
+        let frame = json!({
+            "type": "query_find",
+            "requestId": request_id,
+            "mode": mode,
+            "value": value
+        });
+        self.send_json(conn, &frame);
+        let tx = self.tx.clone();
+        let rid = request_id.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(FIND_QUERY_TIMEOUT_MS)).await;
             let _ = tx.send(Event::QueryTimeout { request_id: rid });
         });
         let _ = reply.send(Some(qrx));

@@ -691,3 +691,50 @@ test('offer_install：转发待审草稿给执行器回调并回 install_offer�
 
   assert.deepEqual(await storage.get(['outbox']), {}, '预填草稿不写 outbox / 不落盘');
 });
+
+test('query_find：只读检索回 find_result（同 requestId），不写 outbox；出错与未注入按失败回', async () => {
+  const storage = memoryStorage();
+  const client = new ChannelClient({
+    port: 0, storage, WebSocketImpl: WebSocket, browser: 'chrome', version: EXT_VERSION,
+  });
+  const sent = [];
+  client.ws = { readyState: 1, send: (text) => sent.push(JSON.parse(text)) };
+  const queries = [];
+  client.onQueryFind = async (msg) => {
+    queries.push({ mode: msg.mode, value: msg.value });
+    if (msg.mode === 'method') {
+      return { ok: true, matches: [{ id: 'alice/todos', methods: ['GET', 'POST'] }], truncated: false };
+    }
+    return { ok: false, error: { code: 'INVALID_PARAMS', message: '检索值不能为空' } };
+  };
+
+  await client.handleMessage({ type: 'query_find', requestId: 'f1', mode: 'method', value: 'POST' });
+  assert.deepEqual(queries[0], { mode: 'method', value: 'POST' });
+  assert.deepEqual(sent[0], {
+    type: 'find_result',
+    requestId: 'f1',
+    ok: true,
+    matches: [{ id: 'alice/todos', methods: ['GET', 'POST'] }],
+    truncated: false,
+  });
+
+  await client.handleMessage({ type: 'query_find', requestId: 'f2', mode: 'text', value: ' ' });
+  assert.equal(sent[1].type, 'find_result');
+  assert.equal(sent[1].requestId, 'f2');
+  assert.equal(sent[1].ok, false);
+  assert.equal(sent[1].error.code, 'INVALID_PARAMS');
+  assert.equal(sent[1].matches, undefined);
+
+  client.onQueryFind = async () => { throw new Error('storage unavailable'); };
+  await client.handleMessage({ type: 'query_find', requestId: 'f3', mode: 'text', value: 'x' });
+  assert.equal(sent[2].ok, false);
+  assert.equal(sent[2].error.code, 'SYSTEM');
+  assert.match(sent[2].error.message, /storage unavailable/);
+
+  client.onQueryFind = null;
+  await client.handleMessage({ type: 'query_find', requestId: 'f4', mode: 'text', value: 'x' });
+  assert.equal(sent[3].ok, false);
+  assert.equal(sent[3].error.code, 'SYSTEM');
+
+  assert.deepEqual(await storage.get(['outbox']), {}, '只读检索不写 outbox');
+});

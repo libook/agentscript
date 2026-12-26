@@ -1183,3 +1183,132 @@ async fn install_offer_requires_browser_flag_when_multiple_executors_and_guides_
     assert!(err_message(&offline).contains("AgentScript"), "{}", err_message(&offline));
     daemon.close().await;
 }
+
+// ---- 只读检索（agentscript find）----
+
+async fn spawn_find(
+    daemon: &agentscript::daemon::Daemon,
+    mode: &'static str,
+    value: &'static str,
+    browser: Option<&'static str>,
+) -> tokio::task::JoinHandle<agentscript::state::ApiResult> {
+    let client = daemon.client();
+    tokio::spawn(async move { client.find_scripts(mode.to_string(), value.to_string(), browser).await })
+}
+
+#[tokio::test]
+async fn find_aggregates_across_executors_and_tags_source() {
+    let daemon = start_daemon().await;
+    let chrome = paired_default(&daemon).await;
+    let firefox = paired_executor(
+        &daemon,
+        PairedOptions { name: "firefox".into(), browser: "firefox".into(), ..Default::default() },
+    )
+    .await;
+
+    // 不指定 --browser：两个在线执行器都查，结果按执行器合并并标注来源
+    let p = spawn_find(&daemon, "text", "price", None).await;
+    let q_chrome = chrome.ws.next().await;
+    let q_firefox = firefox.ws.next().await;
+    assert_eq!(q_chrome["type"], "query_find", "只读检索要发给执行器：{q_chrome}");
+    assert_eq!(q_chrome["mode"], "text");
+    assert_eq!(q_chrome["value"], "price");
+    assert_eq!(q_firefox["type"], "query_find");
+    assert_ne!(q_chrome["requestId"], q_firefox["requestId"], "每个执行器的请求 id 独立");
+    chrome.ws.send(json!({
+        "type": "find_result",
+        "requestId": q_chrome["requestId"],
+        "ok": true,
+        "matches": [{"id": "/notes", "hits": [{"field": "source", "line": 3, "snippet": "const price = 1"}]}],
+        "truncated": false,
+    }));
+    firefox.ws.send(json!({
+        "type": "find_result",
+        "requestId": q_firefox["requestId"],
+        "ok": true,
+        "matches": [{"id": "/orders", "hits": [{"field": "source", "line": 9, "snippet": "price"}]}],
+        "truncated": true,
+    }));
+    let v = p.await.unwrap().unwrap();
+    assert_eq!(v["query"], json!({"mode": "text", "value": "price"}));
+    assert_eq!(v["truncated"], true, "任一执行器截断即整体标注 truncated");
+    let matches = v["matches"].as_array().unwrap();
+    assert_eq!(matches.len(), 2);
+    let by_exec = |name: &str| matches.iter().find(|m| m["executor"] == name).unwrap();
+    assert_eq!(by_exec("chrome")["browser"], "chrome");
+    assert_eq!(by_exec("chrome")["id"], "/notes");
+    assert_eq!(by_exec("chrome")["hits"][0]["line"], 3);
+    assert_eq!(by_exec("firefox")["browser"], "firefox");
+    assert_eq!(by_exec("firefox")["id"], "/orders");
+    assert_eq!(by_exec("firefox")["hits"][0]["line"], 9);
+
+    // --browser 只查指定执行器；值在宿主侧归一（method 大写）
+    let p2 = spawn_find(&daemon, "method", "POST", Some("firefox")).await;
+    let q = firefox.ws.next().await;
+    assert_eq!(q["type"], "query_find");
+    assert_eq!(q["mode"], "method");
+    assert_eq!(q["value"], "POST");
+    firefox.ws.send(json!({
+        "type": "find_result",
+        "requestId": q["requestId"],
+        "ok": true,
+        "matches": [{"id": "/pull", "methods": ["GET", "POST"]}],
+        "truncated": false,
+    }));
+    let v2 = p2.await.unwrap().unwrap();
+    assert_eq!(v2["query"], json!({"mode": "method", "value": "POST"}));
+    assert_eq!(v2["matches"].as_array().unwrap().len(), 1);
+    assert_eq!(v2["matches"][0]["executor"], "firefox");
+    assert_eq!(v2["matches"][0]["browser"], "firefox");
+    daemon.close().await;
+}
+
+#[tokio::test]
+async fn find_validates_params_and_reports_executor_errors_and_offline() {
+    let daemon = start_daemon().await;
+    // 未配对：EXECUTOR_OFFLINE + 配对指引
+    let none = daemon.find_scripts("text".into(), "x".into(), None).await;
+    assert_eq!(err_code(&none), "EXECUTOR_OFFLINE");
+    assert!(err_message(&none).contains("agentscript pair"), "{}", err_message(&none));
+    let unknown = daemon
+        .find_scripts("url".into(), "https://example.com/".into(), Some("safari"))
+        .await;
+    assert_eq!(err_code(&unknown), "EXECUTOR_NOT_FOUND");
+
+    let paired = paired_default(&daemon).await;
+    // 参数非法在宿主侧也被拒（不向执行器发请求）
+    for (mode, value) in [
+        ("regex", "x"),
+        ("text", "   "),
+        ("url", "not-a-url"),
+        ("url", "ftp://example.com/x"),
+        ("method", "TRACE"),
+    ] {
+        let r = daemon.find_scripts(mode.into(), value.into(), None).await;
+        assert_eq!(err_code(&r), "INVALID_PARAMS", "{mode}/{value}: {}", err_message(&r));
+    }
+
+    // 执行器返回错误：原样传出
+    let p = spawn_find(&daemon, "text", "x", None).await;
+    let q = paired.ws.next().await;
+    assert_eq!(q["type"], "query_find", "非法参数不应提前发出查询");
+    paired.ws.send(json!({
+        "type": "find_result",
+        "requestId": q["requestId"],
+        "ok": false,
+        "error": {"code": "INVALID_PARAMS", "message": "检索值不能为空"},
+    }));
+    let r = p.await.unwrap();
+    assert_eq!(err_code(&r), "INVALID_PARAMS");
+
+    // 执行器在回结果前断开：立即 EXECUTOR_OFFLINE，不等 5 秒超时
+    let p2 = spawn_find(&daemon, "text", "y", None).await;
+    let q2 = paired.ws.next().await;
+    assert_eq!(q2["type"], "query_find");
+    paired.ws.close().await;
+    let started = std::time::Instant::now();
+    let r2 = p2.await.unwrap();
+    assert_eq!(err_code(&r2), "EXECUTOR_OFFLINE");
+    assert!(started.elapsed() < std::time::Duration::from_millis(2000), "不应等到 5 秒查询超时");
+    daemon.close().await;
+}
