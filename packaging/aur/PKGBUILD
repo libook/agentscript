@@ -10,7 +10,7 @@
 #   updpkgsums
 
 pkgname=agentscript
-pkgver=0.7.4
+pkgver=0.7.5
 pkgrel=1
 pkgdesc="Local host CLI and daemon for AgentScript browser-extension automation"
 arch=('x86_64' 'aarch64')
