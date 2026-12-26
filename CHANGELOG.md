@@ -8,6 +8,7 @@
 
 ### 变更
 
+- **人在环文档与模板（登录 / 验证码 / 二次验证）**：`skills/agentscript/SKILL.md`（升至 1.5.0）新增总体原则「需要人工验证/登录时交还控制权」；`references/script.md` 新增「需要人工参与的页面」小节与可见等待模板（`@visible true` + 统一 `deadline`、300–500ms 轮询、成功/失败标记、超时前 15–30 秒抛可读错误、只等不点不传验证码、写操作留结果确认余量、不自动重试提交），并写明 `@timeout` 预算建议（60–180 秒、加载/断言/执行共享、留余量、Chrome 约 5 分钟上限待实测）；`references/call.md` 新增「需要人工验证时」小节，`URL_MISMATCH`/`TIMEOUT`/`SCRIPT_ERROR` 处置补「页面停在登录/验证/挑战」分支，多步流程补人工步骤暂停与不重跑已成功写操作；`docs/user-guide.md` 同步元数据表、错误码表与「需要人工参与的页面」；扩展中英文 `next_timeout`/`next_url_mismatch`/`next_script_error`/`err_url_mismatch` 文案同步；不新增运行时 helper API、标签或协议字段。
 - **文档与扩展商店**：Chrome 扩展已在 [Chrome Web Store](https://chromewebstore.google.com/detail/agentscript/hmaolijboalhgmjojebajfmgehmnlllj) 上架。README（中英文）、`docs/user-guide.md`、`skills/agentscript/SKILL.md`（升至 1.4.1）与 `skills/agentscript/scripts/install.sh` 的下一步提示统一指向 Chrome Web Store（Edge 需在 `edge://extensions` 开启「允许来自其他商店的扩展」），Release 的 `agentscript-extension-chrome-X.Y.Z.zip` 保留为无法访问商店或离线时的备用加载方式；`docs/agents/releasing.md` 与 ADR-0026/0027 进展注记同步。新增 `docs/agents/store-listings.md`，记录 Chrome Web Store 中英文摘要（英文摘要修正为 132 字符以内）与详细说明（中文 2,726 字符、英文 5,973 字符，按「用途、为何安装、如何使用、使用前留意、隐私链接」组织，直接陈述功能，不用「不是……而是……」句式）。
 
 ## 0.7.4 — 2026-12-21

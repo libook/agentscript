@@ -23,7 +23,7 @@
 不要手改的版本号：
 
 - `packages/extension/dist/**` 里的 manifest：构建产物，不入库；改完 `src/manifest.*.json` 后重新构建即可（见下）。
-- `skills/agentscript/SKILL.md` 的 `metadata.version`（当前 `1.4.1`）：skill 文档自身的版本，独立维护，只在 skill 内容变化时递增，不参与产品版本同步。
+- `skills/agentscript/SKILL.md` 的 `metadata.version`（当前 `1.5.0`）：skill 文档自身的版本，独立维护，只在 skill 内容变化时递增，不参与产品版本同步。
 - `examples/` 脚本里的 `@version`：各示例能力自己的版本，与产品版本无关。
 - `docs/adr/`、`CHANGELOG.md` 历史条目里出现的版本号：历史记录，不改。
 - `latest.json` 里的文件名：Windows 安装器与 tar.gz 固定名（不带版本号），deb 带版本号（`agentscript_<version>_amd64.deb` / `_arm64.deb`），由 `scripts/release-assets.mjs` 按 `--version` 校验。
