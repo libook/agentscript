@@ -63,6 +63,18 @@ export const TEXT_KEYS = {
   SYSTEM: 'err_system',
   UNAUTHORIZED: 'err_unauthorized',
   UNKNOWN_MESSAGE: 'err_unknown_message',
+  // ---- 扩展侧静态检查（acorn 解析器：语法与入口形态）----
+  JS_SYNTAX_ERROR: 'err_js_syntax',
+  JS_ENTRY_SHAPE: 'err_js_entry_shape',
+  // ---- 宿主 validate --url 预检 ----
+  URL_NOT_MATCHED: 'err_url_not_matched',
+  // ---- 启发式警告（不阻断批准）----
+  WARN_DESCRIPTION: 'warn_description',
+  WARN_NO_ASSERT_COMPATIBLE: 'warn_no_assert_compatible',
+  WARN_UNDECLARED_WRITE_METHOD: 'warn_undeclared_write_method',
+  WARN_UNDECLARED_PARAM_REF: 'warn_undeclared_param_ref',
+  WARN_UNUSED_PARAM: 'warn_unused_param',
+  WARN_METHODS_UNUSED: 'warn_methods_unused',
   // ---- 调用记录里的非错误终态 ----
   ok: 'status_ok',
   UNKNOWN: 'status_unknown',

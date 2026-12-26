@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { parseScript } from '@agentscript/core';
 import { ScriptStore } from '../src/store.js';
 import { ExecutionEngine } from '../src/engine.js';
 import { memoryStorage } from '../src/channel.js';
@@ -122,7 +123,15 @@ function runInPage({ document = {} } = {}) {
 async function setup(t, apiOpts, source = SOURCE) {
   const storage = memoryStorage();
   const store = new ScriptStore(storage);
-  const prepared = store.prepare(source);
+  // 入口形态错误现在会被批准前静态检查拦住（P0.2）；这里为了覆盖运行期兜底，
+  // 绕过 store.prepare 直接按解析结果入库。
+  let prepared;
+  try {
+    prepared = store.prepare(source);
+  } catch {
+    const cap = parseScript(source);
+    prepared = { ...cap, source };
+  }
   await store.install(prepared);
   const api = mockApi(apiOpts);
   const channel = fakeChannel();

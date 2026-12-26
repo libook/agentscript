@@ -315,5 +315,27 @@
   "err_host_stopping": { "message": "宿主正在停止，这次调用没有执行，可以安全重试" },
   "err_system": { "message": "宿主内部错误" },
   "err_unauthorized": { "message": "连接未认证" },
-  "err_unknown_message": { "message": "无法识别的消息" }
+  "err_unknown_message": { "message": "无法识别的消息" },
+
+  "err_js_syntax": { "message": "脚本体不是合法的 JavaScript，请按行号修正语法错误" },
+  "err_js_entry_shape": { "message": "脚本体入口形态不对：应为 async (params) => {...} 或 ({ assertCompatible, run }) 对象" },
+  "err_url_not_matched": { "message": "目标 URL 未命中任何 @match，或命中了 @exclude 排除范围" },
+  "warn_description": { "message": "@description 缺失或过短，Agent 在能力清单里难以判断用途" },
+  "warn_no_assert_compatible": { "message": "未写 assertCompatible，站点改版时调用不会先给出 PAGE_INCOMPATIBLE" },
+  "warn_undeclared_write_method": { "message": "脚本体使用了写请求方法但未在 @methods 声明" },
+  "warn_undeclared_param_ref": { "message": "脚本体引用了未在 @schema 中声明的参数" },
+  "warn_unused_param": { "message": "@schema 声明了脚本未使用的参数" },
+  "warn_methods_unused": { "message": "声明了 @methods 但脚本体未见网络调用" },
+
+  "editor_template_label": { "message": "模板" },
+  "template_read": { "message": "read · 只读 DOM" },
+  "template_write": { "message": "write · 写操作并确认结果" },
+  "template_visible": { "message": "visible · 可见页面等待" },
+  "template_spa": { "message": "spa · 异步渲染轮询" },
+  "editor_warnings_title": { "message": "启发式警告（{count}，不阻断保存）：" },
+  "editor_template_replace_text": { "message": "切换模板会替换编辑器当前内容，未保存的修改将丢失。" },
+  "editor_template_replace_label": { "message": "确认用所选模板替换当前内容" },
+  "editor_template_replace_yes": { "message": "替换" },
+  "approval_warnings_title": { "message": "启发式警告（{count}，不影响批准）：" },
+  "line_at": { "message": "第 {line} 行" }
 }

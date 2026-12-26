@@ -3,9 +3,11 @@
 // 完全同步实现（std::net::TcpStream），不启动异步运行时，冷启动更快。
 use crate::paths::{default_state_dir, ensure_ipc_token};
 use crate::protocol::{DEFAULT_PORT, HOST_VERSION};
-use crate::script::parse_script;
+use crate::script::{is_http_url, parse_script, url_matches_pattern, ScriptParseError};
 use crate::skill;
+use crate::templates::{build_template, is_template, TemplateOptions, DEFAULT_TEMPLATE, TEMPLATE_NAMES};
 use crate::upgrade;
+use crate::warnings::{script_warnings, Warning};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::fs;
@@ -15,13 +17,19 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+const NEW_USAGE: &str =
+    "用法: agentscript new <name> [--template read|write|visible|spa] [--namespace <ns>] [--match <pattern>] [--entry <url>]";
+
 const HELP: &str = r#"agentscript — Agent 受控页面执行工具
 用法:
   agentscript list [关键词...] [--full]      能力清单：默认只给 id 与 description，够判断该不该调
   agentscript describe <name...>             一次取一个或多个能力的完整契约（怎么调）
   agentscript source <name> [--lines <A>-<B>] [--browser <name>]  读取已安装脚本源码与元信息（只读；--lines 按 1-based 行范围取片段）
   agentscript run <name> --params '<json>' [--browser <name>]
-  agentscript validate <file>               本地校验 .agent.js（不连宿主、不安装），通过时输出标识与契约
+  agentscript new <name> [--template read|write|visible|spa] [--namespace <ns>] [--match <pattern>] [--entry <url>]
+                                            生成新脚本脚手架（默认 read；未指定字段留占位并注明）
+  agentscript validate <file> [--url <url>] 本地校验 .agent.js（不连宿主、不安装），通过时输出标识、契约与警告；
+                                            --url 预检目标 URL 是否命中 @match 且未在 @exclude 内
   agentscript skill install [--force]       把本机 skill 安装/更新到 ~/.agents/skills/agentscript（内容来自宿主内嵌；--force 覆盖非 AgentScript 目录）
   agentscript upgrade [--check]             从 GitHub Releases 检查并升级宿主（Windows 启动安装器；macOS/Linux 替换当前可执行文件；--check 只检查）
   agentscript --version                     输出宿主版本
@@ -523,37 +531,261 @@ fn emit_ipc_result(result: Result<Value, String>) -> i32 {
     }
 }
 
+fn warnings_json(warnings: &[Warning]) -> Value {
+    Value::Array(
+        warnings
+            .iter()
+            .map(|w| {
+                let mut map = Map::new();
+                map.insert("code".into(), Value::String(w.code.to_string()));
+                map.insert("message".into(), Value::String(w.message.clone()));
+                if let Some(line) = w.line {
+                    map.insert("line".into(), json!(line));
+                }
+                Value::Object(map)
+            })
+            .collect(),
+    )
+}
+
+fn parse_error_json(err: &ScriptParseError) -> Value {
+    let mut error = Map::new();
+    error.insert("code".into(), Value::String(err.code.to_string()));
+    error.insert("message".into(), Value::String(err.full_message()));
+    if let Some(line) = err.line {
+        error.insert("line".into(), json!(line));
+    }
+    Value::Object(error)
+}
+
+fn flag_string_arg(args: &ParsedArgs, key: &str, usage: &str) -> Result<Option<String>, Value> {
+    match args.flags.get(key) {
+        None => Ok(None),
+        Some(Flag::Str(s)) => Ok(Some(s.clone())),
+        Some(Flag::Bool) => Err(json!({
+            "ok": false,
+            "error": {"code": "INVALID_PARAMS", "message": format!("--{key} 需要一个值；{usage}")}
+        })),
+    }
+}
+
+fn run_new(args: &ParsedArgs) -> i32 {
+    if args.positional.len() != 2 {
+        return fail(NEW_USAGE);
+    }
+    let raw_name = args.positional[1].clone();
+    let name = raw_name.trim().to_string();
+    if name.is_empty()
+        || name.chars().any(|c| c.is_whitespace() || c.is_control() || c == '/' || c == '\\')
+    {
+        return emit(
+            &json!({
+                "ok": false,
+                "error": {
+                    "code": "INVALID_PARAMS",
+                    "message": "脚本名不能为空，也不能包含空白、控制字符或路径分隔符"
+                }
+            }),
+            1,
+        );
+    }
+    let template = match flag_string_arg(args, "template", NEW_USAGE) {
+        Ok(Some(v)) => v.trim().to_string(),
+        Ok(None) => DEFAULT_TEMPLATE.to_string(),
+        Err(err) => return emit(&err, 1),
+    };
+    if !is_template(&template) {
+        return emit(
+            &json!({
+                "ok": false,
+                "error": {
+                    "code": "INVALID_PARAMS",
+                    "message": format!("未知模板 {template}；可选：{}", TEMPLATE_NAMES.join(", "))
+                }
+            }),
+            1,
+        );
+    }
+    let clean_meta = |value: Option<String>, key: &str| -> Result<Option<String>, Value> {
+        match value {
+            None => Ok(None),
+            Some(raw) => {
+                let v = raw.trim().to_string();
+                if v.chars().any(|c| c == '\n' || c == '\r' || c.is_control()) {
+                    return Err(json!({
+                        "ok": false,
+                        "error": {
+                            "code": "INVALID_PARAMS",
+                            "message": format!("{key} 不能包含换行或控制字符")
+                        }
+                    }));
+                }
+                Ok(Some(v))
+            }
+        }
+    };
+    let namespace = match clean_meta(
+        match flag_string_arg(args, "namespace", NEW_USAGE) {
+            Ok(v) => v,
+            Err(err) => return emit(&err, 1),
+        },
+        "--namespace",
+    ) {
+        Ok(v) => v,
+        Err(err) => return emit(&err, 1),
+    };
+    let match_pattern = match clean_meta(
+        match flag_string_arg(args, "match", NEW_USAGE) {
+            Ok(v) => v,
+            Err(err) => return emit(&err, 1),
+        },
+        "--match",
+    ) {
+        Ok(v) => v.filter(|s| !s.is_empty()),
+        Err(err) => return emit(&err, 1),
+    };
+    let entry = match clean_meta(
+        match flag_string_arg(args, "entry", NEW_USAGE) {
+            Ok(v) => v,
+            Err(err) => return emit(&err, 1),
+        },
+        "--entry",
+    ) {
+        Ok(v) => v.filter(|s| !s.is_empty()),
+        Err(err) => return emit(&err, 1),
+    };
+
+    let source = build_template(&TemplateOptions {
+        template: &template,
+        name: &name,
+        namespace: namespace.as_deref(),
+        match_pattern: match_pattern.as_deref(),
+        entry: entry.as_deref(),
+    });
+    let parsed = match parse_script(&source) {
+        Ok(parsed) => parsed,
+        Err(err) => return emit(&json!({"ok": false, "error": parse_error_json(&err)}), 1),
+    };
+    let warnings = script_warnings(&source, &parsed);
+
+    let safe_name: String = name
+        .chars()
+        .map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c })
+        .collect();
+    let file_name = format!("{safe_name}.agent.js");
+    let path = PathBuf::from(&file_name);
+    if path.exists() {
+        return emit(
+            &json!({
+                "ok": false,
+                "error": {
+                    "code": "SYSTEM",
+                    "message": format!("文件已存在，不覆盖：{}", path.display())
+                }
+            }),
+            2,
+        );
+    }
+    if let Err(e) = fs::write(&path, source.as_bytes()) {
+        return emit(
+            &json!({
+                "ok": false,
+                "error": {"code": "SYSTEM", "message": format!("写入文件失败（{}）：{e}", path.display())}
+            }),
+            2,
+        );
+    }
+    emit(
+        &json!({
+            "ok": true,
+            "result": {
+                "file": path.display().to_string(),
+                "id": parsed.id,
+                "name": parsed.name,
+                "namespace": parsed.namespace,
+                "template": template,
+                "matches": parsed.matches,
+                "entry": parsed.entry,
+                "warnings": warnings_json(&warnings),
+            }
+        }),
+        0,
+    )
+}
+
 fn run_validate(args: &ParsedArgs) -> i32 {
     let Some(file) = args.positional.get(1) else {
-        return fail("用法: agentscript validate <file>");
+        return fail("用法: agentscript validate <file> [--url <url>]");
+    };
+    let url_check = match flag_string_arg(args, "url", "用法: agentscript validate <file> [--url <url>]") {
+        Ok(v) => v.map(|s| s.trim().to_string()),
+        Err(err) => return emit(&err, 1),
     };
     let bytes = match fs::read(file) {
         Ok(bytes) => bytes,
         Err(e) => return fail(&format!("读取文件失败：{e}")),
     };
     let source = String::from_utf8_lossy(&bytes).into_owned();
-    match parse_script(&source) {
-        Ok(parsed) => {
-            let cap = parsed.to_capability_json();
-            let mut result = Map::new();
-            result.insert("file".into(), Value::String(file.clone()));
-            if let Value::Object(fields) = cap {
-                for (k, v) in fields {
-                    result.insert(k, v);
-                }
-            }
-            emit(&json!({"ok": true, "result": Value::Object(result)}), 0)
+    let parsed = match parse_script(&source) {
+        Ok(parsed) => parsed,
+        Err(err) => return emit(&json!({"ok": false, "error": parse_error_json(&err)}), 1),
+    };
+
+    let mut checked = None;
+    if let Some(url) = url_check {
+        if !is_http_url(&url) {
+            return emit(
+                &json!({
+                    "ok": false,
+                    "error": {
+                        "code": "INVALID_PARAMS",
+                        "message": format!("--url 需要合法的 http/https URL：{url}")
+                    }
+                }),
+                1,
+            );
         }
-        Err(err) => {
+        let matched = parsed.matches.iter().find(|pattern| url_matches_pattern(&url, pattern)).cloned();
+        let excluded = parsed.excludes.iter().find(|pattern| url_matches_pattern(&url, pattern)).cloned();
+        if matched.is_none() || excluded.is_some() {
+            let message = match (&matched, &excluded) {
+                (None, None) => format!("URL {url} 未命中任何 @match 模式"),
+                (Some(p), Some(ex)) => format!("URL {url} 命中 @exclude 排除范围（@match 命中 {p}，@exclude 命中 {ex}）"),
+                (None, Some(ex)) => format!("URL {url} 未命中 @match，且命中 @exclude 排除范围（{ex}）"),
+                (Some(_), None) => unreachable!(),
+            };
             let mut error = Map::new();
-            error.insert("code".into(), Value::String(err.code.to_string()));
-            error.insert("message".into(), Value::String(err.full_message()));
-            if let Some(line) = err.line {
-                error.insert("line".into(), json!(line));
-            }
-            emit(&json!({"ok": false, "error": Value::Object(error)}), 1)
+            error.insert("code".into(), Value::String("URL_NOT_MATCHED".into()));
+            error.insert("message".into(), Value::String(message));
+            error.insert("url".into(), Value::String(url));
+            error.insert("matchedPattern".into(), matched.map(Value::String).unwrap_or(Value::Null));
+            error.insert("excludedPattern".into(), excluded.map(Value::String).unwrap_or(Value::Null));
+            error.insert("matchPatterns".into(), json!(parsed.matches));
+            error.insert("excludePatterns".into(), json!(parsed.excludes));
+            return emit(&json!({"ok": false, "error": Value::Object(error)}), 1);
+        }
+        checked = Some(json!({
+            "url": url,
+            "matched": true,
+            "matchedPattern": matched,
+            "excluded": false,
+        }));
+    }
+
+    let warnings = script_warnings(&source, &parsed);
+    let cap = parsed.to_capability_json();
+    let mut result = Map::new();
+    result.insert("file".into(), Value::String(file.clone()));
+    if let Value::Object(fields) = cap {
+        for (k, v) in fields {
+            result.insert(k, v);
         }
     }
+    result.insert("warnings".into(), warnings_json(&warnings));
+    if let Some(check) = checked {
+        result.insert("urlCheck".into(), check);
+    }
+    emit(&json!({"ok": true, "result": Value::Object(result)}), 0)
 }
 
 pub fn run(argv: &[String]) -> i32 {
@@ -656,6 +888,10 @@ pub fn run(argv: &[String]) -> i32 {
     // 本地校验：不拉起宿主、不碰状态目录。
     if cmd == "validate" {
         return run_validate(&args);
+    }
+    // 本地脚手架：不拉起宿主、不碰状态目录。
+    if cmd == "new" {
+        return run_new(&args);
     }
 
     // skill install：不拉起宿主，把编译期内嵌的 skill 写入/更新到 ~/.agents/skills/agentscript。

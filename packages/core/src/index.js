@@ -1,5 +1,14 @@
 // 脚本解析器与契约校验（票 01）。纯逻辑，宿主与执行器共用。
 // 术语见根 GLOSSARY.md；规则见 .scratch/agentscript/spec.md「脚本形态」。
+export {
+  TEMPLATE_NAMES,
+  DEFAULT_TEMPLATE,
+  WARNING_CODES,
+  deriveEntry,
+  buildTemplate,
+  stripJsComments,
+  scriptWarnings,
+} from './authoring.js';
 
 // code 是稳定标识（ADR-0012）：界面按码做本地化，message 是中文详情，用于排障。
 // 改文案不要改 code；新增抛出点必须给新码。

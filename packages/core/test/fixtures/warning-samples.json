@@ -1,0 +1,42 @@
+[
+  {
+    "name": "clean",
+    "source": "// ==AgentScript==\n// @name clean\n// @description 读取页面标题用于示例\n// @match https://example.com/*\n// @entry https://example.com/x\n// ==/AgentScript==\n/* @schema\n{ \"params\": { \"type\": \"object\", \"properties\": {} } }\n*/\n({\n  assertCompatible() { return true; },\n  async run() { return { ok: true }; },\n})\n",
+    "expect": []
+  },
+  {
+    "name": "short-description",
+    "source": "// ==AgentScript==\n// @name short\n// @description 读数据\n// @match https://example.com/*\n// @entry https://example.com/x\n// ==/AgentScript==\n/* @schema\n{ \"params\": { \"type\": \"object\", \"properties\": {} } }\n*/\n({\n  assertCompatible() { return true; },\n  async run() { return { ok: true }; },\n})\n",
+    "expect": ["WARN_DESCRIPTION"]
+  },
+  {
+    "name": "no-assert-compatible",
+    "source": "// ==AgentScript==\n// @name no-assert\n// @description 读取页面标题用于示例\n// @match https://example.com/*\n// @entry https://example.com/x\n// ==/AgentScript==\n/* @schema\n{ \"params\": { \"type\": \"object\", \"properties\": {} } }\n*/\nasync () => ({ ok: true })\n",
+    "expect": ["WARN_NO_ASSERT_COMPATIBLE"]
+  },
+  {
+    "name": "undeclared-write-method",
+    "source": "// ==AgentScript==\n// @name post-data\n// @description 向当前页面提交一份数据并确认结果\n// @match https://example.com/*\n// @entry https://example.com/x\n// ==/AgentScript==\n/* @schema\n{ \"params\": { \"type\": \"object\", \"properties\": {} } }\n*/\n({\n  assertCompatible() { return true; },\n  async run() {\n    return fetch('/api/save', { method: 'POST', body: '{}' });\n  },\n})\n",
+    "expect": ["WARN_UNDECLARED_WRITE_METHOD"]
+  },
+  {
+    "name": "declared-write-method-used",
+    "source": "// ==AgentScript==\n// @name post-ok\n// @description 向当前页面提交一份数据并确认结果\n// @match https://example.com/*\n// @entry https://example.com/x\n// @methods GET, POST\n// ==/AgentScript==\n/* @schema\n{ \"params\": { \"type\": \"object\", \"properties\": {} } }\n*/\n({\n  assertCompatible() { return true; },\n  async run() {\n    return fetch('/api/save', { method: 'POST', body: '{}' });\n  },\n})\n",
+    "expect": []
+  },
+  {
+    "name": "params-mismatch",
+    "source": "// ==AgentScript==\n// @name params\n// @description 读取页面标题并回显给定参数\n// @match https://example.com/*\n// @entry https://example.com/x\n// ==/AgentScript==\n/* @schema\n{ \"params\": { \"type\": \"object\", \"properties\": { \"unused\": { \"type\": \"string\" } } } }\n*/\n({\n  assertCompatible() { return true; },\n  async run(params) { return { id: params.id }; },\n})\n",
+    "expect": ["WARN_UNDECLARED_PARAM_REF", "WARN_UNUSED_PARAM"]
+  },
+  {
+    "name": "methods-unused",
+    "source": "// ==AgentScript==\n// @name methods-idle\n// @description 读取页面标题但不发起网络调用\n// @match https://example.com/*\n// @entry https://example.com/x\n// @methods POST\n// ==/AgentScript==\n/* @schema\n{ \"params\": { \"type\": \"object\", \"properties\": {} } }\n*/\n({\n  assertCompatible() { return true; },\n  async run() { return { title: document.title }; },\n})\n",
+    "expect": ["WARN_METHODS_UNUSED"]
+  },
+  {
+    "name": "comments-ignored",
+    "source": "// ==AgentScript==\n// @name comments\n// @description 读取页面标题并确认注释里的代码不算\n// @match https://example.com/*\n// @entry https://example.com/x\n// ==/AgentScript==\n/* @schema\n{ \"params\": { \"type\": \"object\", \"properties\": {} } }\n*/\n({\n  assertCompatible() { return true; },\n  async run() {\n    // fetch('/api/save', { method: 'POST' });\n    /* params.missing; */\n    return { title: document.title };\n  },\n})\n",
+    "expect": []
+  }
+]

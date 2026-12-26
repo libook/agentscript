@@ -327,6 +327,9 @@ pre.code { background: var(--surface-2); padding: var(--space-3); overflow: auto
   background: var(--bg);
 }
 .editor-header { display: flex; align-items: center; gap: var(--space-2); }
+.editor-template { display: inline-flex; align-items: center; gap: var(--space-1); font-size: var(--fs-sm); color: var(--text-muted); }
+.warn-list { margin: 0; padding-left: var(--space-4); }
+.warn-list li { margin: var(--space-1) 0; }
 .confirm-bar {
   padding: var(--space-3);
   background: var(--danger-weak);
@@ -592,6 +595,16 @@ pre.code { background: var(--surface-2); padding: var(--space-3); overflow: auto
     <h2 id="editorTitle"></h2>
     <span id="editorDirty" class="badge off" hidden data-i18n="editor_unsaved"></span>
     <span class="spacer"></span>
+    <span id="editorTemplateWrap" class="editor-template">
+      <label for="editorTemplate" data-i18n="editor_template_label"></label>
+      <select id="editorTemplate">
+        <option value="" selected hidden></option>
+        <option value="read" data-i18n="template_read"></option>
+        <option value="write" data-i18n="template_write"></option>
+        <option value="visible" data-i18n="template_visible"></option>
+        <option value="spa" data-i18n="template_spa"></option>
+      </select>
+    </span>
     <button id="exportScript" data-i18n="editor_export"></button>
     <button id="saveScript" class="primary" data-i18n="editor_save"></button>
   </div>
@@ -608,6 +621,7 @@ pre.code { background: var(--surface-2); padding: var(--space-3); overflow: auto
     </div>
   </div>
   <p id="editorError" class="hint warn" hidden></p>
+  <div id="editorWarnings" class="hint warn" hidden></div>
   <div id="editorHost" class="editor"></div>
 </div>
 

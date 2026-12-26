@@ -4,7 +4,8 @@
 //
 // 1.0.0 之前不做旧数据迁移：老版本以 name 为键、没有 id 记录，读到就整块清空，
 // 由用户重新安装。宁可让人重装一遍，也不背一段只服务于开发期的迁移代码。
-import { parseScript } from '@agentscript/core';
+import { scriptWarnings } from '@agentscript/core';
+import { parseAndCheck } from './script-check.js';
 
 const KEY = 'scripts';
 const LEGACY_RESET_KEY = 'legacyResetAt';
@@ -32,9 +33,9 @@ export class ScriptStore {
     return (await this.list()).find((s) => s.id === id) ?? null;
   }
 
-  // 解析并生成批准卡片数据；不入库。
+  // 解析并生成批准卡片数据；不入库。语法/入口形态错误在这里拦住（带错不能批准）。
   prepare(source) {
-    const cap = parseScript(source);
+    const cap = parseAndCheck(source);
     return {
       id: cap.id,
       namespace: cap.namespace,
@@ -49,6 +50,7 @@ export class ScriptStore {
       visible: cap.visible,
       contract: cap.contract,
       source,
+      warnings: scriptWarnings(source, cap),
     };
   }
 
@@ -58,8 +60,10 @@ export class ScriptStore {
   async install(prepared, { enabled } = {}) {
     const { [KEY]: scripts = {} } = await this.storage.get([KEY]);
     const replacing = prepared.id in scripts;
+    // 警告是给批准卡片/编辑器看的提示，不写进脚本库记录（避免陈旧提示随版本残留）
+    const { warnings: _warnings, ...record } = prepared;
     scripts[prepared.id] = {
-      ...prepared,
+      ...record,
       enabled: enabled ?? scripts[prepared.id]?.enabled ?? true,
       installedAt: new Date().toISOString(),
     };

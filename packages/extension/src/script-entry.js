@@ -1,9 +1,10 @@
 // 解析单个脚本源码为批准列表/配置包条目。单个坏脚本只标记自己，不拖垮整批。
-import { parseScript } from '@agentscript/core';
+import { scriptWarnings } from '@agentscript/core';
+import { parseAndCheck } from './script-check.js';
 
 export function parseScriptEntry(source, meta = {}) {
   try {
-    const cap = parseScript(source);
+    const cap = parseAndCheck(source);
     return {
       ...meta,
       source,
@@ -19,6 +20,7 @@ export function parseScriptEntry(source, meta = {}) {
       timeoutSeconds: cap.timeoutSeconds,
       visible: cap.visible,
       contract: cap.contract,
+      warnings: scriptWarnings(source, cap),
       error: null,
     };
   } catch (e) {

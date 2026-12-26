@@ -315,5 +315,27 @@
   "err_host_stopping": { "message": "The host is stopping; this call did not run and can be retried safely" },
   "err_system": { "message": "Internal host error" },
   "err_unauthorized": { "message": "Unauthenticated connection" },
-  "err_unknown_message": { "message": "Unrecognised message" }
+  "err_unknown_message": { "message": "Unrecognised message" },
+
+  "err_js_syntax": { "message": "The script body is not valid JavaScript; fix the syntax error at the reported line" },
+  "err_js_entry_shape": { "message": "The script body must be async (params) => {...} or an ({ assertCompatible, run }) object" },
+  "err_url_not_matched": { "message": "The target URL matches no @match, or falls inside @exclude" },
+  "warn_description": { "message": "@description is missing or too short, so an Agent cannot tell what the capability does" },
+  "warn_no_assert_compatible": { "message": "No assertCompatible: a site redesign will run run() instead of returning PAGE_INCOMPATIBLE" },
+  "warn_undeclared_write_method": { "message": "The script body uses a write method that is not declared in @methods" },
+  "warn_undeclared_param_ref": { "message": "The script body references a param not declared in @schema" },
+  "warn_unused_param": { "message": "@schema declares params that the script does not use" },
+  "warn_methods_unused": { "message": "@methods is declared but the script body makes no network call" },
+
+  "editor_template_label": { "message": "Template" },
+  "template_read": { "message": "read · read-only DOM" },
+  "template_write": { "message": "write · write action with confirmation" },
+  "template_visible": { "message": "visible · visible-page wait" },
+  "template_spa": { "message": "spa · async render polling" },
+  "editor_warnings_title": { "message": "Heuristic warnings ({count}, saving is not blocked):" },
+  "editor_template_replace_text": { "message": "Switching the template replaces the editor content; unsaved changes will be lost." },
+  "editor_template_replace_label": { "message": "Replace the current content with the selected template" },
+  "editor_template_replace_yes": { "message": "Replace" },
+  "approval_warnings_title": { "message": "Heuristic warnings ({count}, approval is not blocked):" },
+  "line_at": { "message": "line {line}" }
 }

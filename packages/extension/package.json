@@ -17,6 +17,7 @@
   "dependencies": {
     "@agentscript/core": "^0.7.5",
     "@codemirror/lang-javascript": "^6.2.5",
+    "acorn": "^8.19.2",
     "codemirror": "^6.0.2",
     "ws": "^8.18.0"
   }

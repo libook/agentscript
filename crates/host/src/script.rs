@@ -686,6 +686,13 @@ fn wildcard_path_matches(pattern: &str, text: &str) -> bool {
     pi == p.len()
 }
 
+pub fn is_http_url(url: &str) -> bool {
+    match parse_url_like_js(url) {
+        Some(u) => u.scheme == "http" || u.scheme == "https",
+        None => false,
+    }
+}
+
 pub fn url_matches_pattern(url: &str, pattern: &str) -> bool {
     let Some(u) = parse_url_like_js(url) else { return false };
     let Some(caps) = match_pattern_re().captures(pattern) else { return false };

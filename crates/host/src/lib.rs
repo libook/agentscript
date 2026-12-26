@@ -6,5 +6,7 @@ pub mod protocol;
 pub mod script;
 pub mod skill;
 pub mod state;
+pub mod templates;
 pub mod upgrade;
 pub mod util;
+pub mod warnings;

@@ -62,6 +62,10 @@ fn cli_cap() -> Value {
 }
 
 fn run_cli_sync(args: &[String], env: &CliEnv) -> CliResult {
+    run_cli_with_cwd(args, env, None)
+}
+
+fn run_cli_with_cwd(args: &[String], env: &CliEnv, cwd: Option<&Path>) -> CliResult {
     let mut command = Command::new(env!("CARGO_BIN_EXE_agentscript"));
     command
         .args(args)
@@ -70,6 +74,9 @@ fn run_cli_sync(args: &[String], env: &CliEnv) -> CliResult {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if let Some(dir) = cwd {
+        command.current_dir(dir);
+    }
     let mut child = command.spawn().expect("启动 CLI 失败");
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
@@ -113,6 +120,15 @@ fn spawn_cli(args: &[&str], env: &CliEnv) -> tokio::task::JoinHandle<CliResult> 
     let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
     let env = env.clone();
     tokio::spawn(async move { cli_owned(args, env).await })
+}
+
+async fn cli_in(args: &[&str], env: &CliEnv, cwd: &Path) -> CliResult {
+    let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+    let env = env.clone();
+    let cwd = cwd.to_path_buf();
+    tokio::task::spawn_blocking(move || run_cli_with_cwd(&args, &env, Some(&cwd)))
+        .await
+        .expect("CLI 任务失败")
 }
 
 fn token_from_pair_url(url: &str) -> String {
@@ -238,6 +254,193 @@ async fn validate_reports_parse_errors_without_starting_host() {
     assert_eq!(ok.stderr, "");
     let _ = fs::remove_dir_all(&state_dir);
     let _ = fs::remove_dir_all(&scripts);
+}
+
+#[tokio::test]
+async fn new_generates_templates_that_validate_and_never_overwrite() {
+    let state_dir = temp_dir("agentscript-new-state");
+    let work = temp_dir("agentscript-new-work");
+    let env = CliEnv::new(state_dir.clone(), free_port());
+
+    // 四个模板都能直接生成并通过 validate：单 JSON 输出、stderr 干净、无警告、占位有标注
+    for template in ["read", "write", "visible", "spa"] {
+        let name = format!("demo-{template}");
+        let created = cli_in(&["new", &name, "--template", template], &env, &work).await;
+        assert_eq!(created.code, 0, "{template}: {}", created.json);
+        assert_eq!(created.stderr, "", "CLI 不应向 stderr 输出任何内容");
+        assert_eq!(created.json["ok"], true);
+        assert_eq!(created.json["result"]["template"], template);
+        assert_eq!(created.json["result"]["name"], name);
+        assert_eq!(created.json["result"]["namespace"], Value::Null);
+        assert_eq!(created.json["result"]["id"], format!("/{name}"));
+        assert_eq!(created.json["result"]["matches"], json!(["https://example.com/*"]));
+        assert_eq!(created.json["result"]["entry"], "https://example.com/page");
+        assert_eq!(created.json["result"]["warnings"], json!([]));
+        assert_eq!(created.json["result"]["file"], format!("{name}.agent.js"));
+
+        let path = work.join(format!("{name}.agent.js"));
+        let source = fs::read_to_string(&path).expect("生成的文件应存在");
+        assert!(source.contains("未设置 @namespace"), "{template} 缺少占位提示");
+        assert!(source.contains("未指定 --match"), "{template} 缺少占位提示");
+        assert!(source.contains("未指定 --entry"), "{template} 缺少占位提示");
+
+        let validated = cli(&["validate", path.to_str().unwrap()], &env).await;
+        assert_eq!(validated.code, 0, "{template}: {}", validated.json);
+        assert_eq!(validated.json["ok"], true);
+        assert_eq!(validated.json["result"]["warnings"], json!([]));
+        assert!(
+            !validated.json["result"].as_object().unwrap().contains_key("urlCheck"),
+            "未传 --url 时不应有 urlCheck"
+        );
+    }
+
+    // 默认模板是 read
+    let default_read = cli_in(&["new", "default-demo"], &env, &work).await;
+    assert_eq!(default_read.code, 0, "{}", default_read.json);
+    assert_eq!(default_read.json["result"]["template"], "read");
+
+    // 显式参数：namespace / match / entry 占位参数会进入 schema 的 required，且不再写占位提示
+    let custom = cli_in(
+        &[
+            "new",
+            "notes-save",
+            "--template",
+            "write",
+            "--namespace",
+            "demo",
+            "--match",
+            "http://127.0.0.1:8787/notes/*",
+            "--entry",
+            "http://127.0.0.1:8787/notes/{{id}}",
+        ],
+        &env,
+        &work,
+    )
+    .await;
+    assert_eq!(custom.code, 0, "{}", custom.json);
+    assert_eq!(custom.json["result"]["id"], "demo/notes-save");
+    assert_eq!(custom.json["result"]["namespace"], "demo");
+    assert_eq!(custom.json["result"]["matches"], json!(["http://127.0.0.1:8787/notes/*"]));
+    assert_eq!(custom.json["result"]["entry"], "http://127.0.0.1:8787/notes/{{id}}");
+    assert_eq!(custom.json["result"]["warnings"], json!([]));
+    let custom_path = work.join("notes-save.agent.js");
+    let custom_source = fs::read_to_string(&custom_path).expect("自定义模板文件应存在");
+    assert!(!custom_source.contains("未指定 --match"));
+    assert!(!custom_source.contains("未设置 @namespace"));
+    let custom_validated = cli(&["validate", custom_path.to_str().unwrap()], &env).await;
+    assert_eq!(custom_validated.code, 0, "{}", custom_validated.json);
+    assert_eq!(
+        custom_validated.json["result"]["contract"]["params"]["required"],
+        json!(["id"])
+    );
+
+    // 已存在不覆盖：退出 2，文件内容保持不变
+    let again = cli_in(&["new", "notes-save", "--template", "read"], &env, &work).await;
+    assert_eq!(again.code, 2, "{}", again.json);
+    assert_eq!(again.json["error"]["code"], "SYSTEM");
+    assert_eq!(fs::read_to_string(&custom_path).unwrap(), custom_source);
+
+    // 未知模板与非法脚本名都是参数错误（退出 1），且不落文件
+    let bad_template = cli_in(&["new", "whatever", "--template", "nope"], &env, &work).await;
+    assert_eq!(bad_template.code, 1, "{}", bad_template.json);
+    assert_eq!(bad_template.json["error"]["code"], "INVALID_PARAMS");
+    assert!(!work.join("whatever.agent.js").exists());
+    let traversal = cli_in(&["new", "../escape"], &env, &work).await;
+    assert_eq!(traversal.code, 1, "{}", traversal.json);
+    assert_eq!(traversal.json["error"]["code"], "INVALID_PARAMS");
+    assert!(!work.parent().unwrap().join("escape.agent.js").exists());
+    let spaced = cli_in(&["new", "has space"], &env, &work).await;
+    assert_eq!(spaced.code, 1, "{}", spaced.json);
+    assert_eq!(spaced.json["error"]["code"], "INVALID_PARAMS");
+    let no_name = cli_in(&["new"], &env, &work).await;
+    assert_eq!(no_name.code, 2, "{}", no_name.json);
+
+    // 脚手架只是写当前目录：不该拉起宿主
+    assert!(!state_dir.join("daemon.pid").exists(), "new 不得拉起宿主");
+    let _ = fs::remove_dir_all(&state_dir);
+    let _ = fs::remove_dir_all(&work);
+}
+
+#[tokio::test]
+async fn validate_url_reports_match_exclude_and_invalid_params() {
+    let state_dir = temp_dir("agentscript-validate-url-state");
+    let work = temp_dir("agentscript-validate-url-work");
+    let env = CliEnv::new(state_dir.clone(), free_port());
+
+    // 带 @match + @exclude 的脚本
+    let excluded_file = work.join("excluded.agent.js");
+    fs::write(
+        &excluded_file,
+        [
+            "// ==AgentScript==",
+            "// @name        excluded-demo",
+            "// @description 验证 url 命中与 exclude 排除规则的脚本",
+            "// @version     1.0.0",
+            "// @match       https://example.com/*",
+            "// @exclude     https://example.com/private/*",
+            "// @entry       https://example.com/page",
+            "// ==/AgentScript==",
+            "/* @schema",
+            "{",
+            "  \"params\": { \"type\": \"object\", \"properties\": {}, \"required\": [], \"additionalProperties\": false },",
+            "  \"returns\": null",
+            "}",
+            "*/",
+            "({ assertCompatible() { return true; }, async run() { return { ok: true }; } })",
+        ]
+        .join("\n"),
+    )
+    .unwrap();
+    let file = excluded_file.to_str().unwrap();
+
+    // 命中：退出 0，urlCheck 标出命中的模式和未排除
+    let hit = cli(&["validate", file, "--url", "https://example.com/page/1"], &env).await;
+    assert_eq!(hit.code, 0, "{}", hit.json);
+    assert_eq!(
+        hit.json["result"]["urlCheck"],
+        json!({
+            "url": "https://example.com/page/1",
+            "matched": true,
+            "matchedPattern": "https://example.com/*",
+            "excluded": false,
+        })
+    );
+    assert!(hit.json["result"]["warnings"].is_array());
+
+    // 未命中任何 @match：URL_NOT_MATCHED，退出 1，带可据以修改模式的细节
+    let miss = cli(&["validate", file, "--url", "https://other.test/page/1"], &env).await;
+    assert_eq!(miss.code, 1, "{}", miss.json);
+    assert_eq!(miss.json["ok"], false);
+    assert_eq!(miss.json["error"]["code"], "URL_NOT_MATCHED");
+    assert_eq!(miss.json["error"]["url"], "https://other.test/page/1");
+    assert_eq!(miss.json["error"]["matchedPattern"], Value::Null);
+    assert_eq!(miss.json["error"]["excludedPattern"], Value::Null);
+    assert_eq!(miss.json["error"]["matchPatterns"], json!(["https://example.com/*"]));
+    assert_eq!(miss.json["error"]["excludePatterns"], json!(["https://example.com/private/*"]));
+    assert!(miss.json["error"]["message"].as_str().unwrap().contains("未命中"));
+
+    // 命中 @match 但被 @exclude 排除：同样是 URL_NOT_MATCHED，并给出两个模式
+    let excluded = cli(&["validate", file, "--url", "https://example.com/private/secret"], &env).await;
+    assert_eq!(excluded.code, 1, "{}", excluded.json);
+    assert_eq!(excluded.json["error"]["code"], "URL_NOT_MATCHED");
+    assert_eq!(excluded.json["error"]["matchedPattern"], "https://example.com/*");
+    assert_eq!(excluded.json["error"]["excludedPattern"], "https://example.com/private/*");
+    assert!(excluded.json["error"]["message"].as_str().unwrap().contains("@exclude"));
+
+    // 非法 URL / 缺值都是参数错误（退出 1），不是 URL_NOT_MATCHED
+    for bad in ["not-a-url", "ftp://example.com/x", "https://"] {
+        let res = cli(&["validate", file, "--url", bad], &env).await;
+        assert_eq!(res.code, 1, "{bad}: {}", res.json);
+        assert_eq!(res.json["error"]["code"], "INVALID_PARAMS", "{bad}: {}", res.json);
+    }
+    let no_value = cli(&["validate", file, "--url"], &env).await;
+    assert_eq!(no_value.code, 1, "{}", no_value.json);
+    assert_eq!(no_value.json["error"]["code"], "INVALID_PARAMS");
+
+    // 只是读文件与比对模式：不拉起宿主
+    assert!(!state_dir.join("daemon.pid").exists(), "validate --url 不得拉起宿主");
+    let _ = fs::remove_dir_all(&state_dir);
+    let _ = fs::remove_dir_all(&work);
 }
 
 #[tokio::test]

@@ -3,7 +3,8 @@
 // 破坏性操作需要显式意图（ADR-0013）。
 import { ScriptStore } from './store.js';
 import { groupScripts, formatSubtitle } from './library.js';
-import { NEW_SCRIPT_SKELETON, isRename, exportFileName } from './editor.js';
+import { NEW_SCRIPT_SKELETON, templateSkeleton, isRename, exportFileName } from './editor.js';
+import { diagnoseScript } from './script-check.js';
 import { diffLines, toHunks, metaDiff, versionUnchanged } from './diff.js';
 import { buildPack, packFileName, parsePack, FORMAT_VERSION } from './config-pack.js';
 import { parseScriptFiles } from './file-import.js';
@@ -629,6 +630,31 @@ function showParseError(el, e) {
   el.hidden = false;
 }
 
+// 启发式警告列表（编辑器与批准卡片共用）。按码取本地化文案，原始 message 只作详情。
+function warnListNode(warnings) {
+  const ul = document.createElement('ul');
+  ul.className = 'warn-list';
+  for (const w of warnings) {
+    const li = document.createElement('li');
+    const { text, detail } = describeError(t, w.code, w.message);
+    const line = w.line ? `${t('line_at', { line: w.line })}: ` : '';
+    li.textContent = `${line}${text ?? detail}`;
+    li.title = detail;
+    ul.appendChild(li);
+  }
+  return ul;
+}
+
+function buildWarningsBlock(warnings, titleKey) {
+  const frag = document.createDocumentFragment();
+  const title = document.createElement('p');
+  title.className = 'hint warn';
+  title.textContent = t(titleKey, { count: warnings.length });
+  frag.appendChild(title);
+  frag.appendChild(warnListNode(warnings));
+  return frag;
+}
+
 // ---------- 批准卡片（模态）----------
 
 function openApproval() {
@@ -730,6 +756,8 @@ function buildAuditDetails(p) {
     warn.textContent = t('approval_visible_warn');
     frag.appendChild(warn);
   }
+
+  if (p.warnings?.length) frag.appendChild(buildWarningsBlock(p.warnings, 'approval_warnings_title'));
 
   const existing = scripts.find((s) => s.id === p.id);
   if (existing) frag.appendChild(buildDiffArea(existing, p));
@@ -1005,6 +1033,7 @@ function importRow(entry) {
     if (entry.excludes?.length) summaryParts.push(t('import_excludes_summary', { excludes: entry.excludes.join(', ') }));
     summaryLine.textContent = summaryParts.join(' · ');
     detail.appendChild(summaryLine);
+    if (entry.warnings?.length) detail.appendChild(buildWarningsBlock(entry.warnings, 'approval_warnings_title'));
     if (entry.duplicate) {
       const warn = document.createElement('p');
       warn.className = 'hint warn';
@@ -1539,6 +1568,8 @@ async function checkSetup() {
 
 // ---------- 编辑器（全屏）----------
 
+let editorDiagnosticTimer = null;
+
 function mountEditor(text) {
   if (!editorView) {
     editorView = new EditorView({
@@ -1546,12 +1577,42 @@ function mountEditor(text) {
       extensions: [
         basicSetup,
         javascript(),
-        EditorView.updateListener.of((update) => { if (update.docChanged) syncEditorDirty(); }),
+        EditorView.updateListener.of((update) => {
+          if (update.docChanged) {
+            syncEditorDirty();
+            scheduleEditorDiagnostics();
+          }
+        }),
       ],
       parent: $('editorHost'),
     });
   } else {
     editorView.dispatch({ changes: { from: 0, to: editorView.state.doc.length, insert: text } });
+  }
+}
+
+function scheduleEditorDiagnostics() {
+  clearTimeout(editorDiagnosticTimer);
+  editorDiagnosticTimer = setTimeout(renderEditorDiagnostics, 250);
+}
+
+// 编辑器实时显示与宿主 validate / 批准卡片同一套错误码与启发式警告。
+function renderEditorDiagnostics() {
+  if (!editorView) return;
+  const source = editorView.state.doc.toString();
+  const diag = diagnoseScript(source);
+  if (diag.errors.length) {
+    showParseError($('editorError'), diag.errors[0]);
+  } else {
+    $('editorError').hidden = true;
+  }
+  const host = $('editorWarnings');
+  host.textContent = '';
+  if (diag.warnings.length) {
+    host.appendChild(buildWarningsBlock(diag.warnings, 'editor_warnings_title'));
+    host.hidden = false;
+  } else {
+    host.hidden = true;
   }
 }
 
@@ -1603,14 +1664,43 @@ function openEditor({ id, source }) {
   $('editorTitle').textContent = editingId ? t('editor_title_edit', { id: editingId }) : t('editor_title_new');
   $('editorHint').textContent = t('editor_hint');
   $('editorError').hidden = true;
+  $('editorWarnings').hidden = true;
+  // 新建脚本可选模板（与 `agentscript new` 同一套模板）；编辑已有脚本时不显示模板选择
+  $('editorTemplateWrap').hidden = Boolean(editingId);
+  $('editorTemplate').value = editingId ? '' : 'read';
   closeEditorConfirm();
   mountEditor(source);
   syncEditorDirty();
+  renderEditorDiagnostics();
   openOverlay($('editorOverlay'), { focus: '.cm-content', onEscape: closeEditor });
   requestAnimationFrame(syncEditorDirty);
 }
 
 $('newScript').addEventListener('click', () => openEditor({ source: NEW_SCRIPT_SKELETON }));
+
+function applyEditorTemplate(template) {
+  if (!editorView) return;
+  const source = templateSkeleton(template);
+  editorView.dispatch({ changes: { from: 0, to: editorView.state.doc.length, insert: source } });
+  syncEditorDirty();
+  renderEditorDiagnostics();
+}
+
+$('editorTemplate').addEventListener('change', () => {
+  const template = $('editorTemplate').value;
+  if (!template || editingId) return;
+  const apply = () => applyEditorTemplate(template);
+  if (editorDirty()) {
+    askInEditor({
+      text: t('editor_template_replace_text'),
+      label: t('editor_template_replace_label'),
+      yes: t('editor_template_replace_yes'),
+      action: apply,
+    });
+    return;
+  }
+  apply();
+});
 
 function closeEditor() {
   if (editorDirty()) {
