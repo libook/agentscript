@@ -6,6 +6,7 @@ import { RESULT_LIMIT_BYTES, INVOCATION_CANCELLED_RUNNING_MESSAGE } from './prot
 import { ObservationLog } from './envelope.js';
 import { Redactor, redactText, redactHtml, redactUrl } from './redact.js';
 import { DebugSnapshotStore, mapStackTrace, MAX_DEBUG_PAGE_HTML_CHARS, MAX_STACK_FRAMES, MAX_DEBUG_CONSOLE_ENTRIES, MAX_DEBUG_SELECTOR_MISSES } from './debug.js';
+import { buildRequestObservation, NETWORK_COVERAGE, NETWORK_GAPS, MAX_DEBUG_REQUESTS } from './net-summary.js';
 
 // 加载轮询间隔。判定"稳定"需要连续两次读到同一 URL，故实际比页面就绪多花一个间隔。
 const LOAD_POLL_MS = 50;
@@ -218,9 +219,16 @@ export class ExecutionEngine {
       browser: this.browser,
       origin: null,
       startedAt: new Date(receivedAt).toISOString(),
-      layers: ['page', 'runtime'],
-      coverage: ['page.renderedHtml', 'runtime.stages', 'runtime.errors', 'runtime.console', 'runtime.selectorMisses'],
-      gaps: ['request'],
+      layers: ['page', 'request', 'runtime'],
+      coverage: [
+        'page.renderedHtml',
+        ...NETWORK_COVERAGE,
+        'runtime.stages',
+        'runtime.errors',
+        'runtime.console',
+        'runtime.selectorMisses',
+      ],
+      gaps: [...NETWORK_GAPS],
     });
     return {
       capability,
@@ -234,6 +242,8 @@ export class ExecutionEngine {
       pageStages: [],
       consoleEntries: [],
       selectorMisses: [],
+      netEntries: [],
+      netTruncated: false,
       page: null,
       bodyLine: null,
       bodySourceLine: null,
@@ -310,6 +320,13 @@ export class ExecutionEngine {
         stage: info.error.phase ?? null,
       });
     }
+    if (Array.isArray(info.net)) {
+      for (const r of info.net.slice(0, MAX_DEBUG_REQUESTS)) {
+        if (r && typeof r === 'object') dbg.netEntries.push(r);
+      }
+      if (info.net.length > MAX_DEBUG_REQUESTS) dbg.netTruncated = true;
+    }
+    if (info.netTruncated === true) dbg.netTruncated = true;
     if (info.page && typeof info.page === 'object') {
       dbg.page = {
         url: String(info.page.url ?? ''),
@@ -421,8 +438,16 @@ export class ExecutionEngine {
           visibilityState: dbg.page.visibilityState,
           html: redactHtml(rawHtml, redactor),
         });
-      } else if (!log.meta.gaps.includes('page')) {
-        log.meta.gaps.push('page');
+      } else {
+        if (!log.meta.gaps.includes('page')) log.meta.gaps.push('page');
+      }
+      // 脚本自身 fetch/XHR/WS/ES 的网络摘要（P1.3）：与页面/console 共用同一个 Redactor 会话
+      for (const raw of dbg.netEntries) {
+        const obs = buildRequestObservation(raw, { redactor, defaultOrigin: log.meta.origin });
+        log.addRequest(obs.timeline, obs.detail);
+      }
+      if (dbg.netTruncated && !log.meta.gaps.includes('request.truncated')) {
+        log.meta.gaps.push('request.truncated');
       }
       const envelope = log.finish(new Date(this.now()).toISOString());
       const details = log.exportDetails();
@@ -472,7 +497,7 @@ export class ExecutionEngine {
 ${debug ? this.debugPageHelpers() : ''}  try {
     ${this.navigationGuard(parsed.matches, parsed.excludes)}
     __agsRestoreNet = ${this.networkGuard(parsed.methods)};
-${debug ? `    __agsDbg.beginPhase('entry');\n` : ''}    const __agsDescribe = (v) => {
+${debug ? `    __agsDbg.instrumentNetwork();\n    __agsDbg.beginPhase('entry');\n` : ''}    const __agsDescribe = (v) => {
       if (v === undefined) return 'undefined';
       if (v === null) return 'null';
       const t = typeof v;
@@ -528,9 +553,9 @@ ${debug ? `    __agsDbg.beginPhase('run');\n` : ''}    const __agsValue = await 
     const __agsErrorText = e && typeof e.message === 'string' ? e.message : String(e);
     __agsEnvelope = { __agsEnvelope: 'error', error: __agsErrorText };
 ${debug ? `    __agsDbg.captureError(e);\n` : ''}  } finally {
-    // 还原页面内被替换的请求入口：每页独立执行，恢复是为了不污染脚本前后同世界的环境
+${debug ? `    try { __agsDbg.flush(); } catch (__agsDbgFlushErr) {}\n    try { await __agsDbg.finishNetwork(); } catch (__agsDbgNetErr) {}\n    try { __agsDbg.restore(); } catch (__agsDbgRestoreErr) {}\n` : ''}    // 还原页面内被替换的请求入口：每页独立执行，恢复是为了不污染脚本前后同世界的环境
     try { __agsRestoreNet(); } catch (__agsRestoreNetErr) {}
-${debug ? `    try { __agsDbg.flush(); } catch (__agsDbgFlushErr) {}\n    try { __agsDbg.restore(); } catch (__agsDbgRestoreErr) {}\n    if (__agsEnvelope && __agsEnvelope.__agsEnvelope === 'error' && __agsDbg.error) {\n      __agsEnvelope.errorInfo = {\n        name: __agsDbg.error.name,\n        message: __agsDbg.error.message,\n        stack: __agsDbg.error.stack,\n        phase: __agsDbg.error.phase\n      };\n    }\n    __agsDbg.capturePage();\n    if (__agsEnvelope) __agsEnvelope.__agsDebug = __agsDbg.snapshot();\n` : ''}  }
+${debug ? `    if (__agsEnvelope && __agsEnvelope.__agsEnvelope === 'error' && __agsDbg.error) {\n      __agsEnvelope.errorInfo = {\n        name: __agsDbg.error.name,\n        message: __agsDbg.error.message,\n        stack: __agsDbg.error.stack,\n        phase: __agsDbg.error.phase\n      };\n    }\n    __agsDbg.capturePage();\n    if (__agsEnvelope) __agsEnvelope.__agsDebug = __agsDbg.snapshot();\n` : ''}  }
   return __agsEnvelope;
 })()`;
     return { code: head + body + tail, bodyLine, bodySourceLine, bodyLineCount };
@@ -546,6 +571,9 @@ ${debug ? `    try { __agsDbg.flush(); } catch (__agsDbgFlushErr) {}\n    try { 
       stages: [],
       console: [],
       selectorMisses: [],
+      net: [],
+      _pending: [],
+      _netDropped: false,
       error: null,
       page: null,
       _restoreFns: [],
@@ -606,6 +634,423 @@ ${debug ? `    try { __agsDbg.flush(); } catch (__agsDbgFlushErr) {}\n    try { 
           };
         } catch (e) {}
       },
+      byteLength: function (text) {
+        try {
+          if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(String(text == null ? '' : text)).length;
+          return unescape(encodeURIComponent(String(text == null ? '' : text))).length;
+        } catch (e) { return String(text == null ? '' : text).length; }
+      },
+      clipText: function (text, max) {
+        var s = String(text == null ? '' : text);
+        return s.length <= max ? s : s.slice(0, max) + '…';
+      },
+      captureHeaders: function (headers) {
+        var out = {};
+        try {
+          if (!headers) return out;
+          if (typeof headers.forEach === 'function' && typeof headers.get === 'function') {
+            headers.forEach(function (value, name) { out[String(name).toLowerCase()] = String(value); });
+          } else if (Object.prototype.toString.call(headers) === '[object Array]') {
+            for (var i = 0; i < headers.length; i++) {
+              var pair = headers[i];
+              if (pair && pair.length >= 2) out[String(pair[0]).toLowerCase()] = String(pair[1]);
+            }
+          } else if (typeof headers === 'object') {
+            for (var k in headers) {
+              if (Object.prototype.hasOwnProperty.call(headers, k)) {
+                var v = headers[k];
+                out[String(k).toLowerCase()] = Object.prototype.toString.call(v) === '[object Array]' ? v.join(', ') : String(v);
+              }
+            }
+          }
+        } catch (e) {}
+        return out;
+      },
+      resolveNetUrl: function (raw) {
+        try {
+          var base = typeof location !== 'undefined' && location && location.href ? String(location.href) : undefined;
+          return new URL(String(raw), base);
+        } catch (e) { return null; }
+      },
+      isSameOriginUrl: function (u) {
+        try {
+          if (!u) return false;
+          var p = String(u.protocol || '').toLowerCase();
+          if (p !== 'http:' && p !== 'https:') return false;
+          if (typeof location === 'undefined' || !location) return false;
+          var lp = String(location.protocol || '').toLowerCase();
+          if (p !== lp) return false;
+          if (String(u.hostname || '').toLowerCase() !== String(location.hostname || '').toLowerCase()) return false;
+          var def = function (proto) { return proto === 'http:' ? '80' : '443'; };
+          var up = u.port ? String(u.port) : def(p);
+          var lport = location.port ? String(location.port) : def(lp);
+          return up === lport;
+        } catch (e) { return false; }
+      },
+      newNetEntry: function (api, method, rawUrl, startedAt) {
+        var u = this.resolveNetUrl(rawUrl);
+        return {
+          api: api,
+          method: String(method == null || method === '' ? 'GET' : method).trim().toUpperCase() || 'GET',
+          url: u ? u.href : String(rawUrl == null ? '' : rawUrl),
+          sameOrigin: this.isSameOriginUrl(u),
+          startedAt: startedAt || Date.now(),
+          durationMs: null,
+          status: null,
+          requestHeaders: {},
+          requestBody: null,
+          responseHeaders: {},
+          responseBody: null,
+          redirected: false,
+          finalUrl: null,
+          error: null,
+          coverage: { requestBody: 'none', responseBody: 'pending' }
+        };
+      },
+      describeRequestBodyForNet: function (body, contentType) {
+        try {
+          if (body == null) return null;
+          if (typeof body === 'string') {
+            if (this.byteLength(body) > 262144) return { kind: 'too-large', bytes: this.byteLength(body) };
+            return { kind: 'text', text: body, contentType: '' };
+          }
+          if (typeof URLSearchParams !== 'undefined' && body instanceof URLSearchParams) {
+            var s = body.toString();
+            var sb = this.byteLength(s);
+            if (sb > 262144) return { kind: 'too-large', bytes: sb };
+            return { kind: 'text', text: s, contentType: 'application/x-www-form-urlencoded' };
+          }
+          if (typeof FormData !== 'undefined' && body instanceof FormData) {
+            var entries = [];
+            try {
+              body.forEach(function (value, key) {
+                if (entries.length >= 100) return;
+                if (typeof value === 'string') {
+                  entries.push([String(key), value.length > 8192 ? value.slice(0, 8192) + '…' : value]);
+                } else {
+                  entries.push([String(key), { __file: true, size: Number(value && value.size) || 0, type: value && value.type ? String(value.type) : '' }]);
+                }
+              });
+            } catch (e) {}
+            return { kind: 'form-data', entries: entries, contentType: '' };
+          }
+          if (typeof Blob !== 'undefined' && body instanceof Blob) {
+            return { kind: 'binary', bytes: Number(body.size) || 0, contentType: body.type ? String(body.type) : '' };
+          }
+          if (typeof ArrayBuffer !== 'undefined' && (body instanceof ArrayBuffer || (typeof ArrayBuffer.isView === 'function' && ArrayBuffer.isView(body)))) {
+            return { kind: 'binary', bytes: Number(body.byteLength) || 0, contentType: '' };
+          }
+          if (typeof ReadableStream !== 'undefined' && body instanceof ReadableStream) {
+            return { kind: 'stream', contentType: '' };
+          }
+          return { kind: 'text', text: this.clipText(String(body), 65536), contentType: '' };
+        } catch (e) { return null; }
+      },
+      describeResponseTextForNet: function (text, contentType) {
+        try {
+          var s = String(text == null ? '' : text);
+          var bytes = this.byteLength(s);
+          var ct = String(contentType || '');
+          if (bytes > 262144) return { kind: 'too-large', bytes: bytes, contentType: ct };
+          var norm = ct.split(';')[0].trim().toLowerCase();
+          var looksJson = /^\\s*[{[]/.test(s);
+          if (norm.indexOf('json') !== -1 || (!norm && looksJson)) {
+            return { kind: 'response-text', text: s, contentType: ct, bytes: bytes };
+          }
+          return { kind: 'response-summary', contentType: ct, bytes: bytes };
+        } catch (e) { return null; }
+      },
+      onFetchError: function (entry, err) {
+        entry.durationMs = Date.now() - entry.startedAt;
+        entry.status = null;
+        entry.coverage.responseBody = 'error';
+        entry.error = {
+          name: err && err.name ? String(err.name) : 'Error',
+          message: err && typeof err.message === 'string' ? err.message : String(err)
+        };
+      },
+      onFetchResponse: function (entry, res) {
+        entry.durationMs = Date.now() - entry.startedAt;
+        if (!res || typeof res !== 'object') { entry.coverage.responseBody = 'unavailable'; return; }
+        try { entry.status = Number(res.status) || 0; } catch (e) { entry.status = 0; }
+        try { entry.responseHeaders = this.captureHeaders(res.headers); } catch (e) {}
+        try {
+          if (res.redirected) {
+            entry.redirected = true;
+            if (res.url && String(res.url) !== entry.url) entry.finalUrl = String(res.url);
+          }
+        } catch (e) {}
+        var ct = (entry.responseHeaders && entry.responseHeaders['content-type']) || '';
+        var lenHeader = entry.responseHeaders && entry.responseHeaders['content-length'];
+        var len = lenHeader && /^\\d+$/.test(String(lenHeader).trim()) ? Number(lenHeader) : null;
+        if (res.type === 'opaque' || res.type === 'opaqueredirect') {
+          entry.coverage.responseBody = 'opaque';
+          return;
+        }
+        if (len != null && len > 262144) {
+          entry.responseBody = { kind: 'too-large', bytes: len, contentType: ct };
+          entry.coverage.responseBody = 'too-large';
+          return;
+        }
+        var normCt = String(ct || '').split(';')[0].trim().toLowerCase();
+        var textual = !normCt || normCt.indexOf('json') !== -1 || normCt.indexOf('text/') === 0
+          || normCt.indexOf('xml') !== -1 || normCt.indexOf('javascript') !== -1
+          || normCt.indexOf('x-www-form-urlencoded') !== -1;
+        if (!textual) {
+          entry.responseBody = { kind: 'binary', bytes: len || 0, contentType: ct };
+          entry.coverage.responseBody = 'summary';
+          return;
+        }
+        var reader = null;
+        try { reader = typeof res.clone === 'function' ? res.clone() : null; } catch (e) { reader = null; }
+        if (!reader || typeof reader.text !== 'function') {
+          entry.coverage.responseBody = 'unavailable';
+          return;
+        }
+        var dbg = this;
+        var p = reader.text().then(function (text) {
+          entry.responseBody = dbg.describeResponseTextForNet(text, ct);
+          entry.coverage.responseBody = entry.responseBody ? entry.responseBody.kind : 'unavailable';
+        }, function () { entry.coverage.responseBody = 'unavailable'; });
+        this._pending.push(p);
+      },
+      onXhrError: function (entry, err) {
+        entry.durationMs = Date.now() - entry.startedAt;
+        entry.status = 0;
+        entry.coverage.responseBody = 'error';
+        entry.error = {
+          name: err && err.name ? String(err.name) : 'Error',
+          message: err && typeof err.message === 'string' ? err.message : String(err)
+        };
+      },
+      onXhrComplete: function (entry, xhr) {
+        entry.durationMs = Date.now() - entry.startedAt;
+        var status = 0;
+        try { status = Number(xhr.status) || 0; } catch (e) {}
+        entry.status = status;
+        var rawHeaders = '';
+        try { rawHeaders = xhr.getAllResponseHeaders ? String(xhr.getAllResponseHeaders() || '') : ''; } catch (e) {}
+        var headers = {};
+        try {
+          var lines = rawHeaders.split(/\\r?\\n/);
+          for (var i = 0; i < lines.length; i++) {
+            var line = lines[i];
+            if (!line) continue;
+            var idx = line.indexOf(':');
+            if (idx <= 0) continue;
+            var key = line.slice(0, idx).trim().toLowerCase();
+            var val = line.slice(idx + 1).trim();
+            headers[key] = headers[key] ? headers[key] + ', ' + val : val;
+          }
+        } catch (e) {}
+        entry.responseHeaders = headers;
+        try {
+          var responseUrl = xhr.responseURL ? String(xhr.responseURL) : '';
+          if (responseUrl && responseUrl !== entry.url) {
+            entry.redirected = true;
+            entry.finalUrl = responseUrl;
+          }
+        } catch (e) {}
+        if (status === 0) {
+          entry.coverage.responseBody = 'error';
+          return;
+        }
+        var ct = headers['content-type'] || '';
+        var type = '';
+        try { type = String(xhr.responseType || ''); } catch (e) {}
+        if (type === '' || type === 'text') {
+          var text = '';
+          try { text = xhr.responseText; } catch (e) {}
+          entry.responseBody = this.describeResponseTextForNet(text, ct);
+        } else if (type === 'json') {
+          try {
+            var j = xhr.response;
+            var jt = j === undefined || j === null ? '' : JSON.stringify(j);
+            entry.responseBody = this.describeResponseTextForNet(jt, ct || 'application/json');
+          } catch (e) { entry.responseBody = null; }
+        } else if (type === 'arraybuffer') {
+          var len = 0;
+          try { len = xhr.response ? Number(xhr.response.byteLength) || 0 : 0; } catch (e) {}
+          entry.responseBody = { kind: 'binary', bytes: len, contentType: ct };
+        } else if (type === 'blob') {
+          var blen = 0;
+          try { blen = xhr.response ? Number(xhr.response.size) || 0 : 0; } catch (e) {}
+          entry.responseBody = { kind: 'binary', bytes: blen, contentType: ct };
+        } else if (type === 'document') {
+          entry.responseBody = { kind: 'binary', bytes: 0, contentType: ct || 'text/html' };
+        } else {
+          entry.responseBody = null;
+        }
+        entry.coverage.responseBody = entry.responseBody ? entry.responseBody.kind : 'unavailable';
+      },
+      finishNetwork: function () {
+        try {
+          var pending = this._pending.slice();
+          if (!pending.length) return Promise.resolve();
+          return new Promise(function (resolve) {
+            var done = false;
+            var timer = null;
+            var finish = function () {
+              if (done) return;
+              done = true;
+              if (timer != null) clearTimeout(timer);
+              resolve();
+            };
+            timer = setTimeout(finish, 300);
+            var settled = Promise.all(pending.map(function (p) {
+              return p && typeof p.then === 'function' ? p.then(function () {}, function () {}) : null;
+            }));
+            settled.then(finish, finish);
+          });
+        } catch (e) { return Promise.resolve(); }
+      },
+      instrumentNetwork: function () {
+        var dbg = this;
+        var G = typeof globalThis !== 'undefined' ? globalThis : null;
+        if (!G) return;
+        // ---- fetch ----
+        if (typeof G.fetch === 'function') {
+          var origFetch = G.fetch;
+          var wrappedFetch = function fetch(input, init) {
+            var out = origFetch.apply(this, arguments);
+            try {
+              if (dbg.net.length >= 50) { dbg._netDropped = true; return out; }
+              var isReq = typeof Request !== 'undefined' && input instanceof Request;
+              var method = init && init.method ? init.method : (isReq && input.method ? input.method : 'GET');
+              var rawUrl = isReq ? input.url : input;
+              var entry = dbg.newNetEntry('fetch', method, rawUrl, Date.now());
+              var h1 = isReq && input.headers ? dbg.captureHeaders(input.headers) : {};
+              var h2 = init && init.headers ? dbg.captureHeaders(init.headers) : {};
+              for (var k in h1) if (Object.prototype.hasOwnProperty.call(h1, k)) entry.requestHeaders[k] = h1[k];
+              for (var k2 in h2) if (Object.prototype.hasOwnProperty.call(h2, k2)) entry.requestHeaders[k2] = h2[k2];
+              var contentType = entry.requestHeaders['content-type'] || '';
+              if (init && init.body != null) {
+                entry.requestBody = dbg.describeRequestBodyForNet(init.body, contentType);
+                entry.coverage.requestBody = entry.requestBody ? entry.requestBody.kind : 'none';
+              } else if (isReq && input.body != null) {
+                entry.requestBody = { kind: 'stream' };
+                entry.coverage.requestBody = 'stream';
+                try {
+                  var clonedReq = input.clone();
+                  if (clonedReq && typeof clonedReq.text === 'function') {
+                    dbg._pending.push(clonedReq.text().then(function (t) {
+                      var d = dbg.describeRequestBodyForNet(t, contentType);
+                      entry.requestBody = d;
+                      entry.coverage.requestBody = d ? d.kind : 'none';
+                    }, function () {}));
+                  }
+                } catch (eReq) {}
+              }
+              dbg.net.push(entry);
+              if (out && typeof out.then === 'function') {
+                out.then(function (res) {
+                  try { dbg.onFetchResponse(entry, res); } catch (e) {}
+                }, function (err) {
+                  try { dbg.onFetchError(entry, err); } catch (e) {}
+                });
+              } else {
+                entry.coverage.responseBody = 'none';
+              }
+            } catch (e) {}
+            return out;
+          };
+          G.fetch = wrappedFetch;
+          dbg._restoreFns.push(function () { G.fetch = origFetch; });
+        }
+        // ---- XMLHttpRequest ----
+        var XHR = G.XMLHttpRequest;
+        if (XHR && XHR.prototype && typeof XHR.prototype.open === 'function' && typeof XHR.prototype.send === 'function') {
+          var xhrProto = XHR.prototype;
+          var xhrStates = typeof WeakMap === 'function' ? new WeakMap() : null;
+          var stateKey = '__agsDbgNetState';
+          var getState = function (xhr) { return xhrStates ? xhrStates.get(xhr) : xhr[stateKey]; };
+          var setState = function (xhr, state) { if (xhrStates) xhrStates.set(xhr, state); else xhr[stateKey] = state; };
+          var origOpen = xhrProto.open;
+          xhrProto.open = function open(method, url) {
+            var out = origOpen.apply(this, arguments);
+            try {
+              setState(this, dbg.newNetEntry('xhr', method, url, Date.now()));
+            } catch (e) {}
+            return out;
+          };
+          dbg._restoreFns.push(function () { xhrProto.open = origOpen; });
+          if (typeof xhrProto.setRequestHeader === 'function') {
+            var origSetHeader = xhrProto.setRequestHeader;
+            xhrProto.setRequestHeader = function setRequestHeader(name, value) {
+              var out = origSetHeader.apply(this, arguments);
+              try {
+                var entry = getState(this);
+                if (entry) {
+                  var key = String(name).toLowerCase();
+                  var val = String(value);
+                  entry.requestHeaders[key] = entry.requestHeaders[key] ? entry.requestHeaders[key] + ', ' + val : val;
+                }
+              } catch (e) {}
+              return out;
+            };
+            dbg._restoreFns.push(function () { xhrProto.setRequestHeader = origSetHeader; });
+          }
+          var origSend = xhrProto.send;
+          xhrProto.send = function send(body) {
+            var entry = null;
+            try { entry = getState(this); } catch (e) {}
+            if (entry) {
+              try {
+                if (dbg.net.length >= 50) {
+                  dbg._netDropped = true;
+                  entry = null;
+                } else {
+                  entry.startedAt = Date.now();
+                  entry.requestBody = dbg.describeRequestBodyForNet(body, entry.requestHeaders['content-type'] || '');
+                  entry.coverage.requestBody = entry.requestBody ? entry.requestBody.kind : 'none';
+                  var xhr = this;
+                  var onEnd = function () {
+                    try { dbg.onXhrComplete(entry, xhr); } catch (e) {}
+                    try { xhr.removeEventListener('loadend', onEnd); } catch (e) {}
+                  };
+                  try { xhr.addEventListener('loadend', onEnd); } catch (e) {}
+                  dbg.net.push(entry);
+                }
+              } catch (e) { entry = null; }
+            }
+            try {
+              return origSend.apply(this, arguments);
+            } catch (err) {
+              if (entry) { try { dbg.onXhrError(entry, err); } catch (e) {} }
+              throw err;
+            }
+          };
+          dbg._restoreFns.push(function () { xhrProto.send = origSend; });
+        }
+        // ---- WebSocket / EventSource（尽力：只记录连接请求元数据）----
+        var wrapStream = function (name, api) {
+          var Orig = G[name];
+          if (typeof Orig !== 'function' || typeof Proxy !== 'function') return;
+          try {
+            var Wrapped = new Proxy(Orig, {
+              construct: function (target, args) {
+                var instance = Reflect.construct(target, args, target);
+                try {
+                  if (dbg.net.length >= 50) {
+                    dbg._netDropped = true;
+                  } else {
+                    var entry = dbg.newNetEntry(api, 'GET', args && args[0], Date.now());
+                    entry.coverage.requestBody = 'none';
+                    entry.coverage.responseBody = 'stream';
+                    entry.stream = true;
+                    dbg.net.push(entry);
+                  }
+                } catch (e) {}
+                return instance;
+              }
+            });
+            G[name] = Wrapped;
+            dbg._restoreFns.push(function () { G[name] = Orig; });
+          } catch (e) {}
+        };
+        wrapStream('WebSocket', 'websocket');
+        wrapStream('EventSource', 'eventsource');
+      },
       snapshot: function () {
         try { this.flush(); } catch (e) {}
         return {
@@ -613,6 +1058,8 @@ ${debug ? `    try { __agsDbg.flush(); } catch (__agsDbgFlushErr) {}\n    try { 
           stages: this.stages.slice(),
           console: this.console.slice(),
           selectorMisses: this.selectorMisses.slice(),
+          net: this.net.slice(),
+          netTruncated: Boolean(this._netDropped),
           error: this.error,
           page: this.page
         };

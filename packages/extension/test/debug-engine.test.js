@@ -202,8 +202,11 @@ test('调试成功：结果附带 debug 摘要；快照含阶段时序、脱敏 
   assert.ok(Date.parse(msg.debug.expiresAt) > Date.now());
   assert.equal(msg.debug.meta.browser, 'chrome');
   assert.equal(msg.debug.meta.origin, 'https://example.com');
-  assert.deepEqual(msg.debug.meta.layers, ['page', 'runtime']);
-  assert.ok(msg.debug.meta.gaps.includes('request'));
+  assert.deepEqual(msg.debug.meta.layers, ['page', 'request', 'runtime']);
+  assert.ok(msg.debug.meta.coverage.includes('page.renderedHtml'));
+  assert.ok(msg.debug.meta.coverage.includes('request.fetch'));
+  assert.ok(msg.debug.meta.gaps.includes('request.page-initiated'));
+  assert.ok(msg.debug.meta.gaps.includes('request.cookies'));
   assert.equal(msg.debug.catalog.page.length, 1);
   const runtimeKinds = msg.debug.catalog.runtime.map((e) => e.kind);
   assert.ok(runtimeKinds.includes('stage'));
