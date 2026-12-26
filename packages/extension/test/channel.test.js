@@ -641,3 +641,53 @@ test('query_source：回传已安装源码与元信息；找不到时回 CAPABIL
 
   assert.deepEqual(await storage.get(['outbox']), {}, '只读查询不写 outbox');
 });
+
+test('offer_install：转发待审草稿给执行器回调并回 install_offer；解析错误带行号原样回传', async () => {
+  const storage = memoryStorage();
+  const client = new ChannelClient({
+    port: 0, storage, WebSocketImpl: WebSocket, browser: 'chrome', version: EXT_VERSION,
+  });
+  const sent = [];
+  client.ws = { readyState: 1, send: (text) => sent.push(JSON.parse(text)) };
+  const received = [];
+  client.onOfferInstall = async (msg) => {
+    received.push(msg);
+    if (msg.filename === 'bad.agent.js') {
+      return { ok: false, error: { code: 'JS_SYNTAX_ERROR', message: '脚本体不是合法的 JavaScript：Unexpected token', line: 12 } };
+    }
+    return { ok: true, id: '/notes', name: 'notes', namespace: null };
+  };
+
+  await client.handleMessage({
+    type: 'offer_install', requestId: 'r1', source: '/* body */', filename: 'notes.agent.js', size: 42,
+  });
+  assert.equal(received[0].filename, 'notes.agent.js');
+  assert.deepEqual(sent[0], {
+    type: 'install_offer', requestId: 'r1', ok: true, id: '/notes', name: 'notes', namespace: null,
+  });
+
+  // 解析失败：错误码与行号原样回传给宿主（命令行据此报错且不开卡）
+  await client.handleMessage({
+    type: 'offer_install', requestId: 'r2', source: 'bad', filename: 'bad.agent.js', size: 3,
+  });
+  assert.deepEqual(sent[1], {
+    type: 'install_offer',
+    requestId: 'r2',
+    ok: false,
+    error: { code: 'JS_SYNTAX_ERROR', message: '脚本体不是合法的 JavaScript：Unexpected token', line: 12 },
+  });
+
+  // 回调抛错 / 未注入：按 SYSTEM 失败返回，不能让宿主一直等
+  client.onOfferInstall = async () => { throw new Error('store unavailable'); };
+  await client.handleMessage({ type: 'offer_install', requestId: 'r3', source: 'x', filename: 'x.agent.js', size: 1 });
+  assert.equal(sent[2].ok, false);
+  assert.equal(sent[2].error.code, 'SYSTEM');
+  assert.match(sent[2].error.message, /store unavailable/);
+
+  client.onOfferInstall = null;
+  await client.handleMessage({ type: 'offer_install', requestId: 'r4', source: 'x', filename: 'x.agent.js', size: 1 });
+  assert.equal(sent[3].ok, false);
+  assert.equal(sent[3].error.code, 'SYSTEM');
+
+  assert.deepEqual(await storage.get(['outbox']), {}, '预填草稿不写 outbox / 不落盘');
+});

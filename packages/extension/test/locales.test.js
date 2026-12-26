@@ -36,7 +36,7 @@ const NOT_TEXT = new Set([
   'offline_wait', 'background_unavailable',
   // runtime 消息类型
   'claim_pair', 'clear_credential', 'install_from_url', 'ui_lang', 'log_clear',
-  'cancel_task', 'clear_queue',
+  'cancel_task', 'clear_queue', 'get_cli_offer', 'clear_cli_offer',
 ]);
 
 function literals() {

@@ -76,6 +76,8 @@
   "pack_unsupported_version": { "message": "Config pack format version {got} is not supported (only {current} is)" },
 
   "approval_title": { "message": "Approve install" },
+  "approval_meta_source": { "message": "Source" },
+  "approval_source_cli": { "message": "Local CLI request · {filename} ({size})" },
   "approval_meta_name": { "message": "Name" },
   "approval_meta_desc": { "message": "Description" },
   "approval_meta_version": { "message": "Version" },
@@ -301,6 +303,7 @@
   "err_executor_not_found": { "message": "No such executor" },
   "err_capability_not_found": { "message": "No such capability, or it is disabled" },
   "err_ambiguous_capability": { "message": "That short name matches several capabilities — use the full id" },
+  "err_ambiguous_executor": { "message": "Several executors are online — pick one with --browser" },
   "err_invalid_params": { "message": "Params do not match the contract" },
   "err_timeout": { "message": "Timed out" },
   "err_script_error": { "message": "The script threw an error" },

@@ -122,7 +122,7 @@ Skill 不需要剪贴板或手工复制：CLI 内嵌了 skill。`agentscript ski
 
 ## 安全与隐私
 
-- **代码只经人工批准进入系统。** 本地文件导入、从 URL 直达安装、配置包导入都必须由你在批准卡片或批量批准列表中确认；库里不保存「已批准」状态。你自己在编辑器里写或改的代码保存即视为已授权。
+- **代码只经人工批准进入系统。** 本地文件导入、`agentscript install` 预填的批准卡片、从 URL 直达安装、配置包导入都必须由你在批准卡片或批量批准列表中确认；库里不保存「已批准」状态。你自己在编辑器里写或改的代码保存即视为已授权。
 - **调用通道里只有能力标识与 JSON 参数。** Agent 无法凭空执行任意代码，也不能替你批准安装；它只能调用你已安装并启用的能力。
 - **平台强制的边界**：
   - **站点匹配 / 站点排除**：`@match` 决定脚本能在哪些页面运行，`@exclude` 在其内再排除；入口渲染结果、注入前实际 URL 与注入后 `location.href` 三道检查都按同一规则校验。
@@ -154,6 +154,7 @@ Skill 不需要剪贴板或手工复制：CLI 内嵌了 skill。`agentscript ski
 | `agentscript run <标识> --params '<json>' [--browser <name>]` | 调用能力 |
 | `agentscript new <name> [--template read\|write\|visible\|spa] [--namespace <ns>] [--match <pattern>] [--entry <url>]` | 在当前目录生成脚本脚手架 `name.agent.js`（不覆盖已有文件） |
 | `agentscript validate <file> [--url <url>]` | 本地校验 `.agent.js`：元数据/Schema 解析错误、URL 是否命中 `@match`（不被 `@exclude` 排除）、启发式警告；不拉起宿主 |
+| `agentscript install <file> [--browser <name>]` | 把本地脚本交给扩展打开批准卡片（默认立即返回 `pending_approval`；点击「批准安装」才入库；解析失败直接返回错误，带错误码与行号） |
 | `agentscript pair` / `unpair <name>` | 生成配对链接 / 撤销配对 |
 | `agentscript status` | 执行器连接与队列状态（不自动拉起宿主） |
 | `agentscript tasks` / `cancel <id...>` / `cancel --queued` | 查看与取消调用、清空排队项（不自动拉起宿主） |

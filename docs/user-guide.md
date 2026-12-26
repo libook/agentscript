@@ -250,19 +250,40 @@ agentscript validate my-script.agent.js --url 'https://example.com/page'
 
 ## 安装脚本（人工批准）
 
-三种来源：本地文件、从 URL 直达安装、配置包导入。只有外来代码需要批准，批准发生在你明确点击「批准安装」或勾选并「批准选中」的那一刻。
+四种来源：本地文件、`agentscript install` 快速装载、从 URL 直达安装、配置包导入。只有外来代码需要批准，批准发生在你明确点击「批准安装」或勾选并「批准选中」的那一刻。
 
 1. **本地文件**：选项页 →「添加脚本」→「选择文件（可多选）」。明确选了本地文件后不再经过粘贴编辑框（粘贴源码仍走弹窗里的文本框 +「解析并预览」）：
    - 选 1 个文件：直接打开**批准卡片**；解析失败会留在「添加脚本」弹窗里显示错误，便于换文件或改用粘贴。
    - 选 2 个及以上：进入**批量批准列表**（与配置包导入共用同一套交互）：每行一个脚本文件，默认**全不勾选**，底部按钮写着「批准选中（N）」，N=0 时不可点。每行可展开「查看详情」，展示与批准卡片相同的审计内容：元数据、`@match` 范围判读、`@visible` 警告、覆盖差异与完整源码。解析失败的文件会单独标红、显示文件名并留在列表里（不参与批准），其余文件照常可选。同一批里出现相同能力标识的文件互斥，只能勾选其中一个（「全选」会跳过冲突组，留给你手动选）。
-2. **直达安装**：在浏览器里打开一个以 `.agent.js` 结尾的 URL，页面顶部会出现横幅「这是 AgentScript 脚本 —— 查看并安装」。点它会在**新标签页**打开安装流程，你正在看的源码页保持不动。
-3. **配置包**：见下节（同样的批量批准列表与审计详情，覆盖项默认展开详情）。
+2. **CLI 快速装载**：`agentscript install <file> [--browser <name>]` 把本机脚本文件交给扩展，自动打开同一张批准卡片（见下「快速装载到批准卡片」）。
+3. **直达安装**：在浏览器里打开一个以 `.agent.js` 结尾的 URL，页面顶部会出现横幅「这是 AgentScript 脚本 —— 查看并安装」。点它会在**新标签页**打开安装流程，你正在看的源码页保持不动。
+4. **配置包**：见下节（同样的批量批准列表与审计详情，覆盖项默认展开详情）。
 
-批准卡片展示：标识、描述、版本、匹配站点、排除范围（`@exclude`）、可用方法（`@methods`；默认只读时给出提示，含写方法时危险色警告）、入口模板、参数契约、`@visible` 提示，以及完整代码。解析失败（含语法错误 `JS_SYNTAX_ERROR`、入口形态错误 `JS_ENTRY_SHAPE`，带行号）的文件不能批准；启发式警告（如缺兼容性断言、写请求未声明 `@methods`）会列在卡片与批量批准详情里，但不阻断批准。
+批准卡片展示：标识、描述、版本、匹配站点、排除范围（`@exclude`）、可用方法（`@methods`；默认只读时给出提示，含写方法时危险色警告）、入口模板、参数契约、`@visible` 提示，以及完整代码；经 `agentscript install` 发起的卡片最上面还有一行**来源**（「本机 CLI 请求 · 文件名（大小）」）。解析失败（含语法错误 `JS_SYNTAX_ERROR`、入口形态错误 `JS_ENTRY_SHAPE`，带行号）的文件不能批准；启发式警告（如缺兼容性断言、写请求未声明 `@methods`）会列在卡片与批量批准详情里，但不阻断批准。
 
 **覆盖同标识脚本时，审批界面会多出差异区**：元数据逐项对比（`@match`、`@exclude`、`@methods` 变化整行高亮——匹配范围或方法范围扩大意味着脚本能碰到更多站点或发更多写请求），脚本体给行级 diff，未变区块默认折叠。全新安装没有差异区。
 
 批准只发生在"代码从外部进来"的那一刻，是一个事件、不是状态：库里不保存"已批准"标记，配置包里也不带。**你自己在编辑器里写或改的代码不需要批准**。
+
+### 快速装载到批准卡片（`install`）
+
+```text
+agentscript install my-script.agent.js                    # 交给当前在线执行器打开批准卡片
+agentscript install my-script.agent.js --browser firefox  # 多个执行器在线时指定其一
+```
+
+- **流程**：宿主读取本地文件并做元数据/Schema 解析 → 经已认证的执行器通道把草稿交给扩展 → 扩展用纯 JS 解析器检查语法与入口形态 → 在新标签页打开选项页的**批准卡片**。你点「批准安装」才写入脚本库；点「取消」或关闭卡片即丢弃，脚本库不变。
+- **默认立即返回**：收到扩展确认（已打开卡片）就返回，不等你点击。成功输出：
+
+  ```json
+  {"ok":true,"result":{"status":"pending_approval","id":"my-shop/order-detail","name":"order-detail","namespace":"my-shop","filename":"my-script.agent.js","size":2048,"browser":"chrome","executor":"chrome"}}
+  ```
+
+  `status` 恒为 `pending_approval`（不表示已安装）。脚本是否入库由你稍后在卡片上决定；需要确认结果时用 `agentscript list` 看脚本是否出现。
+- **解析失败直接报错、不开卡**：宿主解析失败（元数据/Schema，退出码 1，`error.code` 为 `PARSE_*`/`SCHEMA_*` 并带 `error.line`）不会拉起宿主或发送安装请求；扩展静态检查失败（`JS_SYNTAX_ERROR` / `JS_ENTRY_SHAPE`，带 `line`）也不开卡，错误码与行号原样回到 CLI（退出码 1）。文件读不到、缺参数是 `SYSTEM`（退出码 2）。
+- **同一时间只保留一张待审卡片**：待审草稿只保存在扩展后台内存里（不写浏览器存储、不进宿主日志）；新的 `install` 会覆盖上一份尚未处理的草稿。
+- **执行器选择**：只有一个执行器在线时直接用它；多个在线时必须用 `--browser <执行器名或浏览器类型>`，否则返回 `AMBIGUOUS_EXECUTOR`（message 列出可用名字）；`--browser` 指定了从未配对过的名字返回 `EXECUTOR_NOT_FOUND`，已配对但离线返回 `EXECUTOR_OFFLINE`（message 给出打开浏览器/唤醒扩展的指引）；没有执行器配对时也是 `EXECUTOR_OFFLINE` 并提示先安装扩展并 `agentscript pair`。
+- **不做自动安装**：不会绕过批准、不会后台重试、也不会静默更新；每条命令都要你点一次批准。
 
 ## 脚本库
 
@@ -330,6 +351,8 @@ agentscript run get-item --params '{"id":"apple"}' --browser firefox          # 
 agentscript new my-script --template read           # 生成脚本脚手架（不拉起宿主；模板 read/write/visible/spa，可加 --namespace/--match/--entry）
 agentscript validate my.agent.js                    # 本地校验脚本（不连宿主、不安装），失败时给出错误码与行号
 agentscript validate my.agent.js --url 'https://example.com/page'   # 顺带预检 URL 是否命中 @match（不被 @exclude 排除）
+agentscript install my.agent.js                     # 交给扩展打开批准卡片（立即返回 pending_approval；点击批准才入库）
+agentscript install my.agent.js --browser firefox   # 多个执行器在线时指定其一
 agentscript status                                  # 连接与队列状态（不自动启动宿主）
 agentscript tasks [--browser <name>]                # 列出宿主侧排队中与执行中的调用（不自动启动宿主）
 agentscript cancel <id...>                          # 取消指定调用（排队中直接取消；执行中硬终止并等执行器确认）
@@ -347,6 +370,8 @@ agentscript stop                                    # 结束宿主（下次实�
 退出码：`0` 成功 / `1` 能力错误 / `2` 系统错误。
 
 `validate` 是本地命令：只读取并解析 `.agent.js`，不拉起宿主、不碰状态目录。通过时输出标识、契约与 `warnings`（不回显脚本体）；`warnings` 是启发式警告、不阻断（退出码仍 0）。失败时退出码 1，`error.code` 是安装阶段同一个解析器的 `PARSE_*` / `SCHEMA_*` 错误码，`error.line` 给出行号。传 `--url <url>` 时还会预检 URL 是否命中 `@match` 且不被 `@exclude` 排除：命中时附 `urlCheck`，不命中或被排除返回 `URL_NOT_MATCHED`（带 `matchedPattern`、`excludedPattern`、`matchPatterns`、`excludePatterns`），URL 不合法返回 `INVALID_PARAMS`。它不检查页面选择器是否真的能选中东西，也不解析脚本体 JS（语法/入口形态错误由扩展在编辑、导入与批准前静态检查）。
+
+`install` 是快速装载命令：宿主读文件并解析元数据/Schema，把源码交给指定执行器，由扩展校验语法/入口形态并打开批准卡片；成功后立即返回 `{"ok":true,"result":{"status":"pending_approval","id","name","namespace","filename","size","browser","executor"}}`（不代表已安装，点批准才入库）。解析失败不开卡：宿主解析错误退出 1 并带 `error.line`；扩展静态检查错误（`JS_SYNTAX_ERROR` / `JS_ENTRY_SHAPE`）原样带回错误码与 `line`，退出 1。执行器不在线、不兼容或需要 `--browser` 消歧时分别返回 `EXECUTOR_OFFLINE` / `EXECUTOR_INCOMPATIBLE` / `AMBIGUOUS_EXECUTOR`，详见上文「快速装载到批准卡片」。
 
 `upgrade` 不拉起宿主：`agentscript upgrade --check` 只读发布元数据，返回 `{"ok":true,"result":{"currentVersion","latestVersion","tag","upToDate","installerStarted"}}`；`agentscript --version` 返回 `{"ok":true,"result":{"version":"…"}}`。真正升级会联网下载产物并替换宿主，需由用户显式执行（或由 Agent 在说明并取得明确同意后执行）：Windows 成功启动安装器时 `result.installerStarted` 为 `true`，macOS/Linux 成功就地替换时为 `updated: true`（若刷新了托管 skill 另带 `skillUpdated: true`），并附 `note`；所有失败按 `SYSTEM` 错误（退出码 2）返回，安装目录不可写时 message 给出 deb/包管理器指引。`agentscript skill install [--force]` 输出单行 JSON `{"ok":true,"result":{"path","action":"installed"|"updated"|"unchanged","files","version?}}`，不拉起宿主、不碰状态目录。
 
@@ -389,16 +414,17 @@ agentscript stop                                    # 结束宿主（下次实�
 | `SCRIPT_ERROR` | 脚本抛错 / 入口形态不对 / 导航中断（message 带当前地址）/ 返回值不可序列化 | 修脚本；若是导航中断且页面停在登录/验证/挑战页，请用户完成后再重跑，不要当脚本报错改代码 |
 | `PERMISSION_DENIED` | 脚本的网络请求超出同源边界，或使用了 `@methods` 未声明的方法（message 写明实际 URL/方法与被拒原因） | 不要原样重试；改脚本（同源访问或补声明 `@methods`）后由用户重新批准 |
 | `RESULT_TOO_LARGE` | 结果超 1 MiB | 让脚本返回更精简的数据 |
-| `EXECUTOR_OFFLINE` | 执行器离线 | **注意**：排队中掉线=未执行，可重试；**执行中掉线（10s 宽限后）=结果未知，副作用可能已发生，写操作勿盲目重试** |
+| `EXECUTOR_OFFLINE` | 执行器离线（`install` 找不到在线执行器时也是这个码，message 给出配对/唤醒指引） | **注意**：排队中掉线=未执行，可重试；**执行中掉线（10s 宽限后）=结果未知，副作用可能已发生，写操作勿盲目重试**；`install` 未送达或未开启卡片时可确认后重跑 |
 | `EXECUTOR_INCOMPATIBLE` | 执行器与宿主版本不兼容（主版本或次版本不一致，或版本未上报） | 不要重试；更新扩展或宿主使两者主版本和次版本一致（Windows x64 宿主可在用户同意后运行 `agentscript upgrade`，见「断线与重连」） |
 | `INVOCATION_CANCELLED` | 调用被取消（看 message 区分）：排队中取消＝确定未执行；执行中取消＝已强制关闭临时页，副作用可能已发生 | 排队中：可安全重试。执行中：写操作先人工确认，不要直接重试；只读可重试 |
+| `AMBIGUOUS_EXECUTOR` | `agentscript install` 时有多个执行器在线且未指定 `--browser`（message 列出可用名字） | 用 `--browser <执行器名或浏览器类型>` 指定其一后重试 |
 | `EXECUTOR_NOT_FOUND` | `--browser` 指定的名字从未配对过，或还没有配对任何浏览器（看 message） | 重试无用；尚未配对时按 README 的扩展入口章节装扩展并运行 `agentscript pair`；已配对时用 `agentscript status` 看可用名字，或去掉 `--browser` |
 | `HOST_NOT_INSTALLED` | skill 解析脚本没找到宿主（或 `AGENTSCRIPT_BIN` 指向无效文件）；命令没有发给宿主 | 按上方「预构建分发包」或 skill 的提示安装宿主：Windows x64 安装包，或由 skill 在你明确同意后运行 `scripts/install.ps1` / `scripts/install.sh`；装好后重试原命令 |
 | `HOST_NOT_RUNNING` | 宿主没在跑；`status`、`tasks`、`cancel` 不自动拉起宿主 | 不是错误：下一条 `list`/`run`/`pair`/`unpair` 会自动启动宿主 |
 | `HOST_STOPPING` | 宿主正在停止，调用未派发 | 一定是"没执行"，可安全重试；下一条命令会重新拉起宿主 |
 | `SYSTEM` | 宿主/端口等系统问题 | 查看 `~/.agentscript/daemon.log` |
-| `JS_SYNTAX_ERROR` | 仅出现在扩展的编辑、导入与批准界面：脚本体不是合法 JavaScript（带行号） | 按 message 修语法 |
-| `JS_ENTRY_SHAPE` | 仅出现在扩展的编辑、导入与批准界面：脚本体入口形态错误（具名函数 `function main(){}`、多条语句、缺 `run`、`run`/`assertCompatible` 不是函数等，带行号） | 改成单个箭头/匿名函数表达式或 `({ assertCompatible?, run })` 对象 |
+| `JS_SYNTAX_ERROR` | 出现在扩展的编辑、导入与批准界面，以及 `agentscript install` 的返回错误里：脚本体不是合法 JavaScript（带行号） | 按 message 修语法，再 `agentscript validate` / 重新 `install` |
+| `JS_ENTRY_SHAPE` | 出现在扩展的编辑、导入与批准界面，以及 `agentscript install` 的返回错误里：脚本体入口形态错误（具名函数 `function main(){}`、多条语句、缺 `run`、`run`/`assertCompatible` 不是函数等，带行号） | 改成单个箭头/匿名函数表达式或 `({ assertCompatible?, run })` 对象 |
 
 ### 并发
 
@@ -443,6 +469,9 @@ npm run build -w @agentscript/extension
 
 **`agentscript validate` 通过，但选项页报 `JS_SYNTAX_ERROR` 或 `JS_ENTRY_SHAPE`。**
 `validate` 只解析元数据与 Schema，不解析脚本体 JavaScript；语法错误与入口形态错误由扩展在编辑器、导入与批准前静态检查（纯 JS 解析器，只解析不执行）。按扩展给出的错误码与行号改脚本体：入口只能是单个箭头/匿名函数表达式，或 `({ assertCompatible?, run })` 对象。
+
+**`agentscript install` 返回了 `pending_approval`，但没看到批准卡片。**
+待审草稿只存在扩展后台内存里；扩展后台（Service Worker/事件页）被浏览器回收时草稿会一起消失。重新运行 `agentscript install <file>` 即可；若浏览器没开或扩展没连上，命令本身会返回 `EXECUTOR_OFFLINE`（带打开浏览器/点工具栏图标的指引），不会假报成功。多个执行器在线而没指定 `--browser` 时返回 `AMBIGUOUS_EXECUTOR`，按 message 里的名字加 `--browser` 重跑即可。
 
 **升级后发现装的脚本全没了。**
 1.0.0 之前不做数据迁移：脚本库的键从 `name` 改成 `namespace/name`，旧记录被整块清空。选项页会提示一次「旧版本脚本数据已清空」。重新安装即可——配置包是迁移的正路：升级前导出一份，升级后导入并批量批准。

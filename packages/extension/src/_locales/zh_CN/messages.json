@@ -76,6 +76,8 @@
   "pack_unsupported_version": { "message": "配置包格式版本 {got} 不受支持（当前只认 {current}）" },
 
   "approval_title": { "message": "批准安装" },
+  "approval_meta_source": { "message": "来源" },
+  "approval_source_cli": { "message": "本机 CLI 请求 · {filename}（{size}）" },
   "approval_meta_name": { "message": "名称" },
   "approval_meta_desc": { "message": "描述" },
   "approval_meta_version": { "message": "版本" },
@@ -301,6 +303,7 @@
   "err_executor_not_found": { "message": "没有这个执行器" },
   "err_capability_not_found": { "message": "没有这个能力，或者它已被停用" },
   "err_ambiguous_capability": { "message": "这个短名对应多个能力，请改用完整标识" },
+  "err_ambiguous_executor": { "message": "有多个执行器在线，请用 --browser 指定其一" },
   "err_invalid_params": { "message": "参数不符合契约" },
   "err_timeout": { "message": "执行超时" },
   "err_script_error": { "message": "脚本运行出错" },

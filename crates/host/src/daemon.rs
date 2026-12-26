@@ -542,6 +542,130 @@ impl DaemonClient {
         self.request(|reply| Event::Tasks { browser, reply }).await
     }
 
+    // 只为 `agentscript install` 选目标执行器：不按能力匹配，只看在线状态与 `--browser` 消歧。
+    // 在线匹配必须唯一；都没匹配时按「不兼容 / 已配对离线 / 从未配对」给出可操作的错误。
+    async fn resolve_offer_executor(&self, browser: Option<&str>) -> Result<(String, String), ErrorObj> {
+        let snapshot = self.snapshot().await?;
+        let all = &snapshot.executors;
+        if let Some(b) = browser {
+            // 执行器名字优先（名字在库里唯一），否则按浏览器类型匹配
+            if let Some(ex) = all.iter().find(|e| e.name == b && e.online) {
+                return Ok((ex.name.clone(), ex.browser.clone()));
+            }
+            let by_browser: Vec<&ExecutorStatus> = all.iter().filter(|e| e.browser == b && e.online).collect();
+            if by_browser.len() == 1 {
+                return Ok((by_browser[0].name.clone(), by_browser[0].browser.clone()));
+            }
+            if by_browser.len() > 1 {
+                let names: Vec<&str> = by_browser.iter().map(|e| e.name.as_str()).collect();
+                return Err(ErrorObj::new(
+                    "AMBIGUOUS_EXECUTOR",
+                    format!("有多个 {b} 执行器在线（{}），请用执行器名称指定", names.join(", ")),
+                ));
+            }
+            let matching: Vec<&ExecutorStatus> =
+                all.iter().filter(|e| e.name == b || e.browser == b).collect();
+            if let Some(inc) = matching.iter().find(|e| e.compatible == Some(false)) {
+                return Err(incompatible_error(inc));
+            }
+            let known = snapshot.credentials.iter().any(|c| c.name == b || c.browser == b);
+            if !known {
+                let names: Vec<&str> = snapshot.credentials.iter().map(|c| c.name.as_str()).collect();
+                let hint = if names.is_empty() {
+                    "尚未配对任何浏览器".to_string()
+                } else {
+                    format!("可用：{}", names.join(", "))
+                };
+                return Err(ErrorObj::new(
+                    "EXECUTOR_NOT_FOUND",
+                    format!("没有名为 {b} 的执行器，{hint}"),
+                ));
+            }
+            return Err(ErrorObj::new(
+                "EXECUTOR_OFFLINE",
+                format!(
+                    "执行器 {b} 未连接。若浏览器开着，扩展可能正在重连或已被挂起：点一下浏览器里的 AgentScript 图标即可立刻唤醒"
+                ),
+            ));
+        }
+        let online: Vec<&ExecutorStatus> = all.iter().filter(|e| e.online).collect();
+        if online.is_empty() {
+            if let Some(inc) = all.iter().find(|e| e.compatible == Some(false)) {
+                return Err(incompatible_error(inc));
+            }
+            if snapshot.credentials.is_empty() {
+                return Err(ErrorObj::new(
+                    "EXECUTOR_OFFLINE",
+                    "没有已连接的执行器：请先在浏览器安装并打开 AgentScript 扩展，再运行 agentscript pair 完成配对",
+                ));
+            }
+            let names: Vec<&str> = snapshot.credentials.iter().map(|c| c.name.as_str()).collect();
+            return Err(ErrorObj::new(
+                "EXECUTOR_OFFLINE",
+                format!(
+                    "执行器离线（已配对：{}）：请打开对应的浏览器；若浏览器已打开，点一下工具栏的 AgentScript 图标唤醒扩展",
+                    names.join(", ")
+                ),
+            ));
+        }
+        if online.len() > 1 {
+            let names: Vec<&str> = online.iter().map(|e| e.name.as_str()).collect();
+            return Err(ErrorObj::new(
+                "AMBIGUOUS_EXECUTOR",
+                format!("有多个执行器在线（{}），请用 --browser <name> 指定其一", names.join(", ")),
+            ));
+        }
+        Ok((online[0].name.clone(), online[0].browser.clone()))
+    }
+
+    /// `agentscript install <file>`：把待审草稿交给执行器，由扩展打开选项页批准卡片。
+    /// 只转交草稿、不批准也不入库：默认立即返回 `pending_approval`；解析失败由扩展返错。
+    pub async fn offer_install(
+        &self,
+        source: String,
+        filename: String,
+        size: usize,
+        browser: Option<&str>,
+    ) -> ApiResult {
+        if self.is_stopping().await? {
+            return Err(ErrorObj::new("HOST_STOPPING", "宿主正在停止，安装请求未发送，可安全重试"));
+        }
+        let (executor_name, executor_browser) = self.resolve_offer_executor(browser).await?;
+        let (tx, rx) = oneshot::channel();
+        if self
+            .tx
+            .send(Event::StartInstallOffer {
+                executor_name: executor_name.clone(),
+                source,
+                filename: filename.clone(),
+                size,
+                reply: tx,
+            })
+            .is_err()
+        {
+            return Err(ErrorObj::new("SYSTEM", "宿主已停止"));
+        }
+        let inner = match rx.await {
+            Ok(Some(inner)) => inner,
+            Ok(None) => return Err(ErrorObj::new("EXECUTOR_OFFLINE", "执行器离线，安装请求未送达")),
+            Err(_) => return Err(ErrorObj::new("SYSTEM", "宿主已停止")),
+        };
+        let info = match inner.await {
+            Ok(result) => result?,
+            Err(_) => return Err(ErrorObj::new("SYSTEM", "宿主已停止")),
+        };
+        Ok(json!({
+            "status": "pending_approval",
+            "id": info.get("id").cloned().unwrap_or(Value::Null),
+            "name": info.get("name").cloned().unwrap_or(Value::Null),
+            "namespace": info.get("namespace").cloned().unwrap_or(Value::Null),
+            "filename": filename,
+            "size": size,
+            "browser": executor_browser,
+            "executor": executor_name,
+        }))
+    }
+
     pub async fn cancel_invocations(&self, ids: Vec<String>) -> Result<Vec<Value>, ErrorObj> {
         let unique = unique_preserve(&ids);
         let steps = self
@@ -744,6 +868,16 @@ impl Daemon {
         lines: Option<(usize, usize)>,
     ) -> ApiResult {
         self.client.source_capability(query, browser, lines).await
+    }
+
+    pub async fn offer_install(
+        &self,
+        source: String,
+        filename: String,
+        size: usize,
+        browser: Option<&str>,
+    ) -> ApiResult {
+        self.client.offer_install(source, filename, size, browser).await
     }
 
     pub async fn list_capabilities(&self, include_disabled: bool) -> Vec<Value> {
@@ -1103,6 +1237,34 @@ async fn ipc_handler(
                         Ok(v) => reply_ok(v),
                         Err(e) => reply_error(&e),
                     },
+                }
+            }
+        };
+    }
+    // 安装预填：把本地脚本转交给执行器，由扩展在选项页打开批准卡片（点击批准前不入库）
+    if method_str == "POST" && path == "/ipc/install" {
+        let parsed = read_json_body(body).await;
+        return match parsed {
+            Err(msg) => reply_body_error(&msg),
+            Ok(body) => {
+                let source = body.get("source").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                if source.is_empty() {
+                    return reply_error(&ErrorObj::new("INVALID_PARAMS", "缺少脚本源码（source）"));
+                }
+                let filename = body
+                    .get("filename")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("script.agent.js")
+                    .to_string();
+                let size = body
+                    .get("size")
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n as usize)
+                    .unwrap_or_else(|| source.len());
+                let browser = opt_truthy_string(body.get("browser"));
+                match client.offer_install(source, filename, size, browser.as_deref()).await {
+                    Ok(v) => reply_ok(v),
+                    Err(e) => reply_error(&e),
                 }
             }
         };

@@ -266,7 +266,7 @@ test('添加脚本的文件选择支持多选，且选完文件直接解析（�
 // 单脚本批准卡片与批量批准列表行的审计内容同源：同一份元数据/契约/差异/源码。
 test('批准卡片与批量列表共用同一套审计详情渲染', () => {
   assert.match(js, /function buildAuditDetails\(/, '必须抽出共享的审计详情渲染器');
-  assert.match(js, /function renderApproval\(\)[\s\S]*?buildAuditDetails\(prepared\)/, '批准卡片必须复用 buildAuditDetails');
+  assert.match(js, /function renderApproval\(\)[\s\S]*?buildAuditDetails\(prepared, approvalOrigin\)/, '批准卡片必须复用 buildAuditDetails');
   assert.match(js, /audit\.appendChild\(buildAuditDetails\(entry\)\)/, '批量列表行必须复用 buildAuditDetails');
   assert.match(js, /import \{ markDuplicates, setEntrySelected, selectAllEntries, selectNoneEntries \} from '\.\/batch-approval\.js'/, '批量勾选规则必须走纯函数模块（可单测）');
   assert.match(js, /openBatchApproval\('pack', parsed\.entries, parsed\.settings \?\? \{\}\)/, '配置包导入必须走同一个批量批准入口');
@@ -279,6 +279,25 @@ test('批准卡片与批量列表共用同一套审计详情渲染', () => {
 test('批量批准：配置包覆盖启用状态，文件导入保留本机启停', () => {
   assert.match(js, /importKind === 'pack' \? \{ enabled: e\.enabled \} : undefined/, '两种来源的启用状态语义必须区分');
   assert.match(js, /importKind === 'pack' && Number\.isInteger\(importSettings\?\.concurrency\)/, '并发设置只能由配置包导入应用');
+});
+
+// CLI 预填审批（`agentscript install <file>`）：卡片标明来源并显示文件名与大小；
+// 草稿只存在后台内存（不落盘），批准/取消后清除；页面由 #cli-install 打开。
+test('CLI 预填审批：来源行展示文件名与大小，批准/取消后清除后台草稿', () => {
+  const bg = fs.readFileSync(path.join(src, 'background.js'), 'utf8');
+  assert.match(js, /approval_meta_source/, '批准卡片要标明来源');
+  assert.match(js, /approval_source_cli/, '来源文案要区分本机 CLI 请求');
+  assert.match(js, /fmtBytes\(origin\.size \?\? 0\)/, '来源行要显示文件大小');
+  assert.match(js, /location\.hash === '#cli-install'/, 'CLI 预填走独立 hash 打开');
+  assert.match(js, /function rejectApproval\(\)[\s\S]*?clearCliOffer\(approvalOrigin\)/, '取消审批要清除后台草稿');
+  assert.match(js, /\$\('approve'\)\.addEventListener\('click'[\s\S]*?clearCliOffer\(approvalOrigin\)/, '批准后也要清除后台草稿');
+  assert.doesNotMatch(js, /storage\.set\(\{ pendingCliOffer/, 'CLI 待审草稿不写 storage.local');
+  assert.match(bg, /await api\.tabs\.create\(\{ url: api\.runtime\.getURL\('options\.html#cli-install'\) \}\)/, '后台要打开批准页面');
+  assert.match(bg, /pendingCliOffer = \{ offerId/, '待审草稿存在后台内存');
+  assert.match(bg, /store\.prepare\(source\)[\s\S]*?return \{ ok: false, error \}/, '解析失败直接返回错误不开卡');
+  assert.match(bg, /error\.line = line/, '解析错误带行号');
+  assert.match(bg, /case 'get_cli_offer'/, '选项页可读取待审草稿');
+  assert.match(bg, /case 'clear_cli_offer'/, '选项页可清除待审草稿');
 });
 
 // 批量审批是一长串脚本的勾选页：复选框混在名称/徽标里时，一眼扫不出哪些选中了。

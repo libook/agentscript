@@ -1,7 +1,7 @@
 // 守护进程状态机：单 owner 事件循环（ADR-0024）。
 // 所有可变状态都在这里串行迁移；连接任务与 HTTP 处理只负责 IO 与解析。
 use crate::protocol::{
-    DEFAULT_CONCURRENCY, HOST_VERSION, INVOCATION_CANCELLED_QUEUED_MESSAGE,
+    DEFAULT_CONCURRENCY, HOST_VERSION, INSTALL_OFFER_TIMEOUT_MS, INVOCATION_CANCELLED_QUEUED_MESSAGE,
     OFFLINE_GRACE_MS, PAIR_TOKEN_TTL_MS, QUERY_CAPABILITIES_TIMEOUT_MS, RESULT_LIMIT_BYTES,
 };
 use crate::util::{
@@ -24,17 +24,26 @@ pub type ApiResult = Result<Value, ErrorObj>;
 pub struct ErrorObj {
     pub code: String,
     pub message: String,
+    // 仅解析类错误带行号（`agentscript install` 转发扩展的 JS_SYNTAX_ERROR / JS_ENTRY_SHAPE）
+    pub line: Option<u64>,
 }
 
 impl ErrorObj {
     pub fn new(code: &str, message: impl Into<String>) -> Self {
-        Self { code: code.to_string(), message: message.into() }
+        Self { code: code.to_string(), message: message.into(), line: None }
+    }
+
+    pub fn with_line(code: &str, message: impl Into<String>, line: Option<u64>) -> Self {
+        Self { code: code.to_string(), message: message.into(), line }
     }
 
     pub fn to_value(&self) -> Value {
         let mut map = Map::new();
         map.insert("code".into(), Value::String(self.code.clone()));
         map.insert("message".into(), Value::String(self.message.clone()));
+        if let Some(line) = self.line {
+            map.insert("line".into(), json!(line));
+        }
         Value::Object(map)
     }
 }
@@ -136,6 +145,14 @@ pub enum Event {
     StartSourceQuery {
         executor_name: String,
         capability: String,
+        reply: Reply<Option<oneshot::Receiver<ApiResult>>>,
+    },
+    // `agentscript install <file>`：把待审草稿发给执行器，等它解析并确认（不开新任务，只是转交给选项页）
+    StartInstallOffer {
+        executor_name: String,
+        source: String,
+        filename: String,
+        size: usize,
         reply: Reply<Option<oneshot::Receiver<ApiResult>>>,
     },
     EnqueueInvocation {
@@ -280,6 +297,11 @@ struct SourceQueryEntry {
     reply: oneshot::Sender<ApiResult>,
 }
 
+struct InstallOfferEntry {
+    conn: u64,
+    reply: oneshot::Sender<ApiResult>,
+}
+
 struct ConnInfo {
     out: mpsc::UnboundedSender<OutMsg>,
     is_pair_page: bool,
@@ -320,6 +342,7 @@ pub struct StateMachine {
     conn_owner: HashMap<u64, (u64, String)>,
     queries: HashMap<String, QueryEntry>,
     source_queries: HashMap<String, SourceQueryEntry>,
+    install_offers: HashMap<String, InstallOfferEntry>,
     next_uid: u64,
     next_waiter: u64,
     server_stop: Option<oneshot::Sender<()>>,
@@ -375,6 +398,7 @@ impl StateMachine {
             conn_owner: HashMap::new(),
             queries: HashMap::new(),
             source_queries: HashMap::new(),
+            install_offers: HashMap::new(),
             next_uid: 1,
             next_waiter: 1,
             server_stop: Some(server_stop),
@@ -534,6 +558,9 @@ impl StateMachine {
             Event::StartSourceQuery { executor_name, capability, reply } => {
                 self.handle_start_source_query(&executor_name, &capability, reply);
             }
+            Event::StartInstallOffer { executor_name, source, filename, size, reply } => {
+                self.handle_start_install_offer(&executor_name, source, filename, size, reply);
+            }
             Event::EnqueueInvocation { executor_name, capability, params, timeout_seconds, reply } => {
                 self.handle_enqueue(executor_name, capability, params, timeout_seconds, reply);
             }
@@ -557,7 +584,12 @@ impl StateMachine {
                 self.handle_ws_closed(conn, close_code, close_reason);
             }
             Event::QueryTimeout { request_id } => {
-                if let Some(entry) = self.source_queries.remove(&request_id) {
+                if let Some(entry) = self.install_offers.remove(&request_id) {
+                    let _ = entry.reply.send(Err(ErrorObj::new(
+                        "TIMEOUT",
+                        "执行器未在时限内确认安装请求；请确认浏览器扩展已打开并重试",
+                    )));
+                } else if let Some(entry) = self.source_queries.remove(&request_id) {
                     let _ = entry.reply.send(Err(ErrorObj::new(
                         "TIMEOUT",
                         "执行器未在时限内返回脚本源码",
@@ -951,7 +983,43 @@ impl StateMachine {
                         .and_then(|m| m.as_str())
                         .unwrap_or("执行器返回脚本源码失败")
                         .to_string();
-                    Err(ErrorObj { code, message })
+                    Err(ErrorObj { code, message, line: None })
+                };
+                let _ = entry.reply.send(result);
+            }
+            "install_offer" => {
+                let Some(request_id) = msg.get("requestId").and_then(|v| v.as_str()) else { return };
+                let matches_conn = self
+                    .install_offers
+                    .get(request_id)
+                    .map(|q| q.conn == conn)
+                    .unwrap_or(false);
+                if !matches_conn {
+                    return;
+                }
+                let entry = self.install_offers.remove(request_id).unwrap();
+                let result = if msg.get("ok") == Some(&Value::Bool(true)) {
+                    let mut map = Map::new();
+                    for key in ["id", "name", "namespace"] {
+                        if let Some(v) = msg.get(key) {
+                            map.insert(key.to_string(), v.clone());
+                        }
+                    }
+                    Ok(Value::Object(map))
+                } else {
+                    let err = msg.get("error");
+                    let code = err
+                        .and_then(|e| e.get("code"))
+                        .and_then(|c| c.as_str())
+                        .unwrap_or("SYSTEM")
+                        .to_string();
+                    let message = err
+                        .and_then(|e| e.get("message"))
+                        .and_then(|m| m.as_str())
+                        .unwrap_or("扩展未能接收安装请求")
+                        .to_string();
+                    let line = err.and_then(|e| e.get("line")).and_then(|l| l.as_u64());
+                    Err(ErrorObj { code, message, line })
                 };
                 let _ = entry.reply.send(result);
             }
@@ -1012,7 +1080,7 @@ impl StateMachine {
             Some(Value::String(s)) => s.clone(),
             Some(other) => js_string(other),
         };
-        self.finish(&id, Err(ErrorObj { code, message }));
+        self.finish(&id, Err(ErrorObj { code, message, line: None }));
     }
 
     fn handle_ws_closed(&mut self, conn: u64, close_code: Option<u16>, close_reason: Option<String>) {
@@ -1047,6 +1115,21 @@ impl StateMachine {
                 let _ = entry.reply.send(Err(ErrorObj::new(
                     "EXECUTOR_OFFLINE",
                     "执行器离线，未返回脚本源码",
+                )));
+            }
+        }
+        // 安装请求等扩展确认：连接在确认前断掉就立即失败，不必干等 5 秒超时
+        let offer_ids: Vec<String> = self
+            .install_offers
+            .iter()
+            .filter(|(_, q)| q.conn == conn)
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in offer_ids {
+            if let Some(entry) = self.install_offers.remove(&key) {
+                let _ = entry.reply.send(Err(ErrorObj::new(
+                    "EXECUTOR_OFFLINE",
+                    "执行器离线，安装请求未送达；待浏览器恢复连接后重试",
                 )));
             }
         }
@@ -1178,6 +1261,43 @@ impl StateMachine {
         let rid = request_id.clone();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(QUERY_CAPABILITIES_TIMEOUT_MS)).await;
+            let _ = tx.send(Event::QueryTimeout { request_id: rid });
+        });
+        let _ = reply.send(Some(qrx));
+    }
+
+    fn handle_start_install_offer(
+        &mut self,
+        executor_name: &str,
+        source: String,
+        filename: String,
+        size: usize,
+        reply: Reply<Option<oneshot::Receiver<ApiResult>>>,
+    ) {
+        let Some(ex) = self.executors.get(executor_name) else {
+            let _ = reply.send(None);
+            return;
+        };
+        if !ex.online || ex.conn.is_none() {
+            let _ = reply.send(None);
+            return;
+        }
+        let conn = ex.conn.unwrap();
+        let request_id = uuid_v4();
+        let (qtx, qrx) = oneshot::channel();
+        self.install_offers.insert(request_id.clone(), InstallOfferEntry { conn, reply: qtx });
+        let frame = json!({
+            "type": "offer_install",
+            "requestId": request_id,
+            "source": source,
+            "filename": filename,
+            "size": size
+        });
+        self.send_json(conn, &frame);
+        let tx = self.tx.clone();
+        let rid = request_id.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(INSTALL_OFFER_TIMEOUT_MS)).await;
             let _ = tx.send(Event::QueryTimeout { request_id: rid });
         });
         let _ = reply.send(Some(qrx));

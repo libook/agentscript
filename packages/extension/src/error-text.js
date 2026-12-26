@@ -48,6 +48,7 @@ export const TEXT_KEYS = {
   EXECUTOR_NOT_FOUND: 'err_executor_not_found',
   CAPABILITY_NOT_FOUND: 'err_capability_not_found',
   AMBIGUOUS_CAPABILITY: 'err_ambiguous_capability',
+  AMBIGUOUS_EXECUTOR: 'err_ambiguous_executor',
   INVALID_PARAMS: 'err_invalid_params',
   TIMEOUT: 'err_timeout',
   SCRIPT_ERROR: 'err_script_error',

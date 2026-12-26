@@ -74,6 +74,7 @@ export class ChannelClient {
     this.stopped = false;
     this.onQueryCapabilities = null; // 注入：实时返回能力摘要（ADR-0001 宿主无镜像）
     this.onQuerySource = null; // 注入：按标识读取已安装源码（`agentscript source` 只读查询）
+    this.onOfferInstall = null; // 注入：接收宿主转发的待审草稿（`agentscript install` 预填批准卡片）
     // 选项页查询任务/取消控制消息的请求-响应台账（ADR-0020）
     this.pendingRequests = new Map();
     this.requestSeq = 0;
@@ -380,6 +381,23 @@ export class ChannelClient {
             error: { code: 'CAPABILITY_NOT_FOUND', message: `没有已安装的脚本 ${id}` },
           });
         }
+        break;
+      }
+      case 'offer_install': {
+        // 宿主转发的待审草稿（`agentscript install`）：扩展解析校验、打开批准卡片后确认接收。
+        // 回复只表示「已接收并展示」，不是批准——用户点击批准才入库（ADR-0006）。
+        let result;
+        try {
+          result = this.onOfferInstall
+            ? await this.onOfferInstall(msg)
+            : { ok: false, error: { code: 'SYSTEM', message: '执行器未配置安装处理' } };
+        } catch (e) {
+          result = { ok: false, error: { code: 'SYSTEM', message: e?.message ?? String(e) } };
+        }
+        if (!result || typeof result !== 'object') {
+          result = { ok: false, error: { code: 'SYSTEM', message: '执行器未返回安装结果' } };
+        }
+        this.send({ type: 'install_offer', requestId: msg.requestId, ...result });
         break;
       }
       case 'tasks':

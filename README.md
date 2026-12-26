@@ -122,7 +122,7 @@ Four steps, in order — the rest of this page assumes these are done:
 
 ## Security & privacy
 
-- **Code enters only through human approval.** Local file import, direct install from a URL, and config pack import all require you to confirm in an approval card or batch approval list; no "approved" state is stored. Code you write or edit yourself in the editor is authorized on save.
+- **Code enters only through human approval.** Local file import, the approval card prefilled by `agentscript install`, direct install from a URL, and config pack import all require you to confirm in an approval card or batch approval list; no "approved" state is stored. Code you write or edit yourself in the editor is authorized on save.
 - **The call channel carries only a capability id and JSON parameters.** An Agent cannot execute arbitrary code out of thin air and cannot approve installations for you; it can only invoke capabilities you have installed and enabled.
 - **Platform-enforced boundaries**:
   - **Site match / site exclude**: `@match` decides which pages a script may run on, and `@exclude` carves out exceptions. Entry rendering, the actual tab URL before injection, and `location.href` after injection are all checked against the same rules.
@@ -154,6 +154,7 @@ Every command writes a single-line JSON to stdout: `{"ok":true,"result":...}` or
 | `agentscript run <id> --params '<json>' [--browser <name>]` | Invoke a capability |
 | `agentscript new <name> [--template read\|write\|visible\|spa] [--namespace <ns>] [--match <pattern>] [--entry <url>]` | Scaffold a script at `<name>.agent.js` in the current directory (never overwrites) |
 | `agentscript validate <file> [--url <url>]` | Validate a `.agent.js` locally: metadata/schema errors, URL match against `@match`/`@exclude`, heuristic warnings; does not start the host |
+| `agentscript install <file> [--browser <name>]` | Hand a local script to the extension to open the approval card (returns `pending_approval` immediately; nothing is stored until you click Approve; parse failures return an error with code and line) |
 | `agentscript pair` / `unpair <name>` | Create a pairing link / revoke pairing |
 | `agentscript status` | Executor connections and queue (does not start the host) |
 | `agentscript tasks` / `cancel <id...>` / `cancel --queued` | Inspect/cancel invocations, clear queued items (does not start the host) |

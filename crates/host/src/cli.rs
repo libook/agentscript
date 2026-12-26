@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 const NEW_USAGE: &str =
     "用法: agentscript new <name> [--template read|write|visible|spa] [--namespace <ns>] [--match <pattern>] [--entry <url>]";
+const INSTALL_USAGE: &str = "用法: agentscript install <file> [--browser <name>]";
 
 const HELP: &str = r#"agentscript — Agent 受控页面执行工具
 用法:
@@ -30,6 +31,8 @@ const HELP: &str = r#"agentscript — Agent 受控页面执行工具
                                             生成新脚本脚手架（默认 read；未指定字段留占位并注明）
   agentscript validate <file> [--url <url>] 本地校验 .agent.js（不连宿主、不安装），通过时输出标识、契约与警告；
                                             --url 预检目标 URL 是否命中 @match 且未在 @exclude 内
+  agentscript install <file> [--browser <name>]  把本地脚本交给扩展打开批准卡片（默认立即返回 pending_approval；
+                                            用户在卡片点「批准安装」才入库；解析失败直接返回错误而不开卡）
   agentscript skill install [--force]       把本机 skill 安装/更新到 ~/.agents/skills/agentscript（内容来自宿主内嵌；--force 覆盖非 AgentScript 目录）
   agentscript upgrade [--check]             从 GitHub Releases 检查并升级宿主（Windows 启动安装器；macOS/Linux 替换当前可执行文件；--check 只检查）
   agentscript --version                     输出宿主版本
@@ -894,6 +897,32 @@ pub fn run(argv: &[String]) -> i32 {
         return run_new(&args);
     }
 
+    // install：先在本地读文件并解析；解析失败直接返错（含行号），不拉起宿主也不开卡
+    let mut install_payload: Option<(String, String, usize, Option<String>)> = None;
+    if cmd == "install" {
+        if args.positional.len() != 2 {
+            return fail(INSTALL_USAGE);
+        }
+        let file = args.positional[1].clone();
+        let bytes = match fs::read(&file) {
+            Ok(bytes) => bytes,
+            Err(e) => return fail(&format!("读取文件失败：{e}")),
+        };
+        let source = String::from_utf8_lossy(&bytes).into_owned();
+        if let Err(err) = parse_script(&source) {
+            return emit(&json!({"ok": false, "error": parse_error_json(&err)}), 1);
+        }
+        let browser = match flag_string_arg(&args, "browser", INSTALL_USAGE) {
+            Ok(v) => v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+            Err(err) => return emit(&err, 1),
+        };
+        let filename = Path::new(&file)
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| file.clone());
+        install_payload = Some((source, filename, bytes.len(), browser));
+    }
+
     // skill install：不拉起宿主，把编译期内嵌的 skill 写入/更新到 ~/.agents/skills/agentscript。
     if cmd == "skill" {
         if args.positional.get(1).map(String::as_str) != Some("install") || args.positional.len() > 2 {
@@ -951,7 +980,7 @@ pub fn run(argv: &[String]) -> i32 {
             state_dir.display()
         ));
     }
-    if spawned && cmd == "run" {
+    if spawned && (cmd == "run" || cmd == "install") {
         let browser = args.flag_str("browser");
         wait_for_executor(&state_dir, port, browser.as_deref(), 10_000);
     }
@@ -1028,6 +1057,19 @@ pub fn run(argv: &[String]) -> i32 {
                 return fail("用法: agentscript unpair <name>");
             };
             ipc(&state_dir, port, "POST", "/ipc/unpair", Some(&json!({"name": name})))
+        }
+        "install" => {
+            let Some((source, filename, size, browser)) = install_payload else {
+                return fail(INSTALL_USAGE);
+            };
+            let mut body = Map::new();
+            body.insert("source".into(), Value::String(source));
+            body.insert("filename".into(), Value::String(filename));
+            body.insert("size".into(), json!(size));
+            if let Some(browser) = browser {
+                body.insert("browser".into(), Value::String(browser));
+            }
+            ipc(&state_dir, port, "POST", "/ipc/install", Some(&Value::Object(body)))
         }
         "run" => {
             let Some(name) = args.positional.get(1) else {

@@ -70,6 +70,7 @@ let i18n;
 let lastStatus = null;      // { state, queue, executor }
 let scripts = [];           // 最近一次读取的脚本库快照
 let prepared = null;        // 待批准的脚本（批准卡片里那份）
+let approvalOrigin = null;  // 批准卡片的来源（CLI 预填时带文件名与大小；其他入口为 null）
 let pendingFilled = false;  // 输入框里的内容是不是直达安装塞进来的
 let importEntries = [];
 let importSettings = {};
@@ -590,6 +591,7 @@ $('file').addEventListener('change', async (ev) => {
       return;
     }
     $('parseMsg').hidden = true;
+    approvalOrigin = null;
     closeAdd();
     openApproval();
     return;
@@ -610,6 +612,7 @@ $('parse').addEventListener('click', () => {
     return;
   }
   $('parseMsg').hidden = true;
+  approvalOrigin = null;
   closeAdd();
   openApproval();
 });
@@ -718,8 +721,8 @@ function excludesCell(excludes) {
 
 // 单脚本批准卡片与批量批准列表行内的审计详情共用同一份内容：
 // 元数据表（@match 带范围判读、@exclude/@methods 权限范围）、@visible 警告、覆盖差异、完整源码。
-function approvalRows(p) {
-  return [
+function approvalRows(p, origin = null) {
+  const rows = [
     ['approval_meta_name', p.name],
     ['approval_meta_desc', p.description || t('approval_none')],
     ['approval_meta_version', p.version || t('approval_none')],
@@ -731,13 +734,20 @@ function approvalRows(p) {
     ['approval_meta_params', JSON.stringify(p.contract.params)],
     ['approval_meta_returns', p.contract.returns ? JSON.stringify(p.contract.returns) : t('approval_undeclared')],
   ];
+  if (origin?.kind === 'cli') {
+    rows.unshift(['approval_meta_source', t('approval_source_cli', {
+      filename: origin.filename || t('approval_none'),
+      size: fmtBytes(origin.size ?? 0),
+    })]);
+  }
+  return rows;
 }
 
-function buildAuditDetails(p) {
+function buildAuditDetails(p, origin = null) {
   const frag = document.createDocumentFragment();
   const table = document.createElement('table');
   table.className = 'meta';
-  for (const [key, value] of approvalRows(p)) {
+  for (const [key, value] of approvalRows(p, origin)) {
     const tr = document.createElement('tr');
     const th = document.createElement('th');
     th.textContent = t(key);
@@ -776,7 +786,7 @@ function buildAuditDetails(p) {
 function renderApproval() {
   const host = $('approvalAudit');
   host.textContent = '';
-  host.appendChild(buildAuditDetails(prepared));
+  host.appendChild(buildAuditDetails(prepared, approvalOrigin));
 }
 
 function closeApproval() {
@@ -787,6 +797,8 @@ $('approve').addEventListener('click', async () => {
   if (!prepared) return;
   const r = await store.install(prepared);
   await storage.remove(['pendingInstall']);
+  await clearCliOffer(approvalOrigin);
+  approvalOrigin = null;
   pendingFilled = false;
   await api.runtime.sendMessage({ type: 'refresh' });
   prepared = null;
@@ -797,6 +809,8 @@ $('approve').addEventListener('click', async () => {
 
 async function rejectApproval() {
   prepared = null;
+  await clearCliOffer(approvalOrigin);
+  approvalOrigin = null;
   // 拒绝就是拒绝：不清暂存的话，下次带 #install 打开选项页会把刚被拒的源码原样填回来
   await storage.remove(['pendingInstall']);
   if (pendingFilled) {
@@ -806,6 +820,29 @@ async function rejectApproval() {
   closeApproval();
 }
 $('reject').addEventListener('click', rejectApproval);
+
+// CLI 预填审批：待审草稿在后台内存里，批准/取消后让后台清掉（不落盘）
+async function clearCliOffer(origin) {
+  if (origin?.kind !== 'cli') return;
+  try { await api.runtime.sendMessage({ type: 'clear_cli_offer', offerId: origin.offerId }); }
+  catch { /* 后台不可用：内存草稿随 Service Worker 回收自然消失 */ }
+}
+
+// `agentscript install <file>` 打开的页面带 #cli-install：从后台取待审草稿直接进批准卡片
+async function openCliInstall() {
+  let res = null;
+  try { res = await api.runtime.sendMessage({ type: 'get_cli_offer' }); } catch { /* 后台不可用 */ }
+  const offer = res?.offer;
+  if (!offer?.source) return;
+  try {
+    prepared = store.prepare(offer.source);
+  } catch (e) {
+    showParseError($('parseMsg'), e);
+    return;
+  }
+  approvalOrigin = { kind: 'cli', offerId: offer.offerId, filename: offer.filename ?? '', size: offer.size ?? 0 };
+  openApproval();
+}
 
 // 覆盖安装的差异视图：元数据逐项对比在上（@match 变化高亮），脚本体用行级 diff。
 // 返回节点而不是写进固定容器——导入配置包时每一行都要嵌一份。
@@ -1833,4 +1870,6 @@ window.addEventListener('beforeunload', (e) => {
       $('parse').click();
     }
   }
+  // CLI 预填审批：`agentscript install <file>` 打开的页面带 #cli-install
+  if (location.hash === '#cli-install') await openCliInstall();
 })();

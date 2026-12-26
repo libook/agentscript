@@ -867,3 +867,138 @@ async fn source_command_returns_installed_script_and_supports_line_ranges() {
     p.ws.close().await;
     cleanup(&env);
 }
+
+#[tokio::test]
+async fn install_prefills_approval_card_and_rejects_unparsable_files_without_host() {
+    let state_dir = temp_dir("agentscript-install");
+    let scripts = temp_dir("agentscript-install-scripts");
+    let port = free_port();
+    let env = CliEnv::new(state_dir.clone(), port);
+    let good = workspace_root().join("examples").join("get-item.agent.js");
+    let good_str = good.to_str().unwrap().to_string();
+    let source_text = fs::read_to_string(&good).unwrap();
+
+    // 1) 宿主解析失败：直接返回错误码与行号，不拉起宿主（也就不开卡）
+    let bad_file = scripts.join("bad.agent.js");
+    fs::write(
+        &bad_file,
+        [
+            "// ==AgentScript==",
+            "// @name bad",
+            "// @match http://127.0.0.1:99999/*",
+            "// @entry http://127.0.0.1:8787/x",
+            "// ==/AgentScript==",
+            "/* @schema {\"params\":{\"type\":\"object\"}} */",
+            "async () => ({})",
+        ]
+        .join("\n"),
+    )
+    .unwrap();
+    let bad = cli(&["install", bad_file.to_str().unwrap()], &env).await;
+    assert_eq!(bad.code, 1, "{}", bad.json);
+    assert_eq!(bad.json["ok"], false);
+    assert_eq!(bad.json["error"]["code"], "PARSE_BAD_MATCH_PORT");
+    assert_eq!(bad.json["error"]["line"], 3);
+    assert!(!state_dir.join("daemon.pid").exists(), "解析失败不应拉起宿主或发送安装请求");
+
+    // 读不到文件 / 缺参数：系统错误（退出 2）
+    let missing_path = scripts.join("nope.agent.js");
+    let missing = cli(&["install", missing_path.to_str().unwrap()], &env).await;
+    assert_eq!(missing.code, 2, "{}", missing.json);
+    assert_eq!(missing.json["error"]["code"], "SYSTEM");
+    let no_arg = cli(&["install"], &env).await;
+    assert_eq!(no_arg.code, 2, "{}", no_arg.json);
+
+    // 2) 合法脚本但还没有执行器：EXECUTOR_OFFLINE + 配对指引（退出 1）
+    let offline = cli(&["install", &good_str], &env).await;
+    assert_eq!(offline.code, 1, "{}", offline.json);
+    assert_eq!(offline.json["error"]["code"], "EXECUTOR_OFFLINE");
+    assert!(offline.json["error"]["message"].as_str().unwrap().contains("agentscript pair"), "{}", offline.json);
+    assert_eq!(offline.stderr, "", "CLI 不应向 stderr 输出任何内容");
+
+    // 3) 配对后 install：扩展收到待审草稿，确认接收后 CLI 立即返回 pending_approval
+    let pair = cli(&["pair"], &env).await;
+    assert_eq!(pair.code, 0, "{}", pair.json);
+    let token = token_from_pair_url(pair.json["result"]["url"].as_str().unwrap());
+    let chrome = pair_executor(port, &token, "chrome", "chrome", vec![cli_cap()], 4, HOST_VERSION).await;
+    assert_eq!(chrome.hello["type"], "hello_ok", "握手失败：{}", chrome.hello);
+
+    let install_p = spawn_cli(&["install", &good_str], &env);
+    let offer = chrome.ws.next().await;
+    assert_eq!(offer["type"], "offer_install", "宿主要把待审草稿转交给执行器：{offer}");
+    assert_eq!(offer["source"], source_text);
+    assert_eq!(offer["filename"], "get-item.agent.js");
+    assert_eq!(offer["size"], fs::read(&good).unwrap().len());
+    assert!(offer["requestId"].as_str().is_some_and(|s| !s.is_empty()));
+    chrome.ws.send(json!({
+        "type": "install_offer",
+        "requestId": offer["requestId"],
+        "ok": true,
+        "id": "agentscript-examples/get-item",
+        "name": "get-item",
+        "namespace": "agentscript-examples",
+    }));
+    let r = install_p.await.unwrap();
+    assert_eq!(r.code, 0, "{}", r.json);
+    assert_eq!(r.json["ok"], true);
+    assert_eq!(r.json["result"]["status"], "pending_approval");
+    assert_eq!(r.json["result"]["id"], "agentscript-examples/get-item");
+    assert_eq!(r.json["result"]["filename"], "get-item.agent.js");
+    assert_eq!(r.json["result"]["size"], fs::read(&good).unwrap().len());
+    assert_eq!(r.json["result"]["executor"], "chrome");
+    assert_eq!(r.json["result"]["browser"], "chrome");
+    assert_eq!(r.stderr, "");
+
+    // 未点批准：脚本库（能力清单）保持不变
+    let list = cli(&["list"], &env).await;
+    assert_eq!(list.json["result"].as_array().unwrap().len(), 1);
+
+    // 4) 扩展解析失败（带行号）：错误码与行号原样出现在 CLI 输出，退出 1
+    let install_bad = spawn_cli(&["install", &good_str], &env);
+    let offer2 = chrome.ws.next().await;
+    assert_eq!(offer2["type"], "offer_install");
+    chrome.ws.send(json!({
+        "type": "install_offer",
+        "requestId": offer2["requestId"],
+        "ok": false,
+        "error": {"code": "JS_SYNTAX_ERROR", "message": "脚本体不是合法的 JavaScript：Unexpected token", "line": 7},
+    }));
+    let r2 = install_bad.await.unwrap();
+    assert_eq!(r2.code, 1, "{}", r2.json);
+    assert_eq!(r2.json["error"]["code"], "JS_SYNTAX_ERROR");
+    assert_eq!(r2.json["error"]["line"], 7);
+
+    // 5) 多执行器在线：不带 --browser 报 AMBIGUOUS_EXECUTOR；带 --browser 只发给指定者
+    let pair2 = cli(&["pair"], &env).await;
+    assert_eq!(pair2.code, 0, "{}", pair2.json);
+    let token2 = token_from_pair_url(pair2.json["result"]["url"].as_str().unwrap());
+    let firefox = pair_executor(port, &token2, "firefox", "firefox", vec![cli_cap()], 4, HOST_VERSION).await;
+    assert_eq!(firefox.hello["type"], "hello_ok", "握手失败：{}", firefox.hello);
+
+    let amb = cli(&["install", &good_str], &env).await;
+    assert_eq!(amb.code, 1, "{}", amb.json);
+    assert_eq!(amb.json["error"]["code"], "AMBIGUOUS_EXECUTOR");
+    let amb_msg = amb.json["error"]["message"].as_str().unwrap();
+    assert!(amb_msg.contains("chrome") && amb_msg.contains("firefox"), "{amb_msg}");
+    assert!(amb_msg.contains("--browser"), "{amb_msg}");
+
+    let install_ff = spawn_cli(&["install", &good_str, "--browser", "firefox"], &env);
+    let offer3 = firefox.ws.next().await;
+    assert_eq!(offer3["type"], "offer_install", "应只发给指定的 firefox：{offer3}");
+    firefox.ws.send(json!({
+        "type": "install_offer",
+        "requestId": offer3["requestId"],
+        "ok": true,
+        "id": "agentscript-examples/get-item",
+        "name": "get-item",
+        "namespace": "agentscript-examples",
+    }));
+    let r3 = install_ff.await.unwrap();
+    assert_eq!(r3.code, 0, "{}", r3.json);
+    assert_eq!(r3.json["result"]["status"], "pending_approval");
+    assert_eq!(r3.json["result"]["executor"], "firefox");
+    assert_eq!(r3.json["result"]["browser"], "firefox");
+
+    cleanup(&env);
+    let _ = fs::remove_dir_all(&scripts);
+}

@@ -73,6 +73,37 @@ engine = new ExecutionEngine({ api, store, channel, logger: (m) => console.log('
 channel.onQueryCapabilities = (req) => store.capabilitySummaries({ includeDisabled: req?.includeDisabled === true });
 channel.onQuerySource = (id) => store.readInstalledSource(id);
 
+// CLI 预填审批（`agentscript install <file>`）：待审草稿只存在后台内存里，不落盘；
+// 同一时间只保留一份（新的请求覆盖旧的），用户批准或取消即清除。
+let pendingCliOffer = null;
+
+function newOfferId() {
+  return globalThis.crypto?.randomUUID?.() ?? `offer-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+channel.onOfferInstall = async (msg) => {
+  const source = typeof msg.source === 'string' ? msg.source : '';
+  let prepared;
+  try {
+    prepared = store.prepare(source); // 语法/入口形态/元数据/Schema 都在这里拦住
+  } catch (e) {
+    const error = { code: e?.code ?? 'SYSTEM', message: e?.message ?? String(e) };
+    const line = Number(e?.line);
+    if (Number.isInteger(line) && line > 0) error.line = line;
+    return { ok: false, error };
+  }
+  const filename = typeof msg.filename === 'string' ? msg.filename : '';
+  const size = Number.isFinite(msg.size) ? msg.size : new TextEncoder().encode(source).length;
+  pendingCliOffer = { offerId: newOfferId(), source, filename, size, at: Date.now() };
+  try {
+    await api.tabs.create({ url: api.runtime.getURL('options.html#cli-install') });
+  } catch (e) {
+    pendingCliOffer = null;
+    return { ok: false, error: { code: 'SYSTEM', message: `Could not open the options page: ${e?.message ?? e}` } };
+  }
+  return { ok: true, id: prepared.id, name: prepared.name, namespace: prepared.namespace ?? null };
+};
+
 async function refreshCapabilities() {
   const caps = await store.capabilitySummaries();
   const { concurrency = DEFAULT_CONCURRENCY } = await storage.get(['concurrency']);
@@ -124,6 +155,14 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       // 横幅按钮：另开一页走安装流程，不劫持用户正在看的源码页
       case 'install_from_url':
         await api.tabs.create({ url: api.runtime.getURL('options.html#install') });
+        sendResponse({ ok: true });
+        break;
+      // CLI 预填审批：选项页读取/清除后台内存里的待审草稿
+      case 'get_cli_offer':
+        sendResponse({ ok: true, offer: pendingCliOffer });
+        break;
+      case 'clear_cli_offer':
+        if (pendingCliOffer && (!msg.offerId || pendingCliOffer.offerId === msg.offerId)) pendingCliOffer = null;
         sendResponse({ ok: true });
         break;
       default: sendResponse({ ok: false });

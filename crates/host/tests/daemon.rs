@@ -1020,3 +1020,166 @@ async fn list_and_describe_never_expose_source() {
     paired.ws.close().await;
     daemon.close().await;
 }
+
+// ---- 预填批准草稿（agentscript install）----
+
+async fn spawn_offer(
+    daemon: &agentscript::daemon::Daemon,
+    source: &'static str,
+    filename: &'static str,
+    size: usize,
+    browser: Option<&'static str>,
+) -> tokio::task::JoinHandle<agentscript::state::ApiResult> {
+    let client = daemon.client();
+    tokio::spawn(async move {
+        client
+            .offer_install(source.to_string(), filename.to_string(), size, browser)
+            .await
+    })
+}
+
+fn offer_ok(request_id: &Value, id: &str, name: &str, namespace: Value) -> Value {
+    json!({
+        "type": "install_offer",
+        "requestId": request_id,
+        "ok": true,
+        "id": id,
+        "name": name,
+        "namespace": namespace,
+    })
+}
+
+#[tokio::test]
+async fn install_offer_forwards_draft_and_returns_pending_without_touching_store() {
+    let daemon = start_daemon().await;
+    let paired = paired_default(&daemon).await;
+
+    let p = spawn_offer(&daemon, SAMPLE_SOURCE, "todos.agent.js", 42, None).await;
+    let offer = paired.ws.next().await;
+    assert_eq!(offer["type"], "offer_install", "宿主要把待审草稿转交给执行器：{offer}");
+    assert_eq!(offer["source"], SAMPLE_SOURCE);
+    assert_eq!(offer["filename"], "todos.agent.js");
+    assert_eq!(offer["size"], 42);
+    assert!(offer["requestId"].as_str().is_some_and(|s| !s.is_empty()));
+    paired.ws.send(offer_ok(&offer["requestId"], "alice/todos", "todos", json!("alice")));
+
+    let v = p.await.unwrap().unwrap();
+    assert_eq!(v["status"], "pending_approval");
+    assert_eq!(v["id"], "alice/todos");
+    assert_eq!(v["name"], "todos");
+    assert_eq!(v["namespace"], "alice");
+    assert_eq!(v["filename"], "todos.agent.js");
+    assert_eq!(v["size"], 42);
+    assert_eq!(v["executor"], "chrome");
+    assert_eq!(v["browser"], "chrome");
+
+    // 只是转交草稿：宿主侧能力清单不变（批准入库由扩展侧用户点击触发）
+    let caps = daemon.list_capabilities(false).await;
+    assert_eq!(caps.len(), 1);
+    assert_eq!(caps[0]["name"], "get-item");
+    daemon.close().await;
+}
+
+#[tokio::test]
+async fn install_offer_parse_error_from_executor_keeps_code_and_line() {
+    let daemon = start_daemon().await;
+    let paired = paired_default(&daemon).await;
+
+    let p = spawn_offer(&daemon, SAMPLE_SOURCE, "bad.agent.js", 12, None).await;
+    let offer = paired.ws.next().await;
+    assert_eq!(offer["type"], "offer_install");
+    paired.ws.send(json!({
+        "type": "install_offer",
+        "requestId": offer["requestId"],
+        "ok": false,
+        "error": {"code": "JS_SYNTAX_ERROR", "message": "脚本体不是合法的 JavaScript：Unexpected token", "line": 12}
+    }));
+    let r = p.await.unwrap();
+    assert_eq!(err_code(&r), "JS_SYNTAX_ERROR");
+    match r {
+        Err(e) => {
+            assert_eq!(e.line, Some(12), "解析错误要保留行号");
+            assert!(e.message.contains("Unexpected token"));
+            let wire = e.to_value();
+            assert_eq!(wire["line"], 12, "行号要随错误一起回到 CLI 输出：{wire}");
+        }
+        Ok(v) => panic!("期望解析失败，实际成功：{v}"),
+    }
+    daemon.close().await;
+}
+
+#[tokio::test]
+async fn install_offer_disconnect_before_ack_fails_fast() {
+    let daemon = start_daemon().await;
+    let paired = paired_default(&daemon).await;
+
+    let p = spawn_offer(&daemon, SAMPLE_SOURCE, "a.agent.js", 1, None).await;
+    let offer = paired.ws.next().await;
+    assert_eq!(offer["type"], "offer_install");
+    paired.ws.close().await;
+    let started = std::time::Instant::now();
+    let r = p.await.unwrap();
+    assert_eq!(err_code(&r), "EXECUTOR_OFFLINE");
+    assert!(started.elapsed() < std::time::Duration::from_millis(2000), "不应干等 5 秒确认超时");
+    daemon.close().await;
+}
+
+#[tokio::test]
+async fn install_offer_requires_browser_flag_when_multiple_executors_and_guides_when_offline() {
+    let daemon = start_daemon().await;
+
+    // 没有配对过任何执行器：EXECUTOR_OFFLINE + 打开浏览器/配对指引
+    let none = daemon
+        .offer_install(SAMPLE_SOURCE.into(), "a.agent.js".into(), 1, None)
+        .await;
+    assert_eq!(err_code(&none), "EXECUTOR_OFFLINE");
+    assert!(err_message(&none).contains("agentscript pair"), "{}", err_message(&none));
+    // 未知 --browser：沿用 EXECUTOR_NOT_FOUND
+    let unknown = daemon
+        .offer_install(SAMPLE_SOURCE.into(), "a.agent.js".into(), 1, Some("safari"))
+        .await;
+    assert_eq!(err_code(&unknown), "EXECUTOR_NOT_FOUND");
+
+    let chrome = paired_default(&daemon).await;
+    let firefox = paired_executor(
+        &daemon,
+        PairedOptions { name: "firefox".into(), browser: "firefox".into(), ..Default::default() },
+    )
+    .await;
+
+    // 多执行器在线：未指定 --browser 必须报错并列出可选项
+    let amb = daemon
+        .offer_install(SAMPLE_SOURCE.into(), "a.agent.js".into(), 1, None)
+        .await;
+    assert_eq!(err_code(&amb), "AMBIGUOUS_EXECUTOR");
+    assert!(err_message(&amb).contains("chrome"), "{}", err_message(&amb));
+    assert!(err_message(&amb).contains("firefox"), "{}", err_message(&amb));
+
+    // --browser 接受执行器名，也接受浏览器类型（在线唯一时）
+    let p = spawn_offer(&daemon, SAMPLE_SOURCE, "a.agent.js", 1, Some("firefox")).await;
+    let offer = firefox.ws.next().await;
+    assert_eq!(offer["type"], "offer_install", "应只发给指定的 firefox：{offer}");
+    firefox.ws.send(offer_ok(&offer["requestId"], "/notes", "notes", Value::Null));
+    let v = p.await.unwrap().unwrap();
+    assert_eq!(v["executor"], "firefox");
+    assert_eq!(v["browser"], "firefox");
+    assert_eq!(v["namespace"], Value::Null);
+
+    let p2 = spawn_offer(&daemon, SAMPLE_SOURCE, "b.agent.js", 2, Some("chrome")).await;
+    let offer2 = chrome.ws.next().await;
+    assert_eq!(offer2["type"], "offer_install");
+    chrome.ws.send(offer_ok(&offer2["requestId"], "/get-item", "get-item", Value::Null));
+    let v2 = p2.await.unwrap().unwrap();
+    assert_eq!(v2["executor"], "chrome");
+
+    // firefox 断开后：指定 --browser firefox 报 EXECUTOR_OFFLINE 且给出唤醒指引
+    firefox.ws.close().await;
+    sleep_ms(100).await;
+    let offline = daemon
+        .offer_install(SAMPLE_SOURCE.into(), "a.agent.js".into(), 1, Some("firefox"))
+        .await;
+    assert_eq!(err_code(&offline), "EXECUTOR_OFFLINE");
+    assert!(err_message(&offline).contains("firefox"), "{}", err_message(&offline));
+    assert!(err_message(&offline).contains("AgentScript"), "{}", err_message(&offline));
+    daemon.close().await;
+}

@@ -1,20 +1,20 @@
 # 编写脚本
 
-一个能力 = 一个 `.agent.js` 文件。现有能力不满足需求，或用户明确要求为新站点写脚本时，走这条流程。你负责产出文件并自检通过；**安装与批准由用户在浏览器扩展的选项页完成**，你无法代劳。用户给的是现成 Userscript（Tampermonkey 等）时，先读 [从 Userscript 迁移](migrate-userscript.md)。
+一个能力 = 一个 `.agent.js` 文件。现有能力不满足需求，或用户明确要求为新站点写脚本时，走这条流程。你负责产出文件并自检通过；**安装批准必须由用户在浏览器扩展的批准卡片上点击确认**，你无法代劳。用户已打开已配对的浏览器时，可以用 `agentscript install <file>` 把文件预填进批准卡片（仍需用户点「批准安装」）；否则把文件和标识交给用户，让其在选项页安装。用户给的是现成 Userscript（Tampermonkey 等）时，先读 [从 Userscript 迁移](migrate-userscript.md)。
 
 ## 快速参考
 
-写脚本的最小闭环（都不需要宿主在跑，也不安装）：
+写脚本的最小闭环（前两步不需要宿主在跑，也不安装）：
 
 | 步骤 | 命令 | 说明 |
 |---|---|---|
 | 起脚手架 | `agentscript new <name> --template read\|write\|visible\|spa [--namespace <ns>] [--match <pattern>] [--entry <url>]` | 在当前目录生成 `<name>.agent.js`；已存在同名文件时不覆盖 |
 | 改占位 | — | 未指定的 `@namespace`/`@match`/`@entry`、`TODO：` 描述、`REPLACE_ME` 选择器都会在文件里标注，逐项换成真实值 |
 | 校验 | `agentscript validate <file> [--url <目标页面 URL>]` | 解析元数据与 Schema + URL 是否命中 `@match`（不被 `@exclude` 排除）+ 启发式警告；不拉起宿主 |
-| 交给用户 | — | 用户在扩展选项页选择文件批准（或导入配置包）；Agent 不能代批，也不能声称已装好 |
+| 交给用户 | `agentscript install <file> [--browser <name>]`（可选）或让用户在选项页选文件 | `install` 把脚本交给已连接的扩展并打开批准卡片，立即返回 `pending_approval`（**不是已安装**）；解析失败带错误码与 `line`、不开卡；用户点「批准安装」才入库。Agent 不能代批，也不能声称已装好 |
 
 - 模板：`read`（只读 DOM，默认）、`write`（写操作：表单提交并按页面反馈确认）、`visible`（`@visible true` 前台可见等待：登录/验证码/人工确认）、`spa`（单页应用异步渲染轮询）。
-- 分层：**错误**（`ok:false`、非零退出码）必须改，阻断 `validate` 与安装；**警告**（`result.warnings`）不阻断，但通常意味着运行期会被拒或对 Agent 不可见；扩展在编辑、导入与批准前还会用纯 JS 解析器拦**语法错误**（`JS_SYNTAX_ERROR`）与**入口形态错误**（`JS_ENTRY_SHAPE`），带错不能批准。
+- 分层：**错误**（`ok:false`、非零退出码）必须改，阻断 `validate` 与安装；**警告**（`result.warnings`）不阻断，但通常意味着运行期会被拒或对 Agent 不可见；扩展在编辑、导入与批准前还会用纯 JS 解析器拦**语法错误**（`JS_SYNTAX_ERROR`）与**入口形态错误**（`JS_ENTRY_SHAPE`），带错不能批准，`install` 也会把它们连同 `line` 原样返回。
 
 ## 流程
 
@@ -23,7 +23,7 @@
 3. **确认页面结构。** 用你有的取页能力（如抓取目标 URL 的 HTML）确认标题、列表项、表单、按钮的真实标签、class、id、属性，以及页面是否为异步渲染、提交后结果写在哪。需要登录态的页面抓不到时，请用户开开发者工具贴出相关元素的外层 HTML 或截图描述，**不要编造选择器**。
 4. **写文件。** 优先 `agentscript new <name> --template <模板>` 生成脚手架，再按下面的格式改占位、补全选择器与逻辑；文件放在用户可访问的路径（用户没指定就放在当前工作目录，文件名用能力名）。
 5. **校验。** `agentscript validate <file> --url <目标页面 URL>`：失败按 `error.code` 与 `error.line` 改，直到退出码 0；`result.warnings` 逐条核对并按建议处理。校验只证明脚本能装上，不证明选择器在真实页面上选得中——交付时不要说"已经验证能跑"。
-6. **交付。** 告诉用户：文件绝对路径、能力标识（`命名空间/名称`）、一句话说明它做什么、参数示例、是否写操作；并说明安装方式：在浏览器扩展的 AgentScript 选项页选择这个文件（或粘贴内容）→「解析并预览批准卡片」→「批准安装」。装好后可 `agentscript list` 确认、再按调用流程试调。
+6. **交付。** 告诉用户：文件绝对路径、能力标识（`命名空间/名称`）、一句话说明它做什么、参数示例、是否写操作；并说明安装方式：在浏览器扩展的 AgentScript 选项页选择这个文件（或粘贴内容）→「解析并预览批准卡片」→「批准安装」。若用户已打开已配对的浏览器，也可运行 `agentscript install <file>`（多执行器时加 `--browser <名字>`）直接把同一张批准卡片打开：命令返回 `pending_approval` 只表示卡片已打开，**务必请用户在卡片上确认点击「批准安装」**，不要把它说成已安装；`EXECUTOR_OFFLINE`/`AMBIGUOUS_EXECUTOR` 按 message 指引处理（打开浏览器/唤醒扩展，或指定 `--browser`），`JS_SYNTAX_ERROR`/`JS_ENTRY_SHAPE` 按 `error.line` 改脚本后重跑。用户确认批准后可用 `agentscript list` 核对，再按调用流程试调。
 
 ## 文件结构
 
@@ -273,8 +273,10 @@ agentscript validate path/to/script.agent.js --url 'https://example.com/orders/4
 | `PARSE_CODE_BEFORE_SCHEMA` / `PARSE_SCHEMA_BEFORE_META` / `PARSE_MULTIPLE_SCHEMA` | 块的位置或数量不对：元数据块 → `@schema` → 脚本体，中间只留空白 |
 | `SCHEMA_*` | Schema 写法有误（`type` 取值非法、`required` 非字符串数组、`pattern` 非法正则等），按 message 指出的位置改 |
 | `URL_NOT_MATCHED` | 仅来自 `validate --url`：给的 URL 不命中任何 `@match`，或命中了 `@exclude` 排除范围。看 `error.matchedPattern`（命中哪条 `@match`，没有则 `null`）、`error.excludedPattern`（被哪条 `@exclude` 排除）、`error.matchPatterns` / `error.excludePatterns`（脚本声明的全部模式）：改 `@match`/`@exclude`，或确认 `--url` 是否写错了目标页；别为了通过就放宽到 `*://*/*` |
-| `JS_SYNTAX_ERROR` | 脚本体不是合法 JavaScript（扩展在编辑、导入与批准前检查，带行号）；按 message 与行号修语法。`validate` 不解析 JS，所以这一项只在扩展界面出现 |
-| `JS_ENTRY_SHAPE` | 脚本体入口形态不对（扩展静态检查，带行号）：写了 `function main() {}`、多条语句、非函数表达式、`({})` 缺少 `run`、`run` 或 `assertCompatible` 不是函数。改成单个箭头/匿名函数表达式，或 `({ assertCompatible?, run })` 对象 |
+| `JS_SYNTAX_ERROR` | 脚本体不是合法 JavaScript（扩展在编辑、导入与批准前检查，带行号；`agentscript install` 也会把它连同 `line` 返回）；按 message 与行号修语法。`validate` 不解析 JS，所以这一项只在扩展界面与 `install` 的输出里出现 |
+| `JS_ENTRY_SHAPE` | 脚本体入口形态不对（扩展静态检查，带行号；`install` 也会连同 `line` 返回）：写了 `function main() {}`、多条语句、非函数表达式、`({})` 缺少 `run`、`run` 或 `assertCompatible` 不是函数。改成单个箭头/匿名函数表达式，或 `({ assertCompatible?, run })` 对象 |
+
+`agentscript install <file> [--browser <name>]` 的额外错误（都退出码 1，不开卡）：`AMBIGUOUS_EXECUTOR`（多个执行器在线，按 message 用 `--browser <执行器名或浏览器类型>` 指定其一后重跑）、`EXECUTOR_OFFLINE`（没有在线执行器；按 message 引导用户打开浏览器/点工具栏图标唤醒扩展，或先 `agentscript pair`）、`EXECUTOR_NOT_FOUND`（`--browser` 指定的名字从未配对）、`EXECUTOR_INCOMPATIBLE`（扩展与宿主版本不兼容，让用户更新后重试）。成功返回 `{"ok":true,"result":{"status":"pending_approval","id","name","namespace","filename","size","browser","executor"}}`——只是已打开批准卡片，**不是已安装**。
 
 `result.warnings` 的警告码（启发式提示，不阻断；不处理往往会在运行期被拒或让能力难以被选中）：
 
@@ -297,5 +299,5 @@ agentscript validate path/to/script.agent.js --url 'https://example.com/orders/4
 
 - 文件：`<绝对路径>`；能力标识：`命名空间/名称`
 - 做什么、读还是写、参数与返回的简短说明，给一条可直接复制的调用示例
-- 安装步骤：打开扩展选项页 → 选择（或粘贴）这个文件 →「解析并预览批准卡片」→ 核对站点范围与代码 →「批准安装」
+- 安装步骤：打开扩展选项页 → 选择（或粘贴）这个文件 →「解析并预览批准卡片」→ 核对站点范围与代码 →「批准安装」；或用户在已打开已配对的浏览器时，由你运行 `agentscript install <file>` 直接打开同一张批准卡片，请用户核对后点「批准安装」（命令返回 `pending_approval` 不代表已安装）
 - 已通过 `agentscript validate`；尚未在真实页面验证选择器

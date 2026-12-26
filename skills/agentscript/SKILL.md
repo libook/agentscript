@@ -5,7 +5,7 @@ description: 安全地将任何网站转换成 Agent 可调用的工具：通过
 disable-model-invocation: true
 metadata:
   author: lidyt@dcits.com
-  version: 1.7.0
+  version: 1.8.0
 ---
 
 # AgentScript 页面操作
@@ -13,7 +13,7 @@ metadata:
 **安全地将任何网站转换成 Agent 可调用的工具。** `agentscript` 让 Agent 操作用户真实浏览器里的页面。它的安全模型只有一条：**代码只经用户人工批准进入系统，Agent 的调用通道里永远只有「能力名 + JSON 参数」**。因此：
 
 - 你不能在浏览器里凭空执行任意代码；能做的只有用户已安装的能力。
-- 你不能替用户批准安装脚本；安装始终由用户在浏览器扩展的选项页确认。
+- 你不能替用户批准安装脚本；安装始终由用户在浏览器扩展的批准卡片上点击确认（`agentscript install <file>` 只能把草稿预填进卡片，不能代点批准）。
 - 每条命令向 stdout 输出**单行 JSON**，用 `ok` 判断成败；退出码 `0` 成功 / `1` 能力错误 / `2` 系统错误。失败时的 `error.code` 是处置依据，`error.message` 给出细节（行号、候选列表、下一步提示）。
 
 ## 调用方式（先读）
@@ -74,7 +74,7 @@ metadata:
 | 用户要做什么 | 读什么 |
 |---|---|
 | 在页面上读数据、点按钮、填表提交 | [调用能力](references/call.md) |
-| 现有能力不够用，或用户要为新站点写脚本 | [编写脚本](references/script.md)（含模板脚手架、`validate --url` 与错误码/警告码改法） |
+| 现有能力不够用，或用户要为新站点写脚本 | [编写脚本](references/script.md)（含模板脚手架、`validate --url`、`install` 预填批准卡片与错误码/警告码改法） |
 | 把现成 Userscript（Tampermonkey 等）迁移成能力 | [从 Userscript 迁移](references/migrate-userscript.md) |
 | 要查看已安装脚本的源码做审计或排障 | [读取已安装脚本源码](references/call.md#读取已安装脚本源码审计与排障) |
 | 不确定现有能力够不够 | 先按 [调用能力](references/call.md) 的发现流程查，确认没有再读 [编写脚本](references/script.md) |
@@ -84,7 +84,7 @@ metadata:
 1. **先发现、再取契约、最后调用。** 固定顺序：`agentscript list [关键词...]` 挑能力 → `agentscript describe <标识>` 拿参数与返回契约 → `agentscript run <标识> --params '<json>'`。不要凭记忆猜能力名、参数名或返回字段。
 2. **只信 stdout 的 JSON。** 整行解析；判断看 `ok` 与 `error.code`，不要靠中文文案做分支。
 3. **写操作先与用户确认。** 会改站点数据的能力（描述或名称含提交、保存、删除、发送等），执行前把能力、参数和影响讲清楚。`EXECUTOR_OFFLINE` 的「结果未知」不要盲目重试。
-4. **脚本只产出文件，不安装。** 优先用 `agentscript new <name> --template read|write|visible|spa` 起步（会标注待替换的占位），写好用 `agentscript validate <file> --url <目标页面 URL>` 校验：错误码带行号必须改，`warnings` 是启发式提示、不阻断但要按建议处理；再把文件和标识交给用户，由用户在选项页安装批准；不要声称已经装好或可以立即调用。脚本语法与入口形态错误由扩展在导入/批准前静态拦截（`JS_SYNTAX_ERROR` / `JS_ENTRY_SHAPE`），带错不能批准。
+4. **脚本只产出文件，不安装。** 优先用 `agentscript new <name> --template read|write|visible|spa` 起步（会标注待替换的占位），写好用 `agentscript validate <file> --url <目标页面 URL>` 校验：错误码带行号必须改，`warnings` 是启发式提示、不阻断但要按建议处理。交付时可以把文件和标识交给用户，由用户在选项页安装批准；也可以在用户已打开已配对浏览器时运行 `agentscript install <file>` 把同一张批准卡片直接打开（默认立即返回 `pending_approval`，**不代表已安装**，仍要用户亲自点「批准安装」；解析失败会带错误码与行号、不开卡）。不要声称已经装好或可以立即调用。脚本语法与入口形态错误由扩展在导入/批准前静态拦截（`JS_SYNTAX_ERROR` / `JS_ENTRY_SHAPE`，`install` 也会把它们连同 `line` 一起返回），带错不能批准。
 5. **能力缺失不是失败。** `CAPABILITY_NOT_FOUND` 先看 message：说「已停用」就请用户去选项页启用；说「有执行器离线」就先 `agentscript status` 并请用户打开浏览器；确认没有这个能力，再走编写脚本流程。
 6. **页面不兼容不要重试。** `PAGE_INCOMPATIBLE` 表示脚本的兼容性断言判断当前页面已不适配（常见于站点改版）。重试不会解决；把 message 里的原因转告用户，说明脚本需要作者更新或停用。
 7. **版本不兼容不要重试。** `EXECUTOR_INCOMPATIBLE` 表示扩展与宿主版本不兼容（要求主版本和次版本一致）。凭据仍有效、无需重新配对；请用户更新扩展或 CLI 使两者版本一致（Windows 宿主可在说明并取得同意后运行 `agentscript upgrade`，先用 `agentscript upgrade --check` 看是否有新版本），并可用 `agentscript status` 查看 `extensionVersion` / `compatible` / `incompatibleReason`。

@@ -17,6 +17,9 @@ pub const INVOCATION_CANCELLED_QUEUED_MESSAGE: &str = "调用在排队中被取�
 pub const CANCEL_CONFIRM_MS: u64 = 5000;
 // 实时能力查询的超时：查询超时按空处理，list 不阻塞
 pub const QUERY_CAPABILITIES_TIMEOUT_MS: u64 = 3000;
+// 向执行器转交待审草稿（`agentscript install`）后等它确认接收的上限：
+// 扩展只需静态解析 + 存待审槽位 + 广播/打开选项页，回环上很快
+pub const INSTALL_OFFER_TIMEOUT_MS: u64 = 5000;
 
 // 错误码是稳定标识（ADR-0012）：调用方与界面按码做判断，message 是中文详情，用于排障。
 pub const ERROR_CODES: &[&str] = &[
@@ -25,6 +28,7 @@ pub const ERROR_CODES: &[&str] = &[
     "EXECUTOR_NOT_FOUND",
     "CAPABILITY_NOT_FOUND",
     "AMBIGUOUS_CAPABILITY",
+    "AMBIGUOUS_EXECUTOR",
     "INVALID_PARAMS",
     "TIMEOUT",
     "SCRIPT_ERROR",
