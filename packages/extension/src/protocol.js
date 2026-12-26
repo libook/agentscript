@@ -5,6 +5,9 @@ export const DEFAULT_CONCURRENCY = 4;
 // 取消执行中调用：宿主发 cancel 后执行器关闭临时页、以 INVOCATION_CANCELLED 结算（ADR-0020）。
 // 排队中取消的 message 在宿主侧（确定未执行，可安全重试）；这里是执行中取消的 message。
 export const INVOCATION_CANCELLED_RUNNING_MESSAGE = '调用执行中被取消：临时页面已强制关闭，副作用可能已发生；写操作请先人工确认后再重试';
+// 启动时发现上一轮遗留的 pending 调用（扩展被重启/挂起打断）：记录标 UNKNOWN，
+// 通道连上后以 EXECUTOR_OFFLINE 通知宿主立刻收场，不必干等 10 秒宽限。
+export const STALE_INVOCATION_OFFLINE_MESSAGE = '扩展在调用完成前重启，结果未知；这次调用的副作用可能已经发生，写操作请先人工确认';
 
 // 宿主被用户主动停止后：这段时间内加快重连，好让"停掉后马上又用"的那条命令接得上（ADR-0008）
 export const HOST_STOPPED_RETRY_MS = 5_000;

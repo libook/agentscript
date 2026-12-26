@@ -23,6 +23,11 @@ function mockApi({ finalUrl, executeImpl, loadStatus = 'complete', blankReads = 
   let nextId = 1;
   const tabs = new Map();
   const committedListeners = new Set();
+  const removedListeners = new Set();
+  const notifyRemoved = (id, info = {}) => {
+    const full = { windowId: 1, isWindowClosing: false, ...info };
+    for (const f of [...removedListeners]) f(id, full);
+  };
   return {
     calls,
     // 模拟浏览器广播顶层/子框架的文档提交
@@ -31,6 +36,13 @@ function mockApi({ finalUrl, executeImpl, loadStatus = 'complete', blankReads = 
       for (const f of [...committedListeners]) f(full);
     },
     committedListenerCount() { return committedListeners.size; },
+    // 模拟用户关掉标签页/窗口：tab 从表里消失并广播 tabs.onRemoved
+    emitRemoved(id, info = {}) {
+      if (!tabs.has(id)) return;
+      tabs.delete(id);
+      notifyRemoved(id, info);
+    },
+    removedListenerCount() { return removedListeners.size; },
     webNavigation: {
       onCommitted: {
         addListener(f) { committedListeners.add(f); },
@@ -54,7 +66,15 @@ function mockApi({ finalUrl, executeImpl, loadStatus = 'complete', blankReads = 
         tab.reads++;
         return { id, url: tab.url, status: tab.status };
       },
-      async remove(id) { tabs.delete(id); calls.removed.push(id); },
+      async remove(id) {
+        const existed = tabs.delete(id);
+        calls.removed.push(id);
+        if (existed) notifyRemoved(id); // 引擎自己关页也会广播，用来验证不会误报 PAGE_CLOSED
+      },
+      onRemoved: {
+        addListener(f) { removedListeners.add(f); },
+        removeListener(f) { removedListeners.delete(f); },
+      },
     },
     userScripts: {
       async execute(injection) {
@@ -107,6 +127,8 @@ async function setup(t, apiOpts, source = SOURCE) {
   const api = mockApi(apiOpts);
   const channel = fakeChannel();
   const engine = new ExecutionEngine({ api, store, channel });
+  // 与 background.js 一样把 tabs.onRemoved 接到引擎
+  api.tabs.onRemoved.addListener((tabId, info) => engine.handleTabRemoved(tabId, info));
   return { store, api, channel, engine, storage };
 }
 
@@ -729,6 +751,7 @@ test('取消执行中调用：关页、清导航监听，等页面关闭后以 I
   assert.equal(await engine.cancel('invCancel', { reason: 'cancelled' }), true);
   await running;
 
+  assert.equal(channel.sent.length, 1, '引擎自己关页触发 onRemoved 不得再补一条 PAGE_CLOSED');
   assert.deepEqual(api.calls.removed, [1]);
   assert.equal(api.committedListenerCount(), 0);
   assert.deepEqual(removedAtSend, [1], '必须等临时页关闭后再结算 INVOCATION_CANCELLED');
@@ -777,4 +800,110 @@ test('宿主会话丢失：terminateAll 硬终止全部活跃调用，不发结�
   assert.deepEqual([...api.calls.removed].sort(), [1, 2]);
   assert.equal(api.committedListenerCount(), 0);
   assert.deepEqual(engine.queueSnapshot(), []);
+});
+
+// ===== 执行期间临时页被关闭（PAGE_CLOSED，L1）=====
+
+test('执行中用户关闭临时页：立刻以 PAGE_CLOSED 结算，不等 @timeout', async (t) => {
+  const { api, channel, engine } = await setup(t, { executeImpl: () => new Promise(() => {}) });
+  const started = Date.now();
+  const running = engine.handleInvoke({ id: 'invClosed', name: 'get-item', params: { id: 'a1' } });
+  while (api.calls.executed.length === 0) await new Promise((r) => setTimeout(r, 5));
+
+  api.emitRemoved(1);
+  await running;
+
+  assert.ok(Date.now() - started < 1500, `不应等到 @timeout（2s），实际 ${Date.now() - started}ms`);
+  assert.equal(channel.sent.length, 1);
+  assert.equal(channel.sent[0].type, 'error');
+  assert.equal(channel.sent[0].code, 'PAGE_CLOSED');
+  assert.match(channel.sent[0].message, /临时页面被关闭/);
+  assert.match(channel.sent[0].message, /标签页/);
+  assert.match(channel.sent[0].message, /不会再继续/);
+  assert.equal(api.committedListenerCount(), 0, '导航监听要随结算清掉');
+  assert.deepEqual(engine.queueSnapshot(), []);
+  assert.equal(await engine.cancel('invClosed', { reason: 'cancelled' }), false, '已结算的调用不能再取消出第二条错误');
+  assert.equal(channel.sent.length, 1);
+});
+
+test('窗口关闭时文案说明是窗口（isWindowClosing 只进 message）', async (t) => {
+  const { api, channel, engine } = await setup(t, { executeImpl: () => new Promise(() => {}) });
+  const running = engine.handleInvoke({ id: 'invWinClose', name: 'get-item', params: { id: 'a1' } });
+  while (api.calls.executed.length === 0) await new Promise((r) => setTimeout(r, 5));
+
+  api.emitRemoved(1, { isWindowClosing: true });
+  await running;
+
+  assert.equal(channel.sent.length, 1);
+  assert.equal(channel.sent[0].code, 'PAGE_CLOSED');
+  assert.match(channel.sent[0].message, /你关了该窗口/);
+});
+
+test('加载阶段用户关闭临时页：不注入，立刻 PAGE_CLOSED', async (t) => {
+  const { api, channel, engine } = await setup(t, { loadStatus: 'loading' });
+  const started = Date.now();
+  const running = engine.handleInvoke({ id: 'invLoadClosed', name: 'get-item', params: { id: 'a1' } });
+  while (api.calls.created.length === 0) await new Promise((r) => setTimeout(r, 5));
+  assert.equal(api.calls.executed.length, 0);
+
+  api.emitRemoved(1);
+  await running;
+
+  assert.ok(Date.now() - started < 1500, `不应等到 @timeout（2s），实际 ${Date.now() - started}ms`);
+  assert.equal(api.calls.executed.length, 0);
+  assert.equal(channel.sent.length, 1);
+  assert.equal(channel.sent[0].code, 'PAGE_CLOSED');
+});
+
+test('引擎自己关页（成功/失败）不误报 PAGE_CLOSED；重复 onRemoved 不重复结算', async (t) => {
+  const { api, channel, engine } = await setup(t);
+  await engine.handleInvoke({ id: 'invOk', name: 'get-item', params: { id: 'a1' } });
+  assert.deepEqual(channel.sent, [{ type: 'result', id: 'invOk', result: { id: 'a1', title: 'T' } }]);
+  assert.equal(engine.handleTabRemoved(1), false, '页面已关/已摘除反查，重复事件忽略');
+  assert.equal(channel.sent.length, 1);
+
+  const s2 = await setup(t, { executeImpl: () => new Promise(() => {}) });
+  const running = s2.engine.handleInvoke({ id: 'invDup', name: 'get-item', params: { id: 'a1' } });
+  while (s2.api.calls.executed.length === 0) await new Promise((r) => setTimeout(r, 5));
+  s2.api.emitRemoved(1);
+  assert.equal(s2.engine.handleTabRemoved(1), false, '第二次 onRemoved 不得再发一条');
+  await running;
+  assert.equal(s2.channel.sent.length, 1);
+});
+
+test('取消进行中用户又关页：不抢报 PAGE_CLOSED，仍按 INVOCATION_CANCELLED 结算', async (t) => {
+  const { api, channel, engine } = await setup(t, { executeImpl: () => new Promise(() => {}) });
+  const running = engine.handleInvoke({ id: 'invCancelClosed', name: 'get-item', params: { id: 'a1' } });
+  while (api.calls.executed.length === 0) await new Promise((r) => setTimeout(r, 5));
+
+  const cancelling = engine.cancel('invCancelClosed', { reason: 'cancelled' });
+  api.emitRemoved(1); // cancel 已置 cancelled、等待 finally 收尾的窗口里用户也关了页
+  await cancelling;
+  await running;
+
+  assert.equal(channel.sent.length, 1);
+  assert.equal(channel.sent[0].code, 'INVOCATION_CANCELLED');
+});
+
+test('P3 兜底：Chrome 关页英文错误串映射为 PAGE_CLOSED（execute 抛错 / 返回 error / error 包络）', async (t) => {
+  const rejectCase = await setup(t, {
+    executeImpl: async () => { throw new Error('No tab with id: 42.'); },
+  });
+  await rejectCase.engine.handleInvoke({ id: 'invGone1', name: 'get-item', params: { id: 'a1' } });
+  assert.equal(rejectCase.channel.sent[0].code, 'PAGE_CLOSED');
+  assert.match(rejectCase.channel.sent[0].message, /No tab with id/);
+
+  const errorResultCase = await setup(t, {
+    executeImpl: async () => [{ error: 'Tab containing frame with ID 0 was removed.' }],
+  });
+  await errorResultCase.engine.handleInvoke({ id: 'invGone2', name: 'get-item', params: { id: 'a1' } });
+  assert.equal(errorResultCase.channel.sent[0].code, 'PAGE_CLOSED');
+  assert.match(errorResultCase.channel.sent[0].message, /Tab containing frame with ID 0 was removed/);
+
+  const envelopeCase = await setup(t, {
+    executeImpl: async () => [{ result: { __agsEnvelope: 'error', error: 'No tab with id: 7' } }],
+  });
+  await envelopeCase.engine.handleInvoke({ id: 'invGone3', name: 'get-item', params: { id: 'a1' } });
+  assert.equal(envelopeCase.channel.sent[0].code, 'PAGE_CLOSED');
+  assert.match(envelopeCase.channel.sent[0].message, /No tab with id: 7/);
 });

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### 新增
+
+- **执行中临时页被关闭即时结算（`PAGE_CLOSED`）**：扩展把 `tabs.onRemoved` 接入执行引擎，执行期间用户关掉临时标签页/窗口时立刻以新错误码 `PAGE_CLOSED` 结算（不等 `@timeout`，message 区分标签页与窗口），引擎自关（正常结束、失败、取消）不误报；Chrome 的英文关页错误串（`No tab with id`、`Tab containing frame with ID 0 was removed.`）兜底映射为 `PAGE_CLOSED`。全链路同步：`crates/host/src/protocol.rs` 的 `ERROR_CODES`、`error-text.js` 文案与下一步建议、中英文 locale、`docs/user-guide.md` 与 `skills/agentscript/references/call.md`；处置为不自动重试、视为人工中止，写操作先向用户确认副作用。扩展启动时把上一轮遗留的 `pending` 调用标为 `UNKNOWN` 并返回被改写的 id，通道连上后以 `EXECUTOR_OFFLINE` 通知宿主立刻收场（宿主只认仍 `pending` 的调用，不必干等 10 秒宽限）；宿主把 WebSocket Close 帧的 code/reason 记入诊断日志（`ws_closed`，不参与状态判定）。
+
 ### 变更
 
 - **文档与扩展商店**：Chrome 扩展已在 [Chrome Web Store](https://chromewebstore.google.com/detail/agentscript/hmaolijboalhgmjojebajfmgehmnlllj) 上架。README（中英文）、`docs/user-guide.md`、`skills/agentscript/SKILL.md`（升至 1.4.1）与 `skills/agentscript/scripts/install.sh` 的下一步提示统一指向 Chrome Web Store（Edge 需在 `edge://extensions` 开启「允许来自其他商店的扩展」），Release 的 `agentscript-extension-chrome-X.Y.Z.zip` 保留为无法访问商店或离线时的备用加载方式；`docs/agents/releasing.md` 与 ADR-0026/0027 进展注记同步。新增 `docs/agents/store-listings.md`，记录 Chrome Web Store 中英文摘要（英文摘要修正为 132 字符以内）与详细说明（中文 2,726 字符、英文 5,973 字符，按「用途、为何安装、如何使用、使用前留意、隐私链接」组织，直接陈述功能，不用「不是……而是……」句式）。

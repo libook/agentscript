@@ -2,7 +2,7 @@
 import { ChannelClient, detectBrowser } from './channel.js';
 import { ScriptStore } from './store.js';
 import { ExecutionEngine } from './engine.js';
-import { DEFAULT_PORT, DEFAULT_CONCURRENCY } from './protocol.js';
+import { DEFAULT_PORT, DEFAULT_CONCURRENCY, STALE_INVOCATION_OFFLINE_MESSAGE } from './protocol.js';
 import { checkInstallable, installBannerPlan, isAgentScriptUrl } from './direct-install.js';
 import { InvocationLog } from './invocation-log.js';
 import { I18n } from './i18n.js';
@@ -151,7 +151,12 @@ api.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 function forgetTab(tabId) {
   for (const key of detected) if (key.startsWith(`${tabId}|`)) detected.delete(key);
 }
-api.tabs.onRemoved.addListener(forgetTab);
+api.tabs.onRemoved.addListener((tabId, removeInfo) => {
+  forgetTab(tabId);
+  // 执行期间临时页被关掉（L1）：引擎按 PAGE_CLOSED 即时结算，不等 @timeout；
+  // 引擎自关的页已在反查表里摘除，不会误报
+  engine?.handleTabRemoved(tabId, removeInfo);
+});
 
 async function detectInstall(tabId, url) {
   const key = `${tabId}|${url}`;
@@ -275,11 +280,19 @@ api.runtime.onInstalled.addListener(({ reason }) => {
   if (reason === 'install') api.runtime.openOptionsPage();
 });
 
+// 上一轮遗留 pending 调用的收尾错误（STALE_INVOCATION_OFFLINE_MESSAGE）：宿主可能还挂着这些
+// 调用在等宽限期。写进 outbox，通道连上（hello_ok 后 flushOutbox）就补交过去；
+// 宿主只认仍 pending 的 id，已收场的直接忽略。
+
 // 启动：收尾上一轮遗留的在途调用 → 清理孤儿 tab → 刷新能力 → 连接
 (async () => {
   await ensureI18n();
-  const stale = await invocationLog.settleStale(); // 遗留的 pending 一律变 UNKNOWN
-  if (stale) console.log(`[agentscript] ${stale} invocation(s) left unknown (previous run did not finish)`);
+  const stale = await invocationLog.settleStale(); // 遗留的 pending 一律变 UNKNOWN，返回被改的 id
+  if (stale.length) console.log(`[agentscript] ${stale.length} invocation(s) left unknown (previous run did not finish)`);
+  for (const id of stale) {
+    try { await channel.sendError(id, 'EXECUTOR_OFFLINE', STALE_INVOCATION_OFFLINE_MESSAGE); }
+    catch (e) { console.warn('[agentscript] failed to queue stale invocation error:', id, e?.message ?? e); }
+  }
   await engine.cleanupOrphans();
   await refreshCapabilities();
   await channel.start();

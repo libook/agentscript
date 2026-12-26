@@ -21,7 +21,8 @@ export class ExecutionEngine {
     this.store = store;     // ScriptStore
     this.channel = channel; // ChannelClient（sendResult/sendError）
     this.log = logger;
-    this.active = new Map(); // invocationId -> { tabId, timer, cancelled }
+    this.active = new Map(); // invocationId -> { tabId, timer, cancelled, settled, pageClosed }
+    this.tabToInvocation = new Map(); // tabId -> invocationId：tabs.onRemoved 反查（L1）
   }
 
   // 通道 onInvoke 入口
@@ -54,6 +55,7 @@ export class ExecutionEngine {
     const done = new Promise((resolve) => { resolveDone = resolve; });
     const record = {
       tabId: null, timer: null, cancelled: false, cancelReported: false,
+      pageClosed: false, settled: false,
       stopWatch: null, cancelPromise, rejectCancel, done,
     };
     this.active.set(id, record);
@@ -64,12 +66,13 @@ export class ExecutionEngine {
       const tab = await this.api.tabs.create({ url: check.url, active: script.visible === true });
       tabId = tab.id;
       record.tabId = tabId;
+      this.tabToInvocation.set(tabId, id);
       await this.rememberTab(id, tabId);
-      if (record.cancelled) return;
+      if (record.cancelled || record.pageClosed) return;
 
       // 4. 等加载完成
       await this.waitForLoad(tabId, deadline, check.url, record);
-      if (record.cancelled) return;
+      if (record.cancelled || record.pageClosed) return;
 
       // 注入前一刻复核实际 URL：必须在 @match 内，且不得落在 @exclude 内
       const current = await this.api.tabs.get(tabId);
@@ -97,7 +100,7 @@ export class ExecutionEngine {
       } finally {
         watch.stop();
       }
-      if (record.cancelled) return;
+      if (record.cancelled || record.pageClosed) return;
 
       // 6. 结果处理
       const first = Array.isArray(results) ? results[0] : results;
@@ -115,15 +118,22 @@ export class ExecutionEngine {
       const bytes = new TextEncoder().encode(json).length;
       if (bytes > RESULT_LIMIT_BYTES)
         return this.fail(id, 'RESULT_TOO_LARGE', '结果超过 1 MiB 上限', bytes);
+      if (!this.claimSettlement(record)) return;
       this.channel.sendResult(id, value, bytes); // 字节数进调用记录（出参不入库）
       this.active.delete(id);
     } catch (e) {
-      if (record.cancelled) return;
+      if (record.cancelled || record.pageClosed) return;
       if (e?.code === 'TIMEOUT') return this.fail(id, 'TIMEOUT', `执行超过 ${script.timeoutSeconds}s 超时`);
-      this.fail(id, 'SCRIPT_ERROR', String(e?.message ?? e));
+      const text = String(e?.message ?? e);
+      if (this.isChromePageGone(text)) {
+        record.pageClosed = true;
+        return this.fail(id, 'PAGE_CLOSED', this.pageClosedMessage({ detail: text }));
+      }
+      this.fail(id, 'SCRIPT_ERROR', text);
     } finally {
-      // 7. 无论成败关页
+      // 7. 无论成败关页。先摘掉反查表：引擎自己关页（或被取消）触发的 onRemoved 不得误报成用户关页
       clearTimeout(record.timer);
+      if (tabId != null) this.tabToInvocation.delete(tabId);
       try {
         if (tabId != null) {
           try { await this.api.tabs.remove(tabId); } catch {}
@@ -228,7 +238,58 @@ export class ExecutionEngine {
       const actual = text.split(NAVIGATED_SENTINEL)[1].trim();
       return this.fail(id, 'PAGE_NAVIGATED', `注入时页面已跳走，实际地址 ${actual} 不在 @match 范围内或落在 @exclude 排除范围内`);
     }
+    if (this.isChromePageGone(text)) {
+      const record = this.active.get(id);
+      if (record) record.pageClosed = true;
+      return this.fail(id, 'PAGE_CLOSED', this.pageClosedMessage({ detail: text }));
+    }
     return this.fail(id, 'SCRIPT_ERROR', text);
+  }
+
+  // 结算幂等位：同一次调用只发一个终态。用户关页、引擎自关、取消、超时可能同时发生，
+  // 没有这个位就会先发 PAGE_CLOSED 再发 TIMEOUT，宿主那边只能任选其一。
+  claimSettlement(record) {
+    if (!record || record.settled) return false;
+    record.settled = true;
+    return true;
+  }
+
+  // 执行期间临时页面被关闭（L1）：很可能用户关了该标签页/窗口。
+  // 由 background 的 tabs.onRemoved 转发进来。引擎自己关页前已摘除 tabToInvocation，
+  // 已结算/已取消的调用不匹配，因此只会命中"执行途中被外部关掉"这一种情况。
+  handleTabRemoved(tabId, removeInfo = {}) {
+    const id = this.tabToInvocation.get(tabId);
+    if (id == null) return false;
+    const record = this.active.get(id);
+    if (!record || record.tabId !== tabId) return false;
+    // 取消已在进行（马上由引擎自己关页）或已经结算过：都不要再报 PAGE_CLOSED
+    if (record.cancelled || !this.claimSettlement(record)) return false;
+    record.pageClosed = true;
+    clearTimeout(record.timer);
+    record.stopWatch?.();
+    // 打断正在等待的加载/执行：waitExecution 直接竞争 cancelPromise，waitForLoad 轮询检查 pageClosed
+    const e = new Error('page closed');
+    e.code = 'PAGE_CLOSED';
+    record.rejectCancel?.(e);
+    this.channel.sendError(
+      id,
+      'PAGE_CLOSED',
+      this.pageClosedMessage({ windowClosing: removeInfo?.isWindowClosing === true }),
+    );
+    return true;
+  }
+
+  // Chrome 关页/关窗时给出的英文错误串（P3 兜底）：onRemoved 事件漏投或 execute 先一步失败时，
+  // 靠它把错误认成 PAGE_CLOSED，而不是一个像脚本写坏的 SCRIPT_ERROR。
+  isChromePageGone(text) {
+    return /Tab containing frame with ID 0 was removed\.|No tab with id/.test(String(text ?? ''));
+  }
+
+  // PAGE_CLOSED 的 message。isWindowClosing 只体现在文案上（P8），错误码语义一致。
+  pageClosedMessage({ windowClosing = false, detail = '' } = {}) {
+    const target = windowClosing ? '窗口' : '标签页';
+    const base = `执行期间临时页面被关闭（很可能你关了该${target}），脚本可能已执行一部分、不会再继续；写操作请先向用户确认是否已生效，只读可重试`;
+    return detail ? `${base}（${detail}）` : base;
   }
 
   // 注入期再断言一次实际落点（ADR-0015 / ADR-0021）：@match 内且不在 @exclude 内。
@@ -422,6 +483,9 @@ export class ExecutionEngine {
       if (record?.cancelled) {
         const e = new Error('cancelled'); e.code = 'CANCELLED'; throw e;
       }
+      if (record?.pageClosed) {
+        const e = new Error('page closed'); e.code = 'PAGE_CLOSED'; throw e;
+      }
       const tab = await this.api.tabs.get(tabId);
       const url = tab.url ?? '';
       const committed = url !== '' && (url !== 'about:blank' || expectedUrl === 'about:blank');
@@ -491,6 +555,8 @@ export class ExecutionEngine {
 
   // bytes 只在"结果算出来了但被拒收"（RESULT_TOO_LARGE）时给：那时大小本身就是答案
   fail(id, code, message, bytes) {
+    const record = this.active.get(id);
+    if (record && !this.claimSettlement(record)) return;
     this.channel.sendError(id, code, message, bytes);
   }
 
@@ -509,7 +575,8 @@ export class ExecutionEngine {
     await record.done;
     if (opts.reason === 'cancelled' && !record.cancelReported) {
       record.cancelReported = true;
-      await this.channel.sendError?.(id, 'INVOCATION_CANCELLED', opts.message ?? INVOCATION_CANCELLED_RUNNING_MESSAGE);
+      if (this.claimSettlement(record))
+        await this.channel.sendError?.(id, 'INVOCATION_CANCELLED', opts.message ?? INVOCATION_CANCELLED_RUNNING_MESSAGE);
     }
     return true;
   }

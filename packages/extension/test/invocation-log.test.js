@@ -127,18 +127,19 @@ test('重复 settle 不改写已定案的记录', async () => {
   assert.equal(r.resultBytes, 7);
 });
 
-test('settleStale：上一轮遗留的 pending 一律变 UNKNOWN', async () => {
+test('settleStale：上一轮遗留的 pending 一律变 UNKNOWN，并返回被改写的 id', async () => {
   const storage = memoryStorage();
   const log = mk(storage);
   await log.begin({ id: 'i1', capability: 'ns/x' });
   await log.begin({ id: 'i2', capability: 'ns/y' });
   await log.settle('i2', { status: 'ok' });
   assert.equal((await log.list()).total, 1); // i1 还是 pending，不出现
-  assert.equal(await log.settleStale(), 1);
+  assert.deepEqual(await log.settleStale(), ['i1']);
   const r = await log.list();
   assert.equal(r.total, 2);
   assert.equal(r.records.find((x) => x.id === 'i1').status, 'UNKNOWN');
   assert.equal(r.records.find((x) => x.id === 'i2').status, 'ok');
+  assert.deepEqual(await log.settleStale(), [], '没有遗留 pending 时返回空数组，可安全重复调用');
 });
 
 test('列表：按时间倒序、支持能力与状态筛选', async () => {
