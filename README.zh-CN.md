@@ -189,7 +189,7 @@ Skill 不需要剪贴板或手工复制：CLI 内嵌了 skill。`agentscript ski
 
 - 下方[从源码构建](#从源码构建)与[写一个能力](#写一个能力)
 - [参与贡献](CONTRIBUTING.zh-CN.md) · [English](CONTRIBUTING.md)、[维护者](MAINTAINERS.md)、[开发约定](AGENTS.md) 与 [`docs/agents/`](docs/agents/)（测试规则、发版检查清单见 [releasing.md](docs/agents/releasing.md)）
-- [架构决策记录](docs/adr/)：ADR-0001 ～ ADR-0027（代码与调用分离、配对通道、临时页、CSP 安全解析、批准为事件、版本兼容、取消调用、网络权限、Rust 宿主重写、宿主分发与安装布局等）
+- [架构决策记录](docs/adr/)：ADR-0001 ～ ADR-0028（代码与调用分离、配对通道、临时页、CSP 安全解析、批准为事件、版本兼容、取消调用、网络权限、Rust 宿主重写、宿主分发与安装布局、开发会话网络观测等）
 - [第三方软件声明](THIRD_PARTY_NOTICES.md)、[CHANGELOG](CHANGELOG.md)
 
 ## 从源码构建

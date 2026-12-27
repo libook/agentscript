@@ -189,7 +189,7 @@ Key error codes: `HOST_NOT_INSTALLED` (the resolver could not find the host), `P
 
 - [Build and run from source](#build-and-run-from-source) and [write a capability](#writing-a-capability) below
 - [Contributing](CONTRIBUTING.md) · [简体中文](CONTRIBUTING.zh-CN.md), [Maintainers](MAINTAINERS.md), [Development conventions](AGENTS.md) and [`docs/agents/`](docs/agents/) (testing rules, release checklist in [releasing.md](docs/agents/releasing.md))
-- [Architecture decision records](docs/adr/): ADR-0001 to ADR-0027 (code/call separation, pairing channel, ephemeral pages, CSP-safe parsing, approval as an event, version compatibility, cancellation, network permissions, Rust host, host distribution, and more)
+- [Architecture decision records](docs/adr/): ADR-0001 to ADR-0028 (code/call separation, pairing channel, ephemeral pages, CSP-safe parsing, approval as an event, version compatibility, cancellation, network permissions, Rust host, host distribution, dev-session network observation, and more)
 - [Third-party notices](THIRD_PARTY_NOTICES.md), [CHANGELOG](CHANGELOG.md)
 
 ## Build and run from source
