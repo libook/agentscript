@@ -372,7 +372,7 @@ test('开发会话标签页：独立标签与面板、默认按钮禁用、面�
   assert.match(html, /id="tabDev"[^>]*aria-controls="panelDev"[^>]*data-tab="dev"/, '开发会话标签必须控制自己的面板');
   assert.match(html, /id="panelDev"[^>]*role="tabpanel"[^>]*aria-labelledby="tabDev"/, '开发会话面板要带正确的可访问性关联');
   assert.match(js, /if \(name === 'dev'\) refreshDev\(\)/, '切到开发会话页要立刻刷新');
-  for (const id of ['devStop', 'devClear']) {
+  for (const id of ['devDone', 'devStop', 'devClear', 'devFrozenClear']) {
     const tag = new RegExp(`<button id="${id}"[^>]*>`).exec(html);
     assert.ok(tag, `找不到 #${id}`);
     assert.match(tag[0], /\bdisabled\b/, `#${id} 必须初始禁用`);
@@ -382,6 +382,13 @@ test('开发会话标签页：独立标签与面板、默认按钮禁用、面�
   assert.match(js, /\$\('devClear'\)\.addEventListener\('click', \(\) => endDevSession\('dev_session_clear'\)\)/, '清空按钮必须走后台消息');
   assert.match(js, /\$\('devStop'\)\.setAttribute\('aria-disabled', String\(!session\)\)/, '停用状态要同步 aria-disabled，否则读屏与自动化仍视为禁用');
   assert.match(js, /\$\('devClear'\)\.setAttribute\('aria-disabled', String\(!session\)\)/, '停用状态要同步 aria-disabled');
+  assert.match(js, /\$\('devDone'\)\.addEventListener\('click', freezeDevSession\)/, '完成按钮走冻结消息');
+  assert.match(js, /type: 'dev_session_freeze'/, '冻结走 dev_session_freeze 后台消息');
+  assert.match(js, /\$\('devDone'\)\.setAttribute\('aria-disabled', String\(!session\)\)/, '完成按钮同步 aria-disabled');
+  assert.match(js, /\$\('devFrozenClear'\)\.addEventListener\('click', \(\) => endDevSession\('dev_session_clear'\)\)/, '冻结清除走清空消息');
+  assert.match(js, /\$\('devFrozenClear'\)\.setAttribute\('aria-disabled', String\(!frozen\)\)/, '冻结清除按钮同步 aria-disabled');
+  assert.match(js, /dev_panel_frozen/, '冻结态展示剩余时间与条目数');
+  assert.match(js, /frozen: res\.frozen \?\? null/, '面板状态要保存后台返回的冻结快照');
   assert.ok(!/dev_session_start/.test(js), '选项页不能开启开发会话（只有用户手势的弹窗能开启）');
   const devBlock = js.slice(js.indexOf('// ---------- 开发会话'), js.indexOf('// ---------- 启动 ----------'));
   assert.ok(!/innerHTML/.test(devBlock), '状态面板渲染不得使用 innerHTML');

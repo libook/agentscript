@@ -412,5 +412,14 @@
   "dev_badge_title": { "message": "AgentScript 开发会话 · 剩余 {remaining} · {net}" },
   "popup_l2": { "message": "同时采集页面内脚本请求（L2，页面可能检测到包装）" },
   "dev_capture_storage_full": { "message": "会话缓冲写入失败（storage.session 配额可能已满）：后续观测仅保留在内存中，停止会话后即丢失，请尽快停止。" },
-  "dev_capture_l2_failed": { "message": "页面内脚本观测（L2）注入失败，本次会话已降级为网络层与页面快照采集。" }
+  "dev_capture_l2_failed": { "message": "页面内脚本观测（L2）注入失败，本次会话已降级为网络层与页面快照采集。" },
+  "popup_done": { "message": "完成并交给 Agent" },
+  "popup_frozen_state": { "message": "快照已冻结，等待 Agent 读取 · 剩余 {remaining}" },
+  "popup_frozen_clear": { "message": "清除冻结快照" },
+  "dev_done": { "message": "完成并交给 Agent" },
+  "dev_panel_frozen": { "message": "快照已冻结，等待 Agent 读取 · 剩余 {remaining} · 请求 {requests} 条" },
+  "dev_frozen_clear": { "message": "清除冻结快照" },
+  "err_dev_session_required": { "message": "当前没有开发会话或可读快照：请用户在浏览器扩展工具栏弹窗里对目标页面开启开发会话（Agent/CLI 不能开启）。" },
+  "err_dev_session_ended": { "message": "开发会话已停止、到期或冻结快照已清除；需要时请用户重新开启开发会话。" },
+  "err_wait_timeout": { "message": "等待开发会话新观测超时（可以安全重试）。" }
 }

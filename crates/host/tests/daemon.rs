@@ -1492,3 +1492,219 @@ async fn debug_show_validates_params_and_reports_executor_offline_fast() {
     assert!(started.elapsed() < std::time::Duration::from_millis(2000), "不应等到 5 秒查询超时");
     daemon.close().await;
 }
+
+// ---- 开发会话观测交付（capture show / wait / clear，P2.4 / ADR-0028）----
+
+#[tokio::test]
+async fn capture_show_wait_clear_fans_out_and_prioritizes_errors() {
+    let daemon = start_daemon().await;
+    let chrome = paired_default(&daemon).await;
+    let firefox = paired_executor(
+        &daemon,
+        PairedOptions { name: "firefox".into(), browser: "firefox".into(), ..Default::default() },
+    )
+    .await;
+
+    // 1) show 多执行器并行：错误按 DEV_SESSION_ENDED > WAIT_TIMEOUT > DEV_SESSION_REQUIRED 优先
+    let d = daemon.clone();
+    let p = tokio::spawn(async move { d.capture("show".into(), None, vec![], None, None).await });
+    let q1 = chrome.ws.next().await;
+    let q2 = firefox.ws.next().await;
+    assert_eq!(q1["type"], "query_capture");
+    assert_eq!(q1["action"], "show");
+    assert!(q1.get("section").is_none());
+    assert!(q1.get("ids").is_none());
+    assert!(q1.get("waitMs").is_none());
+    assert_eq!(q2["type"], "query_capture");
+    assert_ne!(q1["requestId"], q2["requestId"]);
+    chrome.ws.send(json!({
+        "type": "capture_result", "requestId": q1["requestId"], "ok": false,
+        "error": {"code": "DEV_SESSION_REQUIRED", "message": "没有开发会话"}
+    }));
+    firefox.ws.send(json!({
+        "type": "capture_result", "requestId": q2["requestId"], "ok": false,
+        "error": {"code": "DEV_SESSION_ENDED", "message": "开发会话已结束"}
+    }));
+    let r = p.await.unwrap();
+    assert_eq!(err_code(&r), "DEV_SESSION_ENDED");
+
+    // WAIT_TIMEOUT 优先于 DEV_SESSION_REQUIRED
+    let d = daemon.clone();
+    let p = tokio::spawn(async move { d.capture("show".into(), None, vec![], None, None).await });
+    let q1 = chrome.ws.next().await;
+    let q2 = firefox.ws.next().await;
+    chrome.ws.send(json!({
+        "type": "capture_result", "requestId": q1["requestId"], "ok": false,
+        "error": {"code": "WAIT_TIMEOUT", "message": "等待超时"}
+    }));
+    firefox.ws.send(json!({
+        "type": "capture_result", "requestId": q2["requestId"], "ok": false,
+        "error": {"code": "DEV_SESSION_REQUIRED", "message": "没有开发会话"}
+    }));
+    let r = p.await.unwrap();
+    assert_eq!(err_code(&r), "WAIT_TIMEOUT");
+
+    // 2) show 指定 --browser 与 section/ids 透传；命中者返回清单/选读
+    let d = daemon.clone();
+    let p = tokio::spawn(async move {
+        d.capture(
+            "show".into(),
+            Some("page".into()),
+            vec!["page:1".into(), "req:1".into()],
+            None,
+            Some("firefox"),
+        )
+        .await
+    });
+    let q = firefox.ws.next().await;
+    assert_eq!(q["type"], "query_capture");
+    assert_eq!(q["action"], "show");
+    assert_eq!(q["section"], "page");
+    assert_eq!(q["ids"], json!(["page:1", "req:1"]));
+    firefox.ws.send(json!({
+        "type": "capture_result", "requestId": q["requestId"], "ok": true,
+        "state": "active", "sessionId": "s1", "revision": 3,
+        "createdAt": "2026-01-01T00:00:00.000Z", "expiresAt": "2026-01-01T00:15:00.000Z",
+        "observedAt": "2026-01-01T00:01:00.000Z",
+        "envelope": {
+            "kind": "observation", "version": 1,
+            "meta": {"browser": "firefox", "origin": "https://app.test", "endedAt": null},
+            "catalog": {"page": [{"id": "page:1"}], "request": [], "runtime": []}
+        },
+        "details": {"page": [{"id": "page:1", "html": "<p>ok</p>"}], "request": [], "runtime": []},
+        "missing": [],
+        "unknownField": "dropped",
+    }));
+    let v = p.await.unwrap().unwrap();
+    assert_eq!(v["state"], "active");
+    assert_eq!(v["sessionId"], "s1");
+    assert_eq!(v["revision"], 3);
+    assert_eq!(v["envelope"]["catalog"]["page"][0]["id"], "page:1");
+    assert_eq!(v["details"]["page"][0]["html"], "<p>ok</p>");
+    assert_eq!(v["missing"], json!([]));
+    assert!(v.get("unknownField").is_none(), "只转发白名单字段：{v}");
+
+    // 3) wait：默认不传 waitMs 时也显式下发默认 90s？调用方传 waitMs 时透传
+    let d = daemon.clone();
+    let p = tokio::spawn(async move { d.capture("wait".into(), None, vec![], Some(1500), None).await });
+    let q = chrome.ws.next().await;
+    let q2 = firefox.ws.next().await;
+    assert_eq!(q["type"], "query_capture");
+    assert_eq!(q["action"], "wait");
+    assert_eq!(q["waitMs"], 1500);
+    assert_eq!(q2["action"], "wait");
+    assert_eq!(q2["waitMs"], 1500);
+    chrome.ws.send(json!({
+        "type": "capture_result", "requestId": q["requestId"], "ok": true,
+        "state": "active", "sessionId": "s2", "revision": 1,
+        "envelope": {"kind": "observation", "version": 1, "meta": {}, "catalog": {"page": [], "request": [], "runtime": []}},
+        "reason": "observations", "waitedMs": 120
+    }));
+    firefox.ws.send(json!({
+        "type": "capture_result", "requestId": q2["requestId"], "ok": false,
+        "error": {"code": "WAIT_TIMEOUT", "message": "等待超时"}
+    }));
+    let v = p.await.unwrap().unwrap();
+    assert_eq!(v["state"], "active");
+    assert_eq!(v["reason"], "observations");
+    assert_eq!(v["waitedMs"], 120);
+    assert!(v.get("details").is_none(), "未选读时不带 details");
+
+    // 4) wait 未指定 waitMs：宿主补默认值下发
+    let d = daemon.clone();
+    let p = tokio::spawn(async move { d.capture("wait".into(), None, vec![], None, None).await });
+    let q = chrome.ws.next().await;
+    let q2 = firefox.ws.next().await;
+    assert_eq!(q["action"], "wait");
+    assert_eq!(q["waitMs"], 90_000);
+    chrome.ws.send(json!({
+        "type": "capture_result", "requestId": q["requestId"], "ok": true,
+        "state": "frozen", "snapshotId": "cap-1", "envelope": {"kind": "observation"}, "reason": "frozen"
+    }));
+    firefox.ws.send(json!({
+        "type": "capture_result", "requestId": q2["requestId"], "ok": false,
+        "error": {"code": "DEV_SESSION_REQUIRED", "message": "没有开发会话"}
+    }));
+    let v = p.await.unwrap().unwrap();
+    assert_eq!(v["state"], "frozen");
+    assert_eq!(v["snapshotId"], "cap-1");
+    assert_eq!(v["reason"], "frozen");
+
+    // 5) clear：广播给在线执行器，任一 cleared=true 即整体为 true
+    let d = daemon.clone();
+    let p = tokio::spawn(async move { d.capture("clear".into(), None, vec![], None, None).await });
+    let c = chrome.ws.next().await;
+    let f = firefox.ws.next().await;
+    assert_eq!(c["type"], "query_capture");
+    assert_eq!(c["action"], "clear");
+    assert!(c.get("waitMs").is_none());
+    assert_eq!(f["action"], "clear");
+    chrome.ws.send(json!({"type": "capture_result", "requestId": c["requestId"], "ok": true, "cleared": false}));
+    firefox.ws.send(json!({"type": "capture_result", "requestId": f["requestId"], "ok": true, "cleared": true}));
+    let cleared = p.await.unwrap().unwrap();
+    assert_eq!(cleared, json!({"cleared": true}));
+
+    // clear 都没清到时返回 cleared=false
+    let d = daemon.clone();
+    let p = tokio::spawn(async move { d.capture("clear".into(), None, vec![], None, None).await });
+    let c = chrome.ws.next().await;
+    let f = firefox.ws.next().await;
+    chrome.ws.send(json!({"type": "capture_result", "requestId": c["requestId"], "ok": true, "cleared": false}));
+    firefox.ws.send(json!({"type": "capture_result", "requestId": f["requestId"], "ok": true, "cleared": false}));
+    let cleared = p.await.unwrap().unwrap();
+    assert_eq!(cleared["cleared"], false);
+
+    daemon.close().await;
+}
+
+#[tokio::test]
+async fn capture_validates_params_and_reports_executor_offline_fast() {
+    let daemon = start_daemon().await;
+    let none = daemon.capture("show".into(), None, vec![], None, None).await;
+    assert_eq!(err_code(&none), "EXECUTOR_OFFLINE");
+    assert!(err_message(&none).contains("agentscript pair"), "{}", err_message(&none));
+    let unknown = daemon.capture("show".into(), None, vec![], None, Some("safari")).await;
+    assert_eq!(err_code(&unknown), "EXECUTOR_NOT_FOUND");
+
+    let paired = paired_default(&daemon).await;
+    for (action, section, ids, wait_ms) in [
+        ("freeze", None, vec![], None),
+        ("wait", Some("page"), vec![], None),
+        ("wait", None, vec!["page:1"], None),
+        ("clear", Some("page"), vec![], None),
+        ("clear", None, vec!["page:1"], None),
+        ("show", Some("cookies"), vec![], None),
+        ("show", None, vec![], Some(1000)),
+        ("clear", None, vec![], Some(1000)),
+        ("wait", None, vec![], Some(0)),
+        ("wait", None, vec![], Some(90_001)),
+    ] {
+        let r = daemon
+            .capture(
+                action.into(),
+                section.map(Into::into),
+                ids.iter().map(|s| s.to_string()).collect(),
+                wait_ms,
+                None,
+            )
+            .await;
+        assert_eq!(
+            err_code(&r),
+            "INVALID_PARAMS",
+            "{action} {section:?} {ids:?} {wait_ms:?}: {}",
+            err_message(&r)
+        );
+    }
+
+    // 执行器在回结果前断开：立即 EXECUTOR_OFFLINE，不等查询超时
+    let d = daemon.clone();
+    let p = tokio::spawn(async move { d.capture("show".into(), None, vec![], None, None).await });
+    let q = paired.ws.next().await;
+    assert_eq!(q["type"], "query_capture");
+    paired.ws.close().await;
+    let started = std::time::Instant::now();
+    let r = p.await.unwrap();
+    assert_eq!(err_code(&r), "EXECUTOR_OFFLINE");
+    assert!(started.elapsed() < std::time::Duration::from_millis(2000), "不应等到查询超时");
+    daemon.close().await;
+}

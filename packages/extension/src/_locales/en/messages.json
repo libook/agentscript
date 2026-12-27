@@ -412,5 +412,14 @@
   "dev_badge_title": { "message": "AgentScript dev session · {remaining} left · {net}" },
   "popup_l2": { "message": "Also capture in-page script requests (L2; pages may detect the wrapper)" },
   "dev_capture_storage_full": { "message": "Session buffer write failed (the storage.session quota may be full): newer observations stay in memory only and are lost when the session stops — stop the session soon." },
-  "dev_capture_l2_failed": { "message": "In-page script observation (L2) injection failed; this session fell back to network-layer and page-snapshot capture." }
+  "dev_capture_l2_failed": { "message": "In-page script observation (L2) injection failed; this session fell back to network-layer and page-snapshot capture." },
+  "popup_done": { "message": "Finish & hand to agent" },
+  "popup_frozen_state": { "message": "Snapshot frozen, waiting for the agent · {remaining} left" },
+  "popup_frozen_clear": { "message": "Clear frozen snapshot" },
+  "dev_done": { "message": "Finish & hand to agent" },
+  "dev_panel_frozen": { "message": "Snapshot frozen, waiting for the agent · {remaining} left · {requests} requests" },
+  "dev_frozen_clear": { "message": "Clear frozen snapshot" },
+  "err_dev_session_required": { "message": "No dev session or readable snapshot: ask the user to start a dev session from the browser extension's toolbar popup on the target page (agents/CLI cannot start one)." },
+  "err_dev_session_ended": { "message": "The dev session was stopped, expired, or its snapshot was cleared; ask the user to start a new dev session if needed." },
+  "err_wait_timeout": { "message": "Timed out waiting for new dev-session observations (safe to retry)." }
 }

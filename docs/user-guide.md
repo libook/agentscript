@@ -359,6 +359,11 @@ agentscript run get-item --params '{"id":"apple"}' --browser firefox          # 
 agentscript run get-item --params '{"id":"apple"}' --debug                    # 调试调用：结果/错误之外附 debug 摘要（仍是真实调用）
 agentscript debug show <debugId> [--section page|request|runtime] [--id page:1] # 读取调试快照（5 分钟内有效，已脱敏）
 agentscript debug clear [<debugId>]                                           # 清除调试快照（不带 id 清当前快照）
+agentscript capture                                                                              # 读取开发会话观测清单（meta + catalog，不含详情）
+agentscript capture --section page|request|runtime                                               # 按类别选读详情（可配 --id 只取条目）
+agentscript capture --id page:1 --id req:1                                                       # 按条目 id 选读（--id 可重复）
+agentscript capture wait [--timeout <1-90 秒>]                                                    # 有界等待新观测/用户冻结/会话结束（默认 90 秒）
+agentscript capture clear                                                                        # 清除用户「完成并交给 Agent」冻结的快照（不停止活跃会话）
 agentscript new my-script --template read           # 生成脚本脚手架（不拉起宿主；模板 read/write/visible/spa，可加 --namespace/--match/--entry）
 agentscript validate my.agent.js                    # 本地校验脚本（不连宿主、不安装），失败时给出错误码与行号
 agentscript validate my.agent.js --url 'https://example.com/page'   # 顺带预检 URL 是否命中 @match（不被 @exclude 排除）
@@ -481,17 +486,20 @@ agentscript debug clear <debugId>                              # 仅匹配该 id
 | `PAGE_NAVIGATED` | 检查通过后、脚本开跑前页面又跳走了（含跳出 `@match` 或落入 `@exclude`） | 可以重试一次；连续出现说明该页面不稳定，考虑换能力 |
 | `PAGE_INCOMPATIBLE` | 兼容性断言未通过：页面可能已改版，脚本不再适配（message 是断言给出的原因，或实际返回值/抛出值） | 不要重试；转告用户脚本需要作者更新或停用 |
 | `PAGE_CLOSED` | 执行期间临时页面被关闭（很可能是用户关了该标签页或窗口；message 会写明是标签页还是窗口） | 不自动重试，视为人工中止；脚本可能已执行一部分：写操作先向用户确认是否已生效，只读可重试 |
-| `TIMEOUT` | 超过 `@timeout`（页面加载、兼容性断言与主体共用这一预算）；或 `find`/`debug` 查询在时限内未收到执行器返回（message 会说明是检索/调试数据） | 可重试；页面可能没加载完。可见等待脚本先确认用户是否已完成验证、页面是否还开着 |
+| `TIMEOUT` | 超过 `@timeout`（页面加载、兼容性断言与主体共用这一预算）；或 `find`/`debug`/`capture` 查询在时限内未收到执行器返回（message 会说明是检索/调试/开发会话数据） | 可重试；页面可能没加载完。可见等待脚本先确认用户是否已完成验证、页面是否还开着 |
 | `SCRIPT_ERROR` | 脚本抛错 / 入口形态不对 / 导航中断（message 带当前地址）/ 返回值不可序列化 | 修脚本；若是导航中断且页面停在登录/验证/挑战页，请用户完成后再重跑，不要当脚本报错改代码 |
 | `PERMISSION_DENIED` | 脚本的网络请求超出同源边界，或使用了 `@methods` 未声明的方法（message 写明实际 URL/方法与被拒原因） | 不要原样重试；改脚本（同源访问或补声明 `@methods`）后由用户重新批准 |
 | `RESULT_TOO_LARGE` | 结果超 1 MiB | 让脚本返回更精简的数据 |
-| `EXECUTOR_OFFLINE` | 执行器离线（`install` 找不到在线执行器、`find`/`debug` 没有在线执行器或查询途中断开时也是这个码，message 给出配对/唤醒指引、检索/调试数据未返回） | **注意**：排队中掉线=未执行，可重试；**执行中掉线（10s 宽限后）=结果未知，副作用可能已发生，写操作勿盲目重试**；`install` 未送达或未开启卡片、`find`/`debug` 未返回结果时可确认后重跑 |
+| `EXECUTOR_OFFLINE` | 执行器离线（`install` 找不到在线执行器、`find`/`debug`/`capture` 没有在线执行器或查询途中断开时也是这个码，message 给出配对/唤醒指引、检索/调试/开发会话数据未返回） | **注意**：排队中掉线=未执行，可重试；**执行中掉线（10s 宽限后）=结果未知，副作用可能已发生，写操作勿盲目重试**；`install` 未送达或未开启卡片、`find`/`debug` 未返回结果时可确认后重跑 |
 | `EXECUTOR_INCOMPATIBLE` | 执行器与宿主版本不兼容（主版本或次版本不一致，或版本未上报） | 不要重试；更新扩展或宿主使两者主版本和次版本一致（Windows x64 宿主可在用户同意后运行 `agentscript upgrade`，见「断线与重连」） |
 | `INVOCATION_CANCELLED` | 调用被取消（看 message 区分）：排队中取消＝确定未执行；执行中取消＝已强制关闭临时页，副作用可能已发生 | 排队中：可安全重试。执行中：写操作先人工确认，不要直接重试；只读可重试 |
 | `AMBIGUOUS_EXECUTOR` | `agentscript install` 时有多个执行器在线且未指定 `--browser`（message 列出可用名字） | 用 `--browser <执行器名或浏览器类型>` 指定其一后重试 |
-| `EXECUTOR_NOT_FOUND` | `--browser` 指定的名字从未配对过，或还没有配对任何浏览器（`install`、`find`、`debug`、`source` 等带 `--browser` 的命令共用；看 message） | 重试无用；尚未配对时按 README 的扩展入口章节装扩展并运行 `agentscript pair`；已配对时用 `agentscript status` 看可用名字，或去掉 `--browser` |
+| `EXECUTOR_NOT_FOUND` | `--browser` 指定的名字从未配对过，或还没有配对任何浏览器（`install`、`find`、`debug`、`source`、`capture` 等带 `--browser` 的命令共用；看 message） | 重试无用；尚未配对时按 README 的扩展入口章节装扩展并运行 `agentscript pair`；已配对时用 `agentscript status` 看可用名字，或去掉 `--browser` |
 | `DEBUG_SNAPSHOT_EXPIRED` | `debug show` 读取的调试快照已超过 5 分钟 TTL，已被自动清除 | 不可再读；用 `--debug` 重新执行调用拿新的 `debugId` |
 | `DEBUG_SNAPSHOT_NOT_FOUND` | `debug show` 找不到该 `debugId`：已被新的调试调用替换、已 `debug clear`、已过期清除，或扩展重载/重启过 | 确认用的是最近一次 `--debug` 摘要里的 `debugId`；否则重新 `--debug` 执行 |
+| `DEV_SESSION_REQUIRED` | `capture` 没有活跃开发会话，也没有可读的冻结快照（尚未开启、已停止/清空或快照已清除） | 请用户在浏览器工具栏点 AgentScript 图标开启开发会话（Agent 与 CLI 不能开启、冻结或延长会话），不要反复重试 |
+| `DEV_SESSION_ENDED` | `capture` 读取的开发会话或冻结快照已结束/过期（用户停止/清空、到期、关页、跨源导航、冻结快照 5 分钟 TTL 到期或已 `capture clear`） | 需要观测时请用户重新开启会话或重新点「完成并交给 Agent」；`capture clear` 幂等，不停止活跃会话 |
+| `WAIT_TIMEOUT` | `capture wait` 在有界时限内没有新观测、冻结或结束 | 可安全重试，或加大 `--timeout`（最多 90 秒）；不是故障 |
 | `HOST_NOT_INSTALLED` | skill 解析脚本没找到宿主（或 `AGENTSCRIPT_BIN` 指向无效文件）；命令没有发给宿主 | 按上方「预构建分发包」或 skill 的提示安装宿主：Windows x64 安装包，或由 skill 在你明确同意后运行 `scripts/install.ps1` / `scripts/install.sh`；装好后重试原命令 |
 | `HOST_NOT_RUNNING` | 宿主没在跑；`status`、`tasks`、`cancel` 不自动拉起宿主 | 不是错误：下一条 `list`/`run`/`pair`/`unpair` 会自动启动宿主 |
 | `HOST_STOPPING` | 宿主正在停止，调用未派发 | 一定是"没执行"，可安全重试；下一条命令会重新拉起宿主 |
@@ -520,6 +528,8 @@ agentscript debug clear <debugId>                              # 仅匹配该 id
   - **页面世界包装**（L2，默认开启，可在弹窗关闭后重开会话）：在页面主世界只读包装 `fetch`、`XMLHttpRequest`、`WebSocket`、`EventSource`，补充响应体形状（JSON/文本/二进制的字段形状与摘要，文本限 64 KiB，超大只记摘要）以及页面显式设置的请求头；与网络层同请求按方法 + URL + 10 秒窗口合并为一条（`shapeSource` 标 `network` / `page-world` / `mixed`，`coverage.scope` 区分网络层与页面世界）。关闭 L2 或注入失败（严格 CSP 等）不影响网络层与页面快照，会在状态缺口里标明；标签页加载完成时会重试注入。
   - **覆盖缺口**：未授权网络观测（`request.network-unauthorized`）、跨源（`request.cross-origin`）、Service Worker 合成响应与其它未包装入口、响应体只能取形状/摘要或流式（`request.streams`）、注入前已发生的请求等会记在 `meta.gaps`；`storage.session` 配额写满/写入失败时继续在内存保留观测并在弹窗/选项页明确提示（`capture.storage-limit`）。
 - **数据**：观测（页面快照、脱敏后的请求条目与详情、缺口）与会话元数据只存在扩展的会话内存 `storage.session`（键 `devCapture` 与 `devSession`，不落盘、不参与同步，约 10 MB 配额，写入按 250 ms 合并）；原始报文与敏感值不进入缓冲、不写日志、不上传。停止/清空、到期、关页、跨源导航、扩展重载或浏览器重启即清除并还原主世界包装。
+- **完成并交给 Agent（冻结快照）**：弹窗或选项页「开发会话」面板点「完成并交给 Agent」后，扩展把当前已采集的观测固化为一份**只读快照**（`snapshotId`、`endedAt`）并结束会话与采集、清除徽标/横幅；之后内容不再增长。冻结快照存在 `storage.session` 的独立键 `devFrozen`（与采集缓冲分开，不落盘），**保留 5 分钟**；到期、点「清除冻结快照」、用户「停止」「清空」、开始新会话、`capture clear`、扩展重载或浏览器重启都会清除。
+- **Agent/CLI 按需读取（`agentscript capture`）**：Agent 与 CLI **只能读取、等待、清除**，不能开启、冻结或延长会话。默认只返回 `meta` + `catalog` 清单（不含详情）；指定 `--section` / `--id` 才附 `details` 与 `missing`（不存在的 id 列在 `missing`，不报错）。`state:"active"` 是用户仍开启的会话（带 `revision`，内容会增长），`state:"frozen"` 是冻结快照（带 `snapshotId`）。`capture wait` 有界（1–90 秒，默认 90）：新观测返回 `reason:"observations"` 的活跃清单，用户冻结返回冻结清单，超时 `WAIT_TIMEOUT`（可重试），用户停止/到期/清空 `DEV_SESSION_ENDED`。`capture clear` 返回 `{"cleared":true|false}`，只清冻结快照、不停止活跃会话。无会话或从未开启返回 `DEV_SESSION_REQUIRED`，冻结快照过期/已清除或会话已结束返回 `DEV_SESSION_ENDED`。不传 `--browser` 时并行查询在线执行器：`show`/`wait` 取命中者，都失败时错误按 `DEV_SESSION_ENDED` > `WAIT_TIMEOUT` > `DEV_SESSION_REQUIRED` 优先；`clear` 任一执行器清掉即 `cleared:true`。参数非法（未知 action、`--section` 越界、`--id` 缺值、`--timeout` 非 1–90 整数、`wait`/`clear` 配 `--section`/`--id`、非 `wait` 配 `--timeout`）本地返回 `INVALID_PARAMS`（不拉起宿主）。`capture` 只读中转，不写调用记录、outbox、宿主日志或磁盘；具体字段与安全规则见下文与 skill 的调用参考。
 
 ## 断线与重连
 

@@ -24,6 +24,8 @@ const FIND_USAGE: &str =
     "用法: agentscript find (--text <关键词> | --url <url> | --method <方法>) [--browser <name>]";
 const DEBUG_USAGE: &str =
     "用法: agentscript debug show <debugId> [--section <page|request|runtime>] [--id <条目id>...] [--browser <name>] | agentscript debug clear [<debugId>] [--browser <name>]";
+const CAPTURE_USAGE: &str =
+    "用法: agentscript capture [show] [--section <page|request|runtime>] [--id <条目id>...] [--browser <name>] | agentscript capture wait [--timeout <秒>] [--browser <name>] | agentscript capture clear [--browser <name>]";
 
 const HELP: &str = r#"agentscript — Agent 受控页面执行工具
 用法:
@@ -40,6 +42,13 @@ const HELP: &str = r#"agentscript — Agent 受控页面执行工具
                                             读取最近一次 `run --debug` 的观测快照（已脱敏；按类别/条目选读；过期返回 DEBUG_SNAPSHOT_EXPIRED）
   agentscript debug clear [<debugId>] [--browser <name>]
                                             清除调试快照（不带 debugId 清当前快照）
+  agentscript capture [show] [--section <page|request|runtime>] [--id <条目id>...] [--browser <name>]
+                                            读取用户开启的开发会话当前脱敏快照清单（默认只给 meta/catalog；--section/--id 按需选读条目）
+  agentscript capture wait [--timeout <秒>] [--browser <name>]
+                                            有界等待新观测或「完成并交给 Agent」冻结快照（默认 90 秒；无会话 DEV_SESSION_REQUIRED，
+                                            超时 WAIT_TIMEOUT 可重试，停止/到期 DEV_SESSION_ENDED）
+  agentscript capture clear [--browser <name>]
+                                            清除已冻结的开发会话快照（不会停止进行中的会话）
   agentscript new <name> [--template read|write|visible|spa] [--namespace <ns>] [--match <pattern>] [--entry <url>]
                                             生成新脚本脚手架（默认 read；未指定字段留占位并注明）
   agentscript validate <file> [--url <url>] 本地校验 .agent.js（不连宿主、不安装），通过时输出标识、契约与警告；
@@ -1108,6 +1117,83 @@ pub fn run(argv: &[String]) -> i32 {
         debug_body = Some(Value::Object(body));
     }
 
+    // capture：参数在本地先校验（不拉起宿主）；读取/等待/清除开发会话观测，只读、不落盘
+    let mut capture_body: Option<Value> = None;
+    if cmd == "capture" {
+        let action = match args.positional.get(1).map(String::as_str) {
+            None | Some("show") => "show",
+            Some("wait") => "wait",
+            Some("clear") => "clear",
+            _ => return fail(CAPTURE_USAGE),
+        };
+        if args.positional.len() > 2 {
+            return fail(CAPTURE_USAGE);
+        }
+        let browser = match flag_string_arg(&args, "browser", CAPTURE_USAGE) {
+            Ok(v) => v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+            Err(err) => return emit(&err, 1),
+        };
+        let invalid = |message: &str| -> i32 {
+            emit(
+                &json!({
+                    "ok": false,
+                    "error": {"code": "INVALID_PARAMS", "message": message}
+                }),
+                1,
+            )
+        };
+        let mut body = Map::new();
+        body.insert("action".into(), Value::String(action.to_string()));
+        if action != "show" && (args.flags.contains_key("section") || args.flags.contains_key("id")) {
+            return invalid("--section / --id 只适用于 capture show");
+        }
+        if action != "wait" && args.flags.contains_key("timeout") {
+            return invalid("--timeout 只适用于 capture wait");
+        }
+        if action == "show" {
+            let section = match flag_string_arg(&args, "section", CAPTURE_USAGE) {
+                Ok(v) => v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+                Err(err) => return emit(&err, 1),
+            };
+            if let Some(section) = section {
+                if !matches!(section.as_str(), "page" | "request" | "runtime") {
+                    return invalid("section 只能是 page / request / runtime 之一");
+                }
+                body.insert("section".into(), Value::String(section));
+            }
+            if matches!(args.flags.get("id"), Some(Flag::Bool)) {
+                return invalid("--id 需要一个条目 id，例如 --id page:1");
+            }
+            let ids: Vec<String> = args
+                .flag_strs("id")
+                .into_iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            if !ids.is_empty() {
+                body.insert(
+                    "ids".into(),
+                    Value::Array(ids.into_iter().map(Value::String).collect()),
+                );
+            }
+        } else if action == "wait" {
+            match args.flags.get("timeout") {
+                None => {}
+                Some(Flag::Bool) => return invalid("--timeout 需要秒数（1-90）"),
+                Some(Flag::Str(raw)) => match raw.trim().parse::<u64>() {
+                    Ok(secs) if (1..=90).contains(&secs) => {
+                        body.insert("waitMs".into(), json!(secs * 1000));
+                    }
+                    _ => return invalid("--timeout 必须是 1-90 之间的整数秒"),
+                },
+            }
+        }
+        if let Some(b) = browser {
+            body.insert("browser".into(), Value::String(b));
+        }
+        capture_body = Some(Value::Object(body));
+    }
+
     // install：先在本地读文件并解析；解析失败直接返错（含行号），不拉起宿主也不开卡
     let mut install_payload: Option<(String, String, usize, Option<String>)> = None;
     if cmd == "install" {
@@ -1289,6 +1375,10 @@ pub fn run(argv: &[String]) -> i32 {
         "debug" => {
             let body = debug_body.unwrap_or_else(|| json!({}));
             ipc(&state_dir, port, "POST", "/ipc/debug", Some(&body))
+        }
+        "capture" => {
+            let body = capture_body.unwrap_or_else(|| json!({}));
+            ipc(&state_dir, port, "POST", "/ipc/capture", Some(&body))
         }
         "run" => {
             let Some(name) = args.positional.get(1) else {

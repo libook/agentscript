@@ -119,6 +119,7 @@ channel.onQueryCapabilities = (req) => store.capabilitySummaries({ includeDisabl
 channel.onQuerySource = (id) => store.readInstalledSource(id);
 channel.onQueryFind = (req) => store.find({ mode: req?.mode, value: req?.value });
 channel.onQueryDebug = (req) => debugStore.handleQuery(req);
+channel.onQueryCapture = (req) => devSession.handleCaptureQuery(req);
 
 // CLI 预填审批（`agentscript install <file>`）：待审草稿只存在后台内存里，不落盘；
 // 同一时间只保留一份（新的请求覆盖旧的），用户批准或取消即清除。
@@ -214,6 +215,11 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         break;
       case 'dev_session_clear':
         sendResponse(await devSession.stop('cleared'));
+        break;
+      // 用户点「完成并交给 Agent」：冻结快照、停止采集并结束会话（仅用户 UI 触发）
+      case 'dev_session_freeze':
+        await ensureI18n();
+        sendResponse(await devSession.freeze());
         break;
       // 页顶横幅上的「停止」按钮
       case 'dev_session_stop_ui':

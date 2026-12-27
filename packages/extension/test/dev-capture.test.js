@@ -657,3 +657,25 @@ test('background 顶层接线：容错注册 webRequest、注入唤醒接口、�
   assert.match(bg, /case 'dev_session_start':[\s\S]*?l2Enabled: msg\.l2Enabled/, '开始消息要透传 L2 开关');
   assert.match(bg, /case 'dev_session_l2':[\s\S]*?handleL2Message\(msg, sender\)/, '页面世界消息要经 token/来源校验后处理');
 });
+
+test('revision 与快照 endedAt：新观测递增版本号，冻结交付快照带结束时间', async () => {
+  const env = makeEnv();
+  const cap = env.make();
+  assert.equal(cap.revision(), 0);
+  await cap.start(session());
+  const initialRev = cap.revision();
+  assert.ok(initialRev >= 1, '初始页面快照后版本号应递增');
+  env.emit('onBeforeRequest', { requestId: 'rv1', tabId: 7, url: 'https://app.test/api/a', method: 'GET', type: 'fetch', timeStamp: 1000 });
+  env.emit('onCompleted', { requestId: 'rv1', tabId: 7, url: 'https://app.test/api/a', method: 'GET', type: 'fetch', statusCode: 200, timeStamp: 1050 });
+  assert.ok(cap.revision() > initialRev, '请求观测应递增版本号');
+
+  const activeSnap = cap.snapshot();
+  assert.equal(activeSnap.envelope.meta.endedAt, null, '活跃会话拉取的快照尚未结束');
+  const endedAt = new Date(1700).toISOString();
+  const frozenSnap = cap.snapshot({ endedAt });
+  assert.equal(frozenSnap.envelope.meta.endedAt, endedAt);
+  assert.equal(frozenSnap.envelope.catalog.request.length, 1);
+  assert.equal(frozenSnap.details.request[0].id, frozenSnap.envelope.catalog.request[0].id);
+  await cap.stop();
+  assert.equal(cap.revision(), 0, '停止后无活跃会话版本号归零');
+});

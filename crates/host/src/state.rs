@@ -1,8 +1,8 @@
 // 守护进程状态机：单 owner 事件循环（ADR-0024）。
 // 所有可变状态都在这里串行迁移；连接任务与 HTTP 处理只负责 IO 与解析。
 use crate::protocol::{
-    DEBUG_QUERY_TIMEOUT_MS, DEFAULT_CONCURRENCY, FIND_QUERY_TIMEOUT_MS, HOST_VERSION,
-    INSTALL_OFFER_TIMEOUT_MS, INVOCATION_CANCELLED_QUEUED_MESSAGE, OFFLINE_GRACE_MS,
+    CAPTURE_QUERY_TIMEOUT_MS, DEBUG_QUERY_TIMEOUT_MS, DEFAULT_CONCURRENCY, FIND_QUERY_TIMEOUT_MS,
+    HOST_VERSION, INSTALL_OFFER_TIMEOUT_MS, INVOCATION_CANCELLED_QUEUED_MESSAGE, OFFLINE_GRACE_MS,
     PAIR_TOKEN_TTL_MS, QUERY_CAPABILITIES_TIMEOUT_MS, RESULT_LIMIT_BYTES,
 };
 use crate::util::{
@@ -180,6 +180,15 @@ pub enum Event {
         ids: Vec<String>,
         reply: Reply<Option<oneshot::Receiver<ApiResult>>>,
     },
+    // `agentscript capture`：开发会话观测读取/等待/清除（action = show | wait | clear）
+    StartCaptureQuery {
+        executor_name: String,
+        action: String,
+        section: Option<String>,
+        ids: Vec<String>,
+        wait_ms: Option<u64>,
+        reply: Reply<Option<oneshot::Receiver<ApiResult>>>,
+    },
     EnqueueInvocation {
         executor_name: String,
         capability: String,
@@ -340,6 +349,11 @@ struct DebugQueryEntry {
     reply: oneshot::Sender<ApiResult>,
 }
 
+struct CaptureQueryEntry {
+    conn: u64,
+    reply: oneshot::Sender<ApiResult>,
+}
+
 struct ConnInfo {
     out: mpsc::UnboundedSender<OutMsg>,
     is_pair_page: bool,
@@ -383,6 +397,7 @@ pub struct StateMachine {
     install_offers: HashMap<String, InstallOfferEntry>,
     find_queries: HashMap<String, FindQueryEntry>,
     debug_queries: HashMap<String, DebugQueryEntry>,
+    capture_queries: HashMap<String, CaptureQueryEntry>,
     next_uid: u64,
     next_waiter: u64,
     server_stop: Option<oneshot::Sender<()>>,
@@ -441,6 +456,7 @@ impl StateMachine {
             install_offers: HashMap::new(),
             find_queries: HashMap::new(),
             debug_queries: HashMap::new(),
+            capture_queries: HashMap::new(),
             next_uid: 1,
             next_waiter: 1,
             server_stop: Some(server_stop),
@@ -616,6 +632,16 @@ impl StateMachine {
                     reply,
                 );
             }
+            Event::StartCaptureQuery { executor_name, action, section, ids, wait_ms, reply } => {
+                self.handle_start_capture_query(
+                    &executor_name,
+                    &action,
+                    section.as_deref(),
+                    &ids,
+                    wait_ms,
+                    reply,
+                );
+            }
             Event::EnqueueInvocation { executor_name, capability, params, timeout_seconds, debug, reply } => {
                 self.handle_enqueue(executor_name, capability, params, timeout_seconds, debug, reply);
             }
@@ -643,6 +669,11 @@ impl StateMachine {
                     let _ = entry.reply.send(Err(ErrorObj::new(
                         "TIMEOUT",
                         "执行器未在时限内返回调试数据",
+                    )));
+                } else if let Some(entry) = self.capture_queries.remove(&request_id) {
+                    let _ = entry.reply.send(Err(ErrorObj::new(
+                        "TIMEOUT",
+                        "执行器未在时限内返回开发会话采集数据",
                     )));
                 } else if let Some(entry) = self.find_queries.remove(&request_id) {
                     let _ = entry.reply.send(Err(ErrorObj::new(
@@ -1126,6 +1157,45 @@ impl StateMachine {
                 };
                 let _ = entry.reply.send(result);
             }
+            "capture_result" => {
+                let Some(request_id) = msg.get("requestId").and_then(|v| v.as_str()) else { return };
+                let matches_conn = self
+                    .capture_queries
+                    .get(request_id)
+                    .map(|q| q.conn == conn)
+                    .unwrap_or(false);
+                if !matches_conn {
+                    return;
+                }
+                let entry = self.capture_queries.remove(request_id).unwrap();
+                let result = if msg.get("ok") == Some(&Value::Bool(true)) {
+                    let mut map = Map::new();
+                    for key in [
+                        "state", "snapshotId", "sessionId", "createdAt", "expiresAt", "observedAt",
+                        "revision", "envelope", "details", "missing", "cleared", "reason", "waitedMs",
+                    ] {
+                        if let Some(v) = msg.get(key) {
+                            map.insert(key.to_string(), v.clone());
+                        }
+                    }
+                    Ok(Value::Object(map))
+                } else {
+                    let err = msg.get("error");
+                    let code = err
+                        .and_then(|e| e.get("code"))
+                        .and_then(|c| c.as_str())
+                        .unwrap_or("SYSTEM")
+                        .to_string();
+                    let message = err
+                        .and_then(|e| e.get("message"))
+                        .and_then(|m| m.as_str())
+                        .unwrap_or("执行器返回开发会话采集数据失败")
+                        .to_string();
+                    let line = err.and_then(|e| e.get("line")).and_then(|l| l.as_u64());
+                    Err(ErrorObj { code, message, line })
+                };
+                let _ = entry.reply.send(result);
+            }
             "install_offer" => {
                 let Some(request_id) = msg.get("requestId").and_then(|v| v.as_str()) else { return };
                 let matches_conn = self
@@ -1310,6 +1380,21 @@ impl StateMachine {
                 let _ = entry.reply.send(Err(ErrorObj::new(
                     "EXECUTOR_OFFLINE",
                     "执行器离线，未返回调试数据",
+                )));
+            }
+        }
+        // 开发会话观测查询立即以执行器离线收场（wait 可能挂起至 100 秒，不能等超时）
+        let capture_ids: Vec<String> = self
+            .capture_queries
+            .iter()
+            .filter(|(_, q)| q.conn == conn)
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in capture_ids {
+            if let Some(entry) = self.capture_queries.remove(&key) {
+                let _ = entry.reply.send(Err(ErrorObj::new(
+                    "EXECUTOR_OFFLINE",
+                    "执行器离线，未返回开发会话采集数据",
                 )));
             }
         }
@@ -1523,6 +1608,54 @@ impl StateMachine {
         let rid = request_id.clone();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(DEBUG_QUERY_TIMEOUT_MS)).await;
+            let _ = tx.send(Event::QueryTimeout { request_id: rid });
+        });
+        let _ = reply.send(Some(qrx));
+    }
+
+    fn handle_start_capture_query(
+        &mut self,
+        executor_name: &str,
+        action: &str,
+        section: Option<&str>,
+        ids: &[String],
+        wait_ms: Option<u64>,
+        reply: Reply<Option<oneshot::Receiver<ApiResult>>>,
+    ) {
+        let Some(ex) = self.executors.get(executor_name) else {
+            let _ = reply.send(None);
+            return;
+        };
+        if !ex.online || ex.conn.is_none() {
+            let _ = reply.send(None);
+            return;
+        }
+        let conn = ex.conn.unwrap();
+        let request_id = uuid_v4();
+        let (qtx, qrx) = oneshot::channel();
+        self.capture_queries
+            .insert(request_id.clone(), CaptureQueryEntry { conn, reply: qtx });
+        let mut frame = Map::new();
+        frame.insert("type".into(), Value::String("query_capture".into()));
+        frame.insert("requestId".into(), Value::String(request_id.clone()));
+        frame.insert("action".into(), Value::String(action.to_string()));
+        if let Some(section) = section {
+            frame.insert("section".into(), Value::String(section.to_string()));
+        }
+        if !ids.is_empty() {
+            frame.insert(
+                "ids".into(),
+                Value::Array(ids.iter().map(|s| Value::String(s.clone())).collect()),
+            );
+        }
+        if let Some(ms) = wait_ms {
+            frame.insert("waitMs".into(), Value::from(ms));
+        }
+        self.send_json(conn, &Value::Object(frame));
+        let tx = self.tx.clone();
+        let rid = request_id.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(CAPTURE_QUERY_TIMEOUT_MS)).await;
             let _ = tx.send(Event::QueryTimeout { request_id: rid });
         });
         let _ = reply.send(Some(qrx));

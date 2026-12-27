@@ -1,8 +1,12 @@
 // 开发会话（P2.2，议题 #17 / ADR-0028）：只读观测会话的生命周期与 UI 提示。
 // 仅由用户在扩展 UI 主动开启；绑定单个标签页与初始同源，限时（默认 15 分钟），
 // 同一时间只允许一个会话；停止/到期/关页/跨源导航/浏览器重启/扩展重载即结束。
-// 本模块只管会话状态与可见提示（badge、页顶横幅）；采集（P2.3）与交付（P2.4）另行接入。
+// 本模块负责会话状态、可见提示（badge、页顶横幅）与交付（P2.4：冻结快照/按需读取）。
 // 会话记录只存在 storage.session（不落盘），不放任何页面内容或报文。
+import {
+  FrozenSnapshotStore, buildCaptureView, CAPTURE_SECTIONS,
+  CAPTURE_WAIT_DEFAULT_MS, CAPTURE_WAIT_MAX_MS, CAPTURE_POLL_MS,
+} from './dev-delivery.js';
 
 export const DEV_SESSION_KEY = 'devSession';
 export const DEV_BANNER_ID = 'agentscript-dev-banner';
@@ -91,7 +95,10 @@ function removeDevBanner() {
 }
 
 export class DevSessionManager {
-  constructor({ api, area, now = () => Date.now(), logger = () => {}, labels, capture = null }) {
+  constructor({
+    api, area, now = () => Date.now(), logger = () => {}, labels, capture = null,
+    frozen = null, sleep = null,
+  }) {
     this.api = api;
     this.area = area || null;
     this.now = now;
@@ -99,8 +106,11 @@ export class DevSessionManager {
     // labels(): { bannerTitle, bannerNetOff, bannerStop, bannerExpired, bannerRemaining, badgeTitle }
     this.labels = labels || (() => ({}));
     this.capture = capture;
+    this.frozen = frozen || new FrozenSnapshotStore({ area: this.area, now, logger });
+    this.sleep = typeof sleep === 'function' ? sleep : (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     this.session = null;
     this.loaded = false;
+    this.endedReason = null; // 最近一次结束原因（用于区分 DEV_SESSION_ENDED / DEV_SESSION_REQUIRED）
   }
 
   // storage.session 不可用时会话只能活在 SW 内存里（SW 挂起即丢），仍保持功能可用。
@@ -157,8 +167,11 @@ export class DevSessionManager {
     if (!rec || typeof rec.tabId !== 'number' || typeof rec.origin !== 'string') return null;
     const now = this.now();
     if (!(now < rec.expiresAt) || devOriginOf(rec.url) !== rec.origin) {
+      const expired = !(now < rec.expiresAt);
+      const reason = expired ? 'expired' : 'invalid_session';
       await this.writeArea(null);
       this.session = null;
+      this.endedReason = reason;
       await this.clearAlarm();
       await this.clearBadge(rec.tabId);
       await this.removeBanner(rec.tabId);
@@ -169,6 +182,7 @@ export class DevSessionManager {
     if (!tab) {
       await this.writeArea(null);
       this.session = null;
+      this.endedReason = 'tab_closed';
       await this.clearAlarm();
       await this.discardCapture('tab_closed');
       return null;
@@ -176,6 +190,7 @@ export class DevSessionManager {
     if (tab.url && devOriginOf(tab.url) !== rec.origin) {
       await this.writeArea(null);
       this.session = null;
+      this.endedReason = 'cross_origin';
       await this.clearAlarm();
       await this.clearBadge(rec.tabId);
       await this.discardCapture('cross_origin');
@@ -218,7 +233,17 @@ export class DevSessionManager {
       defaultDurationMs: DEFAULT_DURATION_MS,
     };
     if (this.capture && typeof this.capture.status === 'function') out.capture = this.capture.status();
+    out.frozen = await this.frozenStatus();
     return out;
+  }
+
+  async frozenStatus() {
+    const { snapshot, expired } = await this.frozen.load();
+    if (expired) {
+      this.endedReason = 'frozen_expired';
+      this.logger('dev-session frozen snapshot expired');
+    }
+    return snapshot ? this.frozen.publicState(snapshot) : null;
   }
 
   async start({ tabId, durationMs, l2Enabled } = {}) {
@@ -233,6 +258,9 @@ export class DevSessionManager {
     if (!origin) return { ok: false, error: { code: 'DEV_SESSION_URL', message: 'dev sessions only run on http(s) pages' } };
     const now = this.now();
     const duration = normalizeDuration(durationMs);
+    const staleFrozen = await this.frozen.clear();
+    if (staleFrozen.cleared) this.logger('dev-session cleared previous frozen snapshot on start');
+    this.endedReason = null;
     this.session = {
       id: newDevSessionId(),
       tabId,
@@ -258,15 +286,249 @@ export class DevSessionManager {
   async stop(reason = 'stopped') {
     await this.load();
     const cur = this.session;
-    if (!cur) return { ok: true, ended: false, session: null };
+    let ended = false;
+    if (cur) {
+      this.session = null;
+      await this.writeArea(null);
+      await this.clearAlarm();
+      await this.clearBadge(cur.tabId);
+      await this.removeBanner(cur.tabId);
+      await this.discardCapture(reason);
+      ended = true;
+      this.logger(`dev-session ended: ${reason}`);
+    }
+    // 用户停止/清空、到期等结束路径同时清除冻结的交付快照（#24：读完/TTL/停止/清空清除）
+    const frozenRes = await this.frozen.clear();
+    if (frozenRes.cleared) ended = true;
+    if (ended) this.endedReason = reason;
+    return { ok: true, ended, reason, session: null };
+  }
+
+  // 用户点「完成并交给 Agent」：冻结当前观测为只读快照（独立存储键 + TTL），
+  // 停止采集并结束会话；Agent/CLI 只能读取/等待/清除，不能触发冻结。
+  async freeze() {
+    await this.load();
+    let cur = this.session;
+    if (cur && this.now() >= cur.expiresAt) {
+      await this.stop('expired');
+      cur = null;
+    }
+    if (!cur) {
+      return { ok: false, error: { code: 'DEV_SESSION_REQUIRED', message: 'no active dev session to hand off' } };
+    }
+    const now = this.now();
+    const endedAt = new Date(now).toISOString();
+    let snap = null;
+    try {
+      snap = this.capture?.snapshot ? this.capture.snapshot({ endedAt }) : null;
+    } catch (e) {
+      this.logger(`dev-session snapshot failed: ${e?.message ?? e}`);
+    }
+    if (!snap || !snap.envelope || !snap.details) {
+      return { ok: false, error: { code: 'SYSTEM', message: 'could not snapshot the dev session' } };
+    }
+    const rec = await this.frozen.put({ sessionId: cur.id, snapshot: snap, endedAt });
+    if (!rec) return { ok: false, error: { code: 'SYSTEM', message: 'could not freeze the dev session snapshot' } };
     this.session = null;
     await this.writeArea(null);
     await this.clearAlarm();
     await this.clearBadge(cur.tabId);
     await this.removeBanner(cur.tabId);
-    await this.discardCapture(reason);
-    this.logger(`dev-session ended: ${reason}`);
-    return { ok: true, ended: true, reason, session: null };
+    await this.discardCapture('frozen');
+    this.endedReason = null;
+    this.logger(`dev-session frozen and handed off: ${cur.id}`);
+    return { ok: true, frozen: this.frozen.publicState(rec) };
+  }
+
+  // 读取当前活跃会话或冻结快照的分类清单（默认不含详情）；按 section/ids 选读条目详情。
+  async showCapture({ section = null, ids = [] } = {}) {
+    await this.load();
+    if (this.session && this.now() >= this.session.expiresAt) await this.stop('expired');
+    if (section !== null && section !== undefined && section !== '' && !CAPTURE_SECTIONS.includes(section)) {
+      return { ok: false, error: { code: 'INVALID_PARAMS', message: 'section must be one of page / request / runtime' } };
+    }
+    const sec = typeof section === 'string' && section !== '' ? section : null;
+    const idList = Array.isArray(ids) ? ids.map((x) => String(x)).filter((x) => x !== '') : [];
+    const loaded = await this.frozen.load();
+    if (loaded.expired) {
+      this.endedReason = 'frozen_expired';
+      this.logger('dev-session frozen snapshot expired');
+    }
+    if (loaded.snapshot) {
+      const rec = loaded.snapshot;
+      return buildCaptureView({
+        state: 'frozen',
+        snapshotId: rec.snapshotId,
+        sessionId: rec.sessionId,
+        createdAt: rec.createdAt,
+        expiresAt: new Date(rec.expiresAtMs).toISOString(),
+        observedAt: rec.endedAt ?? rec.createdAt,
+        envelope: rec.envelope,
+        details: rec.details,
+        section: sec,
+        ids: idList,
+      });
+    }
+    if (this.session) {
+      let snap = null;
+      try {
+        snap = this.capture?.snapshot ? this.capture.snapshot() : null;
+      } catch (e) {
+        this.logger(`dev-session capture snapshot failed: ${e?.message ?? e}`);
+      }
+      if (!snap) return { ok: false, error: { code: 'SYSTEM', message: 'could not read the active dev session' } };
+      const rev = typeof this.capture?.revision === 'function' ? this.capture.revision() : null;
+      return buildCaptureView({
+        state: 'active',
+        sessionId: this.session.id,
+        createdAt: new Date(this.session.startedAt).toISOString(),
+        expiresAt: new Date(this.session.expiresAt).toISOString(),
+        observedAt: new Date(this.now()).toISOString(),
+        revision: rev,
+        envelope: snap.envelope,
+        details: snap.details,
+        section: sec,
+        ids: idList,
+      });
+    }
+    if (this.endedReason) {
+      return { ok: false, error: { code: 'DEV_SESSION_ENDED', message: `dev session ended (${this.endedReason})` } };
+    }
+    return {
+      ok: false,
+      error: { code: 'DEV_SESSION_REQUIRED', message: 'no dev session is active; ask the user to start one from the extension toolbar popup' },
+    };
+  }
+
+  // 有界等待新观测/冻结/结束：默认最多 90 秒，轻量轮询；无会话立即 DEV_SESSION_REQUIRED，
+  // 超时 WAIT_TIMEOUT（可重试），用户停止/到期 DEV_SESSION_ENDED，用户冻结返回冻结清单。
+  async waitForCapture({ timeoutMs = CAPTURE_WAIT_DEFAULT_MS } = {}) {
+    await this.load();
+    if (this.session && this.now() >= this.session.expiresAt) await this.stop('expired');
+    const budget = Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? Math.min(Math.max(1, Math.round(timeoutMs)), CAPTURE_WAIT_MAX_MS)
+      : CAPTURE_WAIT_DEFAULT_MS;
+    const initial = await this.frozen.load();
+    if (initial.expired) {
+      this.endedReason = 'frozen_expired';
+      this.logger('dev-session frozen snapshot expired');
+    }
+    if (initial.snapshot) {
+      const rec = initial.snapshot;
+      return {
+        ...buildCaptureView({
+          state: 'frozen',
+          snapshotId: rec.snapshotId,
+          sessionId: rec.sessionId,
+          createdAt: rec.createdAt,
+          expiresAt: new Date(rec.expiresAtMs).toISOString(),
+          observedAt: rec.endedAt ?? rec.createdAt,
+          envelope: rec.envelope,
+        }),
+        reason: 'frozen',
+        waitedMs: 0,
+      };
+    }
+    if (!this.session) {
+      return {
+        ok: false,
+        error: { code: 'DEV_SESSION_REQUIRED', message: 'no dev session is active; ask the user to start one from the extension toolbar popup' },
+      };
+    }
+    const baseline = typeof this.capture?.revision === 'function' ? this.capture.revision() : 0;
+    const startedAt = Date.now();
+    const deadline = startedAt + budget;
+    const poll = Math.max(10, Math.min(CAPTURE_POLL_MS, Math.floor(budget / 4) || 10));
+    for (;;) {
+      const cur = this.session;
+      const frozenRec = this.frozen.currentValid();
+      if (frozenRec) {
+        return {
+          ...buildCaptureView({
+            state: 'frozen',
+            snapshotId: frozenRec.snapshotId,
+            sessionId: frozenRec.sessionId,
+            createdAt: frozenRec.createdAt,
+            expiresAt: new Date(frozenRec.expiresAtMs).toISOString(),
+            observedAt: frozenRec.endedAt ?? frozenRec.createdAt,
+            envelope: frozenRec.envelope,
+          }),
+          reason: 'frozen',
+          waitedMs: Date.now() - startedAt,
+        };
+      }
+      if (!cur) {
+        const reason = this.endedReason ?? 'stopped';
+        return { ok: false, error: { code: 'DEV_SESSION_ENDED', message: `dev session ended (${reason})` } };
+      }
+      if (this.now() >= cur.expiresAt) {
+        await this.stop('expired');
+        return { ok: false, error: { code: 'DEV_SESSION_ENDED', message: 'dev session ended (expired)' } };
+      }
+      const rev = typeof this.capture?.revision === 'function' ? this.capture.revision() : 0;
+      if (rev > baseline) {
+        let snap = null;
+        try {
+          snap = this.capture?.snapshot ? this.capture.snapshot() : null;
+        } catch (e) {
+          this.logger(`dev-session capture snapshot failed: ${e?.message ?? e}`);
+        }
+        if (snap) {
+          return {
+            ...buildCaptureView({
+              state: 'active',
+              sessionId: cur.id,
+              createdAt: new Date(cur.startedAt).toISOString(),
+              expiresAt: new Date(cur.expiresAt).toISOString(),
+              observedAt: new Date(this.now()).toISOString(),
+              revision: rev,
+              envelope: snap.envelope,
+            }),
+            reason: 'observations',
+            waitedMs: Date.now() - startedAt,
+          };
+        }
+      }
+      if (Date.now() >= deadline) {
+        return {
+          ok: false,
+          error: { code: 'WAIT_TIMEOUT', message: 'no new dev-session observations before the wait timeout; safe to retry' },
+        };
+      }
+      await this.sleep(Math.min(poll, Math.max(1, deadline - Date.now())));
+    }
+  }
+
+  // Agent/CLI 读完冻结快照后的显式清除；不会停止用户仍开启的活跃会话。
+  async clearCapture() {
+    await this.load();
+    const res = await this.frozen.clear();
+    if (res.cleared) {
+      this.endedReason = 'cleared';
+      this.logger('dev-session frozen snapshot cleared');
+    }
+    return { ok: true, cleared: res.cleared };
+  }
+
+  // 后台只读查询入口（channel.query_capture）：show / wait / clear。
+  async handleCaptureQuery(req = {}) {
+    const action = typeof req?.action === 'string' && req.action ? req.action : 'show';
+    try {
+      if (action === 'clear') return await this.clearCapture();
+      if (action === 'wait') {
+        const raw = Number(req?.waitMs);
+        return await this.waitForCapture({ timeoutMs: Number.isFinite(raw) && raw > 0 ? raw : CAPTURE_WAIT_DEFAULT_MS });
+      }
+      if (action === 'show') {
+        const section = typeof req?.section === 'string' && req.section ? req.section : null;
+        const ids = Array.isArray(req?.ids) ? req.ids : [];
+        return await this.showCapture({ section, ids });
+      }
+      return { ok: false, error: { code: 'INVALID_PARAMS', message: 'capture action must be show / wait / clear' } };
+    } catch (e) {
+      this.logger(`dev-session capture query failed: ${e?.message ?? e}`);
+      return { ok: false, error: { code: 'SYSTEM', message: String(e?.message ?? e) } };
+    }
   }
 
   // 定时检查：到期即结束；未到期只刷新 badge 标题里的剩余时间。

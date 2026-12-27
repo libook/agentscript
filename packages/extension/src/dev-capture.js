@@ -564,6 +564,7 @@ export class DevCapture {
     this._observations = []; // { timeline, detail, meta:{ startedAtMs, mergedL2, pageOnly } }
     this._pending = new Map(); // requestId -> 网络层在途条目
     this._seq = 0;
+    this._revision = 0; // 观测/页面版本号（供 capture wait 判断是否有新观测）
     this._l2Enabled = this.l2EnabledDefault;
     this._l2Status = 'idle';
     this._l2Reason = null;
@@ -1356,7 +1357,12 @@ export class DevCapture {
   _touch() {
     if (!this._session) return;
     this._dirty = true;
+    this._revision += 1;
     this._scheduleFlush();
+  }
+
+  revision() {
+    return this._session ? this._revision : 0;
   }
 
   _scheduleFlush() {
@@ -1491,8 +1497,9 @@ export class DevCapture {
     return (initial ? 1 : 0) + (final ? 1 : 0) + (initial && !final ? 1 : 0);
   }
 
-  // 生成 ObservationLog 信封与全部条目详情（供 P2.4 冻结快照/交付或测试）
-  snapshot() {
+  // 生成 ObservationLog 信封与全部条目详情（供 P2.4 冻结快照/交付或测试）。
+  // endedAt 仅冻结交付时传入（结束采集的时刻）；活跃会话拉取保持 endedAt=null。
+  snapshot({ endedAt = null } = {}) {
     if (!this._session || !this._redactor) return null;
     const s = this._session;
     const log = new ObservationLog({
@@ -1521,7 +1528,8 @@ export class DevCapture {
       const obs = this._buildNetworkObservation(entry, true);
       log.addRequest(obs.timeline, obs.detail);
     }
-    return { envelope: log.envelope(), details: log.exportDetails() };
+    const envelope = endedAt ? log.finish(endedAt) : log.envelope();
+    return { envelope, details: log.exportDetails() };
   }
 
   status() {

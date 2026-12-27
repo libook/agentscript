@@ -58,6 +58,19 @@ test('采集降级提示：配额写满与 L2 注入失败要在弹窗可见，�
   assert.match(js, /\$\('popupL2Row'\)\.hidden = !!session/, '会话进行中隐藏 L2 开关（需停止后重开）');
 });
 
+test('完成并交给 Agent：弹窗提供入口、冻结后展示冻结态与清除按钮（textContent）', () => {
+  assert.match(html, /id="popupDone"[^>]*data-i18n="popup_done"/, '会话进行中要有「完成并交给 Agent」按钮');
+  assert.match(html, /id="popupFrozenClear"[^>]*data-i18n="popup_frozen_clear"/, '冻结态要有清除按钮');
+  assert.match(js, /type: 'dev_session_freeze'/, '完成按钮走 dev_session_freeze 消息');
+  assert.match(js, /\$\('popupDone'\)\.addEventListener\('click', finishSession\)/);
+  assert.match(js, /\$\('popupFrozenClear'\)\.addEventListener\('click', clearFrozen\)/);
+  assert.match(js, /t\('popup_frozen_state', \{ remaining: fmtRemaining\(frozen\.remainingMs\) \}\)/, '冻结态用剩余时间文案');
+  assert.match(js, /frozen: res\.frozen \?\? null/, '状态要保存后台返回的冻结快照');
+  assert.match(js, /\$\('popupDone'\)\.hidden = !session/);
+  assert.match(js, /\$\('popupFrozenClear'\)\.hidden = !frozen/);
+  assert.match(js, /\$\('popupFrozenClear'\)\.disabled = busy/);
+});
+
 test('只用 textContent 渲染页面 URL/状态等不可信数据，禁用 innerHTML/confirm', () => {
   assert.ok(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write/.test(js), '不得用 HTML 注入方式渲染');
   assert.ok(!/(?<![.\w])confirm\(/.test(js), '不得使用浏览器 confirm()');

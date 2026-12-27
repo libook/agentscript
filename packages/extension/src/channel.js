@@ -76,6 +76,7 @@ export class ChannelClient {
     this.onQuerySource = null; // 注入：按标识读取已安装源码（`agentscript source` 只读查询）
     this.onQueryFind = null; // 注入：只读检索已装脚本（`agentscript find`）
     this.onQueryDebug = null; // 注入：读取/清除调试快照（`agentscript debug show/clear`）
+    this.onQueryCapture = null; // 注入：读取/等待/清除开发会话观测快照（`agentscript capture`）
     this.onOfferInstall = null; // 注入：接收宿主转发的待审草稿（`agentscript install` 预填批准卡片）
     // 选项页查询任务/取消控制消息的请求-响应台账（ADR-0020）
     this.pendingRequests = new Map();
@@ -417,6 +418,23 @@ export class ChannelClient {
           result = { ok: false, error: { code: 'SYSTEM', message: '执行器未返回调试数据' } };
         }
         this.send({ type: 'debug_result', requestId: msg.requestId, ...result });
+        break;
+      }
+      case 'query_capture': {
+        // 开发会话观测（`agentscript capture`）：只读中转脱敏快照/等待/清除，不写调用记录/outbox
+        let result;
+        try {
+          result = this.onQueryCapture
+            ? await this.onQueryCapture(msg)
+            : { ok: false, error: { code: 'SYSTEM', message: '执行器未配置开发会话采集处理' } };
+        } catch (e) {
+          result = { ok: false, error: { code: 'SYSTEM', message: e?.message ?? String(e) } };
+          this.log('capture query failed: ' + (e?.message ?? e));
+        }
+        if (!result || typeof result !== 'object') {
+          result = { ok: false, error: { code: 'SYSTEM', message: '执行器未返回开发会话采集数据' } };
+        }
+        this.send({ type: 'capture_result', requestId: msg.requestId, ...result });
         break;
       }
       case 'offer_install': {

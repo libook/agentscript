@@ -787,6 +787,58 @@ test('query_debug：调试快照查询回 debug_result（同 requestId），不�
   assert.deepEqual(await storage.get(['outbox']), {}, '调试查询不写 outbox');
 });
 
+test('query_capture：开发会话观测查询回 capture_result（同 requestId），不写 outbox；出错与未注入按失败回', async () => {
+  const storage = memoryStorage();
+  const client = new ChannelClient({
+    port: 0, storage, WebSocketImpl: WebSocket, browser: 'chrome', version: EXT_VERSION,
+  });
+  const sent = [];
+  client.ws = { readyState: 1, send: (text) => sent.push(JSON.parse(text)) };
+  const queries = [];
+  client.onQueryCapture = async (msg) => {
+    queries.push({ action: msg.action, section: msg.section, ids: msg.ids, waitMs: msg.waitMs });
+    if (msg.action === 'show') {
+      return {
+        ok: true, state: 'frozen', snapshotId: 'cap-1', sessionId: 'sess-1',
+        envelope: { kind: 'observation', version: 1, meta: {}, catalog: { page: [], request: [], runtime: [] } },
+        details: { page: [], request: [], runtime: [] }, missing: [],
+      };
+    }
+    if (msg.action === 'wait') return { ok: false, error: { code: 'WAIT_TIMEOUT', message: '没有新观测' } };
+    return { ok: true, cleared: true };
+  };
+
+  await client.handleMessage({ type: 'query_capture', requestId: 'q1', action: 'show', section: 'page', ids: ['page:1'] });
+  assert.deepEqual(queries[0], { action: 'show', section: 'page', ids: ['page:1'], waitMs: undefined });
+  assert.equal(sent[0].type, 'capture_result');
+  assert.equal(sent[0].requestId, 'q1');
+  assert.equal(sent[0].ok, true);
+  assert.equal(sent[0].state, 'frozen');
+  assert.equal(sent[0].snapshotId, 'cap-1');
+
+  await client.handleMessage({ type: 'query_capture', requestId: 'q2', action: 'wait', waitMs: 5000 });
+  assert.equal(sent[1].type, 'capture_result');
+  assert.equal(sent[1].ok, false);
+  assert.equal(sent[1].error.code, 'WAIT_TIMEOUT');
+
+  await client.handleMessage({ type: 'query_capture', requestId: 'q3', action: 'clear' });
+  assert.equal(sent[2].ok, true);
+  assert.equal(sent[2].cleared, true);
+
+  client.onQueryCapture = async () => { throw new Error('delivery store unavailable'); };
+  await client.handleMessage({ type: 'query_capture', requestId: 'q4', action: 'show' });
+  assert.equal(sent[3].ok, false);
+  assert.equal(sent[3].error.code, 'SYSTEM');
+  assert.match(sent[3].error.message, /delivery store unavailable/);
+
+  client.onQueryCapture = null;
+  await client.handleMessage({ type: 'query_capture', requestId: 'q5', action: 'show' });
+  assert.equal(sent[4].ok, false);
+  assert.equal(sent[4].error.code, 'SYSTEM');
+
+  assert.deepEqual(await storage.get(['outbox']), {}, '开发会话采集查询不写 outbox');
+});
+
 test('sendResult / sendError：仅当传入 debug 摘要时附带 debug 字段（线消息与 outbox 一致）', async () => {
   const storage = memoryStorage();
   const client = new ChannelClient({

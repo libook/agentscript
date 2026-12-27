@@ -8,7 +8,7 @@ const api = globalThis.browser ?? globalThis.chrome;
 const $ = (id) => document.getElementById(id);
 let i18n;
 const t = (key, subs) => i18n.t(key, subs);
-let status = { session: null, netAuthorized: false };
+let status = { session: null, netAuthorized: false, frozen: null };
 let activeTab = null;
 let durationMs = DEFAULT_DURATION_MS;
 let noticeKey = null;
@@ -55,11 +55,16 @@ function applyStaticText() {
 
 function render() {
   const session = status.session;
+  const frozen = session ? null : status.frozen;
   const tabUrl = activeTab?.url ?? '';
-  $('popupUrl').textContent = session ? session.url : (tabUrl || t('popup_no_tab'));
+  $('popupUrl').textContent = session
+    ? session.url
+    : (frozen ? (frozen.origin ?? '') : (tabUrl || t('popup_no_tab')));
   $('popupState').textContent = session
     ? t('popup_state_active', { remaining: fmtRemaining(session.remainingMs) })
-    : t('popup_state_idle');
+    : (frozen
+      ? t('popup_frozen_state', { remaining: fmtRemaining(frozen.remainingMs) })
+      : t('popup_state_idle'));
   const net = $('popupNet');
   const authorized = session ? session.netAuthorized : status.netAuthorized === true;
   net.textContent = authorized ? t('popup_net_authorized') : t('popup_net_unauthorized');
@@ -82,12 +87,16 @@ function render() {
     noticeEl.textContent = '';
   }
 
-  $('popupDurationRow').hidden = !!session;
-  $('popupL2Row').hidden = !!session;
-  $('popupStart').hidden = !!session;
+  $('popupDurationRow').hidden = !!session || !!frozen;
+  $('popupL2Row').hidden = !!session || !!frozen;
+  $('popupStart').hidden = !!session || !!frozen;
   $('popupStop').hidden = !session;
+  $('popupDone').hidden = !session;
+  $('popupFrozenClear').hidden = !frozen;
   $('popupStart').disabled = busy || !activeTab || !isWebUrl(tabUrl);
   $('popupStop').disabled = busy;
+  $('popupDone').disabled = busy;
+  $('popupFrozenClear').disabled = busy;
   $('popupL2').disabled = busy;
   $('popupOpenOptions').disabled = busy;
 }
@@ -102,7 +111,12 @@ async function refresh() {
   try {
     const res = await api.runtime.sendMessage({ type: 'dev_status' });
     if (res && res.ok) {
-      status = { session: res.session ?? null, netAuthorized: res.netAuthorized === true, capture: res.capture ?? null };
+      status = {
+        session: res.session ?? null,
+        netAuthorized: res.netAuthorized === true,
+        capture: res.capture ?? null,
+        frozen: res.frozen ?? null,
+      };
     }
   } catch {
     // 后台暂不可用：保留上次状态；按钮会按 activeTab 与 busy 判定可用性
@@ -157,6 +171,43 @@ async function stopSession() {
   }
 }
 
+// 用户点按「完成并交给 Agent」：停止采集、冻结只读快照并生成分类清单（TTL 内可按需读取）。
+async function finishSession() {
+  if (busy || !status.session) return;
+  busy = true;
+  noticeKey = null;
+  render();
+  try {
+    const res = await api.runtime.sendMessage({ type: 'dev_session_freeze' });
+    if (res && res.ok) {
+      status.session = null;
+      status.frozen = res.frozen ?? null;
+      if (res.frozen) status.capture = null;
+    } else {
+      noticeKey = 'dev_err_generic';
+    }
+  } catch {
+    noticeKey = 'dev_err_generic';
+  } finally {
+    await refresh();
+    busy = false;
+    render();
+  }
+}
+
+async function clearFrozen() {
+  if (busy) return;
+  busy = true;
+  render();
+  try {
+    await api.runtime.sendMessage({ type: 'dev_session_clear' });
+    await refresh();
+  } finally {
+    busy = false;
+    render();
+  }
+}
+
 async function init() {
   const prefs = await api.storage.local.get(['uiLang', 'devL2']);
   i18n = await I18n.create({
@@ -176,6 +227,8 @@ async function init() {
   });
   $('popupStart').addEventListener('click', startSession);
   $('popupStop').addEventListener('click', stopSession);
+  $('popupDone').addEventListener('click', finishSession);
+  $('popupFrozenClear').addEventListener('click', clearFrozen);
   $('popupOpenOptions').addEventListener('click', async () => {
     await api.runtime.openOptionsPage();
     window.close();

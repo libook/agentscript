@@ -3,7 +3,8 @@
 // 需要跨多步事件的调用编排（实时能力查询、寻址、列表投影）。
 use crate::paths::ensure_ipc_token;
 use crate::protocol::{
-    version_incompatible_reason, CANCEL_CONFIRM_MS, DEFAULT_PORT, HOST_VERSION, SHUTDOWN_GRACE_MS,
+    version_incompatible_reason, CANCEL_CONFIRM_MS, CAPTURE_WAIT_DEFAULT_MS, CAPTURE_WAIT_MAX_MS,
+    DEFAULT_PORT, HOST_VERSION, SHUTDOWN_GRACE_MS,
 };
 use crate::script::{cap_id_from_value, capability_matches_query, is_http_url};
 use crate::state::{
@@ -854,6 +855,194 @@ impl DaemonClient {
         Ok(json!({ "cleared": cleared }))
     }
 
+    // 向单个执行器发送开发会话观测查询（show/wait/clear；只读中转，不落盘/不写日志/调用记录）
+    async fn query_capture_on(
+        &self,
+        executor_name: &str,
+        action: &str,
+        section: Option<&str>,
+        ids: &[String],
+        wait_ms: Option<u64>,
+    ) -> ApiResult {
+        let (tx, rx) = oneshot::channel();
+        if self
+            .tx
+            .send(Event::StartCaptureQuery {
+                executor_name: executor_name.to_string(),
+                action: action.to_string(),
+                section: section.map(|s| s.to_string()),
+                ids: ids.to_vec(),
+                wait_ms,
+                reply: tx,
+            })
+            .is_err()
+        {
+            return Err(ErrorObj::new("SYSTEM", "宿主已停止"));
+        }
+        let inner = match rx.await {
+            Ok(Some(inner)) => inner,
+            Ok(None) => {
+                return Err(ErrorObj::new(
+                    "EXECUTOR_OFFLINE",
+                    "执行器离线，未返回开发会话采集数据",
+                ));
+            }
+            Err(_) => return Err(ErrorObj::new("SYSTEM", "宿主已停止")),
+        };
+        match inner.await {
+            Ok(result) => result,
+            Err(_) => Err(ErrorObj::new("SYSTEM", "宿主已停止")),
+        }
+    }
+
+    /// `agentscript capture`：读取/等待/清除开发会话观测快照（只读中转，脱敏后输出）。
+    /// 多执行器在线时并行查询：show/wait 取命中者，错误按 DEV_SESSION_ENDED > WAIT_TIMEOUT >
+    /// DEV_SESSION_REQUIRED 优先；clear 任一 cleared=true 即整体为 true。
+    pub async fn capture(
+        &self,
+        action: String,
+        section: Option<String>,
+        ids: Vec<String>,
+        wait_ms: Option<u64>,
+        browser: Option<&str>,
+    ) -> ApiResult {
+        if self.is_stopping().await? {
+            return Err(ErrorObj::new(
+                "HOST_STOPPING",
+                "宿主正在停止，开发会话采集查询未执行，可安全重试",
+            ));
+        }
+        let action = action.trim().to_string();
+        if !matches!(action.as_str(), "show" | "wait" | "clear") {
+            return Err(ErrorObj::new(
+                "INVALID_PARAMS",
+                "action 必须是 show / wait / clear 之一",
+            ));
+        }
+        let section = section
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let ids: Vec<String> = ids
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if action == "show" {
+            if let Some(s) = section.as_deref() {
+                if !matches!(s, "page" | "request" | "runtime") {
+                    return Err(ErrorObj::new(
+                        "INVALID_PARAMS",
+                        "section 只能是 page / request / runtime 之一",
+                    ));
+                }
+            }
+            if wait_ms.is_some() {
+                return Err(ErrorObj::new(
+                    "INVALID_PARAMS",
+                    "waitMs 只适用于 capture wait",
+                ));
+            }
+        } else {
+            if section.is_some() || !ids.is_empty() {
+                return Err(ErrorObj::new(
+                    "INVALID_PARAMS",
+                    "--section / --id 只适用于 capture show",
+                ));
+            }
+            if action == "clear" && wait_ms.is_some() {
+                return Err(ErrorObj::new(
+                    "INVALID_PARAMS",
+                    "waitMs 只适用于 capture wait",
+                ));
+            }
+        }
+        let wait_ms = if action == "wait" {
+            let ms = wait_ms.unwrap_or(CAPTURE_WAIT_DEFAULT_MS);
+            if ms == 0 || ms > CAPTURE_WAIT_MAX_MS {
+                return Err(ErrorObj::new(
+                    "INVALID_PARAMS",
+                    format!("等待时限应在 1-{CAPTURE_WAIT_MAX_MS} 毫秒之间"),
+                ));
+            }
+            Some(ms)
+        } else {
+            None
+        };
+        let targets = self.resolve_find_executors(browser).await?;
+        let futures = targets.iter().map(|(name, _)| {
+            let action = action.clone();
+            let section = section.clone();
+            let ids = ids.clone();
+            async move {
+                self.query_capture_on(name, &action, section.as_deref(), &ids, wait_ms)
+                    .await
+            }
+        });
+        let results = futures_util::future::join_all(futures).await;
+        if action == "clear" {
+            let mut cleared = false;
+            let mut any_ok = false;
+            let mut first_err: Option<ErrorObj> = None;
+            for result in results {
+                match result {
+                    Ok(v) => {
+                        any_ok = true;
+                        if v.get("cleared") == Some(&Value::Bool(true)) {
+                            cleared = true;
+                        }
+                    }
+                    Err(e) => {
+                        if first_err.is_none() {
+                            first_err = Some(e);
+                        }
+                    }
+                }
+            }
+            if !any_ok {
+                return Err(first_err.unwrap_or_else(|| ErrorObj::new("SYSTEM", "未能清除开发会话快照")));
+            }
+            return Ok(json!({ "cleared": cleared }));
+        }
+        let rank = |code: &str| -> u8 {
+            match code {
+                "DEV_SESSION_ENDED" => 0,
+                "WAIT_TIMEOUT" => 1,
+                "DEV_SESSION_REQUIRED" => 2,
+                _ => 3,
+            }
+        };
+        let mut hit: Option<Value> = None;
+        let mut best_err: Option<ErrorObj> = None;
+        for result in results {
+            match result {
+                Ok(v) => {
+                    if hit.is_none() {
+                        hit = Some(v);
+                    }
+                }
+                Err(e) => {
+                    let replace = match &best_err {
+                        None => true,
+                        Some(cur) => rank(&e.code) < rank(&cur.code),
+                    };
+                    if replace {
+                        best_err = Some(e);
+                    }
+                }
+            }
+        }
+        if let Some(v) = hit {
+            return Ok(v);
+        }
+        if let Some(e) = best_err {
+            return Err(e);
+        }
+        Err(ErrorObj::new(
+            "DEV_SESSION_REQUIRED",
+            "当前没有开发会话或可读快照",
+        ))
+    }
+
     pub async fn tasks(&self, browser: Option<String>) -> Result<Vec<Value>, ErrorObj> {
         self.request(|reply| Event::Tasks { browser, reply }).await
     }
@@ -1230,6 +1419,19 @@ impl Daemon {
 
     pub async fn debug_clear(&self, debug_id: Option<String>, browser: Option<&str>) -> ApiResult {
         self.client.debug_clear(debug_id, browser).await
+    }
+
+    pub async fn capture(
+        &self,
+        action: String,
+        section: Option<String>,
+        ids: Vec<String>,
+        wait_ms: Option<u64>,
+        browser: Option<&str>,
+    ) -> ApiResult {
+        self.client
+            .capture(action, section, ids, wait_ms, browser)
+            .await
     }
 
     pub async fn list_capabilities(&self, include_disabled: bool) -> Vec<Value> {
@@ -1638,6 +1840,54 @@ async fn ipc_handler(
                         Err(e) => reply_error(&e),
                     },
                     _ => reply_error(&ErrorObj::new("INVALID_PARAMS", "action 必须是 show 或 clear")),
+                }
+            }
+        };
+    }
+    // 开发会话观测（`agentscript capture`）：只读中转脱敏快照/等待/清除，不写日志/调用记录
+    if method_str == "POST" && path == "/ipc/capture" {
+        let parsed = read_json_body(body).await;
+        return match parsed {
+            Err(msg) => reply_body_error(&msg),
+            Ok(body) => {
+                let action = body
+                    .get("action")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let section = opt_truthy_string(body.get("section"));
+                let ids: Vec<String> = match body.get("ids") {
+                    Some(Value::Array(items)) => items
+                        .iter()
+                        .map(js_string)
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect(),
+                    None | Some(Value::Null) => Vec::new(),
+                    Some(_) => {
+                        return reply_error(&ErrorObj::new("INVALID_PARAMS", "ids 必须是字符串数组"));
+                    }
+                };
+                let wait_ms = match body.get("waitMs") {
+                    None | Some(Value::Null) => None,
+                    Some(v) => match v.as_u64() {
+                        Some(n) => Some(n),
+                        None => {
+                            return reply_error(&ErrorObj::new(
+                                "INVALID_PARAMS",
+                                "waitMs 必须是正整数（毫秒）",
+                            ));
+                        }
+                    },
+                };
+                let browser = opt_truthy_string(body.get("browser"));
+                match client
+                    .capture(action, section, ids, wait_ms, browser.as_deref())
+                    .await
+                {
+                    Ok(v) => reply_ok(v),
+                    Err(e) => reply_error(&e),
                 }
             }
         };

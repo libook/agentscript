@@ -24,6 +24,11 @@ pub const INSTALL_OFFER_TIMEOUT_MS: u64 = 5000;
 pub const FIND_QUERY_TIMEOUT_MS: u64 = 5000;
 // 调试快照查询（`agentscript debug show/clear`）等待执行器返回的时限：只读扩展内存/会话存储
 pub const DEBUG_QUERY_TIMEOUT_MS: u64 = 5000;
+// 开发会话观测查询（`agentscript capture`）的等待上限：捕获 wait 默认最多 90 秒（适配 CLI 120 秒 IPC 读超时），
+// 宿主侧留出余量；轻量轮询在扩展内进行，不阻塞宿主事件循环
+pub const CAPTURE_WAIT_DEFAULT_MS: u64 = 90_000;
+pub const CAPTURE_WAIT_MAX_MS: u64 = 90_000;
+pub const CAPTURE_QUERY_TIMEOUT_MS: u64 = 100_000;
 
 // 错误码是稳定标识（ADR-0012）：调用方与界面按码做判断，message 是中文详情，用于排障。
 pub const ERROR_CODES: &[&str] = &[
@@ -48,6 +53,9 @@ pub const ERROR_CODES: &[&str] = &[
     "SYSTEM",
     "DEBUG_SNAPSHOT_EXPIRED",
     "DEBUG_SNAPSHOT_NOT_FOUND",
+    "DEV_SESSION_REQUIRED",
+    "DEV_SESSION_ENDED",
+    "WAIT_TIMEOUT",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

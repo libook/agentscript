@@ -1227,3 +1227,158 @@ async fn run_debug_surfaces_summary_and_debug_subcommands_validate_locally() {
     cleanup(&env);
     let _ = fs::remove_dir_all(&state_dir);
 }
+
+#[tokio::test]
+async fn capture_subcommand_validates_locally_and_reads_waits_clears() {
+    let state_dir = temp_dir("agentscript-capture");
+    let port = free_port();
+    let env = CliEnv::new(state_dir.clone(), port);
+
+    // 用法/参数非法：本地拒（退出 2 / 1），不拉起宿主
+    for args in [
+        vec!["capture", "dump"],
+        vec!["capture", "show", "extra"],
+        vec!["capture", "wait", "extra"],
+    ] {
+        let r = cli(&args, &env).await;
+        assert_eq!(r.code, 2, "{args:?}: {}", r.json);
+        assert_eq!(r.json["error"]["code"], "SYSTEM", "{args:?}: {}", r.json);
+    }
+    for args in [
+        vec!["capture", "show", "--section", "cookies"],
+        vec!["capture", "show", "--section"],
+        vec!["capture", "show", "--id"],
+        vec!["capture", "show", "--timeout", "5"],
+        vec!["capture", "wait", "--section", "page"],
+        vec!["capture", "wait", "--id", "page:1"],
+        vec!["capture", "wait", "--timeout"],
+        vec!["capture", "wait", "--timeout", "0"],
+        vec!["capture", "wait", "--timeout", "91"],
+        vec!["capture", "wait", "--timeout", "abc"],
+        vec!["capture", "clear", "--section", "page"],
+        vec!["capture", "clear", "--id", "page:1"],
+        vec!["capture", "clear", "--timeout", "5"],
+    ] {
+        let r = cli(&args, &env).await;
+        assert_eq!(r.code, 1, "{args:?}: {}", r.json);
+        assert_eq!(r.json["ok"], false);
+        assert_eq!(r.json["error"]["code"], "INVALID_PARAMS", "{args:?}: {}", r.json);
+    }
+    assert!(!state_dir.join("daemon.pid").exists(), "参数非法不应拉起宿主");
+
+    // 还没有执行器：EXECUTOR_OFFLINE（默认 show）
+    let offline = cli(&["capture"], &env).await;
+    assert_eq!(offline.code, 1, "{}", offline.json);
+    assert_eq!(offline.json["error"]["code"], "EXECUTOR_OFFLINE");
+
+    // 配对后：默认 show 不带 section/ids/waitMs，只返回清单
+    let pair = cli(&["pair"], &env).await;
+    assert_eq!(pair.code, 0, "{}", pair.json);
+    let token = token_from_pair_url(pair.json["result"]["url"].as_str().unwrap());
+    let chrome = pair_executor(port, &token, "chrome", "chrome", vec![cli_cap()], 4, HOST_VERSION).await;
+    assert_eq!(chrome.hello["type"], "hello_ok", "握手失败：{}", chrome.hello);
+
+    let show_p = spawn_cli(&["capture"], &env);
+    let q = chrome.ws.next().await;
+    assert_eq!(q["type"], "query_capture", "{q}");
+    assert_eq!(q["action"], "show");
+    assert!(q.get("section").is_none());
+    assert!(q.get("ids").is_none());
+    assert!(q.get("waitMs").is_none());
+    chrome.ws.send(json!({
+        "type": "capture_result", "requestId": q["requestId"], "ok": true,
+        "state": "active", "sessionId": "s1", "revision": 2,
+        "createdAt": "2026-01-01T00:00:00.000Z", "expiresAt": "2026-01-01T00:15:00.000Z",
+        "observedAt": "2026-01-01T00:01:00.000Z",
+        "envelope": {
+            "kind": "observation", "version": 1,
+            "meta": {"browser": "chrome", "origin": "https://app.test", "endedAt": null},
+            "catalog": {"page": [{"id": "page:1"}], "request": [], "runtime": []}
+        }
+    }));
+    let shown = show_p.await.unwrap();
+    assert_eq!(shown.code, 0, "{}", shown.json);
+    assert_eq!(shown.json["ok"], true);
+    assert_eq!(shown.json["result"]["state"], "active");
+    assert_eq!(shown.json["result"]["sessionId"], "s1");
+    assert_eq!(shown.json["result"]["revision"], 2);
+    assert_eq!(shown.json["result"]["envelope"]["catalog"]["page"][0]["id"], "page:1");
+    assert!(!shown.json["result"].as_object().unwrap().contains_key("details"), "默认只给清单");
+    assert_eq!(shown.stderr, "");
+
+    // show --section / --id 透传并返回选读与 missing
+    let sel_p = spawn_cli(
+        &["capture", "show", "--section", "page", "--id", "page:1", "--id", "req:1", "--browser", "chrome"],
+        &env,
+    );
+    let q2 = chrome.ws.next().await;
+    assert_eq!(q2["type"], "query_capture");
+    assert_eq!(q2["action"], "show");
+    assert_eq!(q2["section"], "page");
+    assert_eq!(q2["ids"], json!(["page:1", "req:1"]));
+    chrome.ws.send(json!({
+        "type": "capture_result", "requestId": q2["requestId"], "ok": true,
+        "state": "frozen", "snapshotId": "cap-1", "sessionId": "s1",
+        "createdAt": "2026-01-01T00:00:00.000Z", "expiresAt": "2026-01-01T00:05:00.000Z",
+        "observedAt": "2026-01-01T00:00:30.000Z",
+        "envelope": {
+            "kind": "observation", "version": 1,
+            "meta": {"browser": "chrome", "origin": "https://app.test", "endedAt": "2026-01-01T00:00:30.000Z"},
+            "catalog": {"page": [{"id": "page:1"}], "request": [{"id": "req:1"}], "runtime": []}
+        },
+        "details": {"page": [{"id": "page:1", "html": "<p>ok</p>"}], "request": [], "runtime": []},
+        "missing": ["req:1"],
+    }));
+    let sel = sel_p.await.unwrap();
+    assert_eq!(sel.code, 0, "{}", sel.json);
+    assert_eq!(sel.json["result"]["state"], "frozen");
+    assert_eq!(sel.json["result"]["snapshotId"], "cap-1");
+    assert_eq!(sel.json["result"]["details"]["page"][0]["html"], "<p>ok</p>");
+    assert_eq!(sel.json["result"]["missing"], json!(["req:1"]));
+
+    // wait --timeout 秒 → waitMs 毫秒；返回冻结快照
+    let wait_p = spawn_cli(&["capture", "wait", "--timeout", "2"], &env);
+    let q3 = chrome.ws.next().await;
+    assert_eq!(q3["type"], "query_capture");
+    assert_eq!(q3["action"], "wait");
+    assert_eq!(q3["waitMs"], 2000);
+    assert!(q3.get("section").is_none());
+    assert!(q3.get("ids").is_none());
+    chrome.ws.send(json!({
+        "type": "capture_result", "requestId": q3["requestId"], "ok": true,
+        "state": "frozen", "snapshotId": "cap-2",
+        "envelope": {"kind": "observation", "version": 1, "meta": {}, "catalog": {"page": [], "request": [], "runtime": []}},
+        "reason": "frozen", "waitedMs": 10
+    }));
+    let waited = wait_p.await.unwrap();
+    assert_eq!(waited.code, 0, "{}", waited.json);
+    assert_eq!(waited.json["result"]["state"], "frozen");
+    assert_eq!(waited.json["result"]["reason"], "frozen");
+
+    // 错误码原样透传（退出 1）
+    let timeout_p = spawn_cli(&["capture", "wait"], &env);
+    let q4 = chrome.ws.next().await;
+    assert_eq!(q4["action"], "wait");
+    assert_eq!(q4["waitMs"], 90_000, "未指定 --timeout 时由宿主补默认 90 秒");
+    chrome.ws.send(json!({
+        "type": "capture_result", "requestId": q4["requestId"], "ok": false,
+        "error": {"code": "WAIT_TIMEOUT", "message": "等待超时"}
+    }));
+    let timeout = timeout_p.await.unwrap();
+    assert_eq!(timeout.code, 1, "{}", timeout.json);
+    assert_eq!(timeout.json["error"]["code"], "WAIT_TIMEOUT");
+
+    // clear：agent 读完显式清除
+    let clear_p = spawn_cli(&["capture", "clear"], &env);
+    let q5 = chrome.ws.next().await;
+    assert_eq!(q5["type"], "query_capture");
+    assert_eq!(q5["action"], "clear");
+    assert!(q5.get("waitMs").is_none());
+    chrome.ws.send(json!({"type": "capture_result", "requestId": q5["requestId"], "ok": true, "cleared": true}));
+    let cleared = clear_p.await.unwrap();
+    assert_eq!(cleared.code, 0, "{}", cleared.json);
+    assert_eq!(cleared.json["result"], json!({"cleared": true}));
+
+    cleanup(&env);
+    let _ = fs::remove_dir_all(&state_dir);
+}

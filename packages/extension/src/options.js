@@ -2149,7 +2149,7 @@ $('trialClose').addEventListener('click', closeTrial);
 // ---------- 开发会话（P2.2，议题 #17 / ADR-0028）----------
 // 只读观测会话的状态面板：展示绑定标签页/剩余时间/网络观测授权，提供停止与清空。
 // 会话只能由用户在工具栏弹窗里主动开启；Agent/CLI 不能在这里或后台开启。
-let devStatus = { session: null, netAuthorized: false, capture: null };
+let devStatus = { session: null, netAuthorized: false, capture: null, frozen: null };
 let devNoticeKey = null;
 
 function fmtDevClock(ms) {
@@ -2159,15 +2159,26 @@ function fmtDevClock(ms) {
 
 function renderDev() {
   const session = devStatus.session;
+  const frozen = session ? null : devStatus.frozen;
   $('devState').textContent = session
     ? t('dev_panel_active', { remaining: fmtDevClock(session.remainingMs), origin: session.origin })
-    : t('dev_panel_idle');
-  $('devUrl').textContent = session ? session.url : '';
-  $('devUrl').hidden = !session;
+    : (frozen
+      ? t('dev_panel_frozen', { remaining: fmtDevClock(frozen.remainingMs), requests: frozen.requests })
+      : t('dev_panel_idle'));
+  $('devUrl').textContent = session ? session.url : (frozen ? (frozen.origin ?? '') : '');
+  $('devUrl').hidden = !session && !frozen;
   const authorized = session ? session.netAuthorized : devStatus.netAuthorized;
   $('devNet').textContent = authorized ? t('dev_net_on') : t('dev_net_off');
+  $('devDone').hidden = !session;
+  $('devStop').hidden = !session;
+  $('devClear').hidden = !session;
+  $('devFrozenClear').hidden = !frozen;
+  $('devDone').disabled = !session;
+  $('devFrozenClear').disabled = !frozen;
   $('devStop').disabled = !session;
   $('devClear').disabled = !session;
+  $('devDone').setAttribute('aria-disabled', String(!session));
+  $('devFrozenClear').setAttribute('aria-disabled', String(!frozen));
   $('devStop').setAttribute('aria-disabled', String(!session));
   $('devClear').setAttribute('aria-disabled', String(!session));
   let noteKey = devNoticeKey;
@@ -2184,7 +2195,7 @@ async function refreshDev() {
   try {
     const res = await api.runtime.sendMessage({ type: 'dev_status' });
     if (res && res.ok) {
-      devStatus = { session: res.session ?? null, netAuthorized: res.netAuthorized === true, capture: res.capture ?? null };
+      devStatus = { session: res.session ?? null, netAuthorized: res.netAuthorized === true, capture: res.capture ?? null, frozen: res.frozen ?? null };
       devNoticeKey = null;
     }
   } catch {
@@ -2198,8 +2209,15 @@ async function endDevSession(type) {
   await refreshDev();
 }
 
+async function freezeDevSession() {
+  try { await api.runtime.sendMessage({ type: 'dev_session_freeze' }); } catch { /* 状态由下一次刷新纠正 */ }
+  await refreshDev();
+}
+
+$('devDone').addEventListener('click', freezeDevSession);
 $('devStop').addEventListener('click', () => endDevSession('dev_session_stop'));
 $('devClear').addEventListener('click', () => endDevSession('dev_session_clear'));
+$('devFrozenClear').addEventListener('click', () => endDevSession('dev_session_clear'));
 
 // ---------- 启动 ----------
 
