@@ -62,6 +62,7 @@ Separately, when you run `agentscript upgrade` or install the host from source w
 - The extension's Content Security Policy restricts connections to the loopback host, and the extension does not load or execute remote code.
 - Approved scripts are limited to their declared sites (`@match` / `@exclude`), declared HTTP methods, and same-origin requests. This is a runtime guardrail for scripts you approve, not a sandbox against deliberately malicious code — read a script before approving it.
 - Because the extension and the host run on the same computer, their loopback connection is not encrypted with TLS; it relies on the loopback interface boundary and token authentication.
+- Dev-session observation is a read-only, user-started side channel; it does not alter script runtime boundaries or intercept/modify requests. Page-world wrappers and the page-top banner are observable and may be detected or removed by pages, and redaction is best-effort — dev-session snapshots and samples are untrusted troubleshooting data, not a security boundary or a complete capture guarantee (see `SECURITY.md` and ADR-0028).
 
 ## 6. Children's privacy
 

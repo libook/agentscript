@@ -4,6 +4,12 @@
 
 ### 新增
 
+- **开发会话文档与合规收尾（P2.5，议题 #17 / #24 / #23 / ADR-0028）**：补全开发会话的功能边界、权限、数据流、保留与清理、脱敏与「非安全保证」说明，并修正文档中「无 MAIN world」等与新观测能力不一致的表述。
+  - **安全策略**：`SECURITY.md` / `SECURITY.zh-CN.md` 安全边界速览新增开发会话 4 条——只读旁路且仅用户可开启/冻结（Agent/CLI 只能 `capture` 读取、等待、清除，不改变 `@match`/`@methods`/同源/临时页/批准边界）；可选 `webRequest` 仅手势申请、拒绝仍可 DOM-only、非阻塞只读、按绑定标签页与初始同源过滤并即时脱敏；L2 页面世界包装与页顶横幅可被页面检测/覆盖/移除，开发会话不是防检测、完整抓包或安全边界，缺口记 `meta.gaps`；观测只留 `storage.session`（不落盘/不写日志），冻结快照最多 5 分钟并列出清除路径，脱敏为尽力而为、按不可信数据处理。
+  - **隐私政策**：`PRIVACY.md` / `PRIVACY.zh-CN.md` 信息安全章节补充同一非安全保证与尽力脱敏声明；数据清单与用户控制章节已含冻结快照存储键/TTL、清除路径与 `capture clear`。
+  - **用户指南**：`docs/user-guide.md` 开发会话章节新增「脱敏与安全边界」（可见的页面检测/移除风险、缺口、不可信数据规则、仅在有权测试页面使用），补充选项页面板「完成并交给 Agent」「清除冻结快照」按钮说明；「已知边界（v1）」澄清脚本本体不访问 MAIN world，而 L2 仅为开发会话观测只读包装页面 API、不暴露给脚本，并新增开发会话非完整抓包/非防检测边界条目。
+  - **商店文案**：`docs/agents/store-listings.md` 中英文详细说明均新增「开发会话排障」功能条目（弹窗开启、只留会话内存、冻结快照最多 5 分钟、Agent 按需选读）；「使用前请留意 / Before you install」的权限用途补充可选 `webRequest`（仅在弹窗点击「开始」时申请、不拦截不修改请求、拒绝仍可页面快照会话、可随时撤销），并新增「开发会话边界」（可被页面检测/只读取部分响应形状/缺口标注/不保证完整抓包/冻结快照 5 分钟）；同步更新详细说明字符数（中文 3,090、English 7,287）。
+  - **README 与技能文档**：README 中英文开发会话隐私/安全条目补充只读旁路、页面可检测、缺口标注与非完整抓包说明；skill `SKILL.md`（1.12.0）入口表与原则 12/13、`references/call.md` 的「读取开发会话观测（`capture`）」章节已说明会话只能由用户开启、默认只读清单再按需选读、冻结快照 5 分钟与不可信数据/非安全保证规则，3 个新错误码（`DEV_SESSION_REQUIRED`/`DEV_SESSION_ENDED`/`WAIT_TIMEOUT`）与处置建议已在错误码表。
 - **开发会话观测交付：分类清单、`agentscript capture`、有界等待与「完成并交给 Agent」冻结快照（P2.4，议题 #17 / #18 / #23 / #24 / ADR-0028）**：新增 `packages/extension/src/dev-delivery.js`（`FrozenSnapshotStore`、`selectSnapshotDetails`、`buildCaptureView`、`CAPTURE_SECTIONS`、`FROZEN_TTL_MS`、`CAPTURE_WAIT_DEFAULT_MS`/`CAPTURE_WAIT_MAX_MS`），Agent/CLI 只能读取、等待、清除，不能开启或冻结会话。
   - **分类清单与按需选读**：`DevCapture` 新增 `revision()`（观测/页面变化递增，无会话返回 0）与 `snapshot({endedAt})`（返回 `{envelope,details}`，`endedAt` 时用 `log.finish(endedAt)`）；`DevSessionManager.showCapture({section,ids})` 默认只返回 `{ok,state,sessionId,createdAt,expiresAt,observedAt,revision,envelope}`（`meta` + `catalog`，不含 `details`，活跃会话带 `revision`、冻结快照带 `snapshotId` 与 `observedAt=endedAt`），指定 `section`（`page`/`request`/`runtime`）或 `ids` 才按类别或条目 id 选读并附 `details` 与 `missing`（深拷贝，未知 id 列进 `missing` 不报错；指定 `section` 时只在该类别内查）。
   - **有界等待**：`DevSessionManager.waitForCapture({timeoutMs})` 默认/上限 90 秒（`CAPTURE_POLL_MS` 约 150 ms 轻量轮询，可注入 `sleep` 不阻塞宿主事件循环）：新观测返回 `state:"active"`、`reason:"observations"`、`waitedMs`；用户冻结返回冻结清单 `reason:"frozen"`；用户停止/会话到期返回 `DEV_SESSION_ENDED`（到期会结束会话）；超时返回可重试的 `WAIT_TIMEOUT`；无会话且无冻结快照立即 `DEV_SESSION_REQUIRED`；已有冻结快照立即返回冻结清单（`waitedMs:0`）。
