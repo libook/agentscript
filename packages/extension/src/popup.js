@@ -65,21 +65,30 @@ function render() {
   net.textContent = authorized ? t('popup_net_authorized') : t('popup_net_unauthorized');
   net.className = `net ${authorized ? 'on' : 'off'}`;
 
-  const notice = $('popupNotice');
-  if (noticeKey) {
-    notice.textContent = t(noticeKey);
-    notice.hidden = false;
-    notice.className = `notice${noticeKey === 'popup_denied_dom' ? ' warn' : ''}`;
+  const capture = session ? status.capture : null;
+  let notice = noticeKey;
+  let warn = noticeKey === 'popup_denied_dom';
+  if (!notice && capture) {
+    if (capture.storageFailed) { notice = 'dev_capture_storage_full'; warn = true; }
+    else if (capture.l2Status === 'failed') { notice = 'dev_capture_l2_failed'; warn = true; }
+  }
+  const noticeEl = $('popupNotice');
+  if (notice) {
+    noticeEl.textContent = t(notice);
+    noticeEl.hidden = false;
+    noticeEl.className = `notice${warn ? ' warn' : ''}`;
   } else {
-    notice.hidden = true;
-    notice.textContent = '';
+    noticeEl.hidden = true;
+    noticeEl.textContent = '';
   }
 
   $('popupDurationRow').hidden = !!session;
+  $('popupL2Row').hidden = !!session;
   $('popupStart').hidden = !!session;
   $('popupStop').hidden = !session;
   $('popupStart').disabled = busy || !activeTab || !isWebUrl(tabUrl);
   $('popupStop').disabled = busy;
+  $('popupL2').disabled = busy;
   $('popupOpenOptions').disabled = busy;
 }
 
@@ -92,7 +101,9 @@ async function refresh() {
   }
   try {
     const res = await api.runtime.sendMessage({ type: 'dev_status' });
-    if (res && res.ok) status = { session: res.session ?? null, netAuthorized: res.netAuthorized === true };
+    if (res && res.ok) {
+      status = { session: res.session ?? null, netAuthorized: res.netAuthorized === true, capture: res.capture ?? null };
+    }
   } catch {
     // 后台暂不可用：保留上次状态；按钮会按 activeTab 与 busy 判定可用性
   }
@@ -116,7 +127,9 @@ async function startSession() {
       status.netAuthorized = granted;
       noticeKey = granted ? 'popup_granted_reload' : 'popup_denied_dom';
     }
-    const res = await api.runtime.sendMessage({ type: 'dev_session_start', tabId: activeTab.id, durationMs });
+    const res = await api.runtime.sendMessage({
+      type: 'dev_session_start', tabId: activeTab.id, durationMs, l2Enabled: $('popupL2').checked,
+    });
     if (res && res.ok) {
       status.session = res.session ?? null;
       if (res.session) status.netAuthorized = res.session.netAuthorized === true;
@@ -145,16 +158,21 @@ async function stopSession() {
 }
 
 async function init() {
+  const prefs = await api.storage.local.get(['uiLang', 'devL2']);
   i18n = await I18n.create({
     load: loadMessages,
-    pref: (await api.storage.local.get(['uiLang'])).uiLang ?? 'auto',
+    pref: prefs.uiLang ?? 'auto',
     uiLanguage: api.i18n?.getUILanguage?.() ?? navigator.language,
   });
+  $('popupL2').checked = prefs.devL2 !== false;
   applyStaticText();
   i18n.onChange(() => { applyStaticText(); render(); });
   $('popupDuration').addEventListener('change', () => {
     const n = Number($('popupDuration').value);
     if (DURATION_CHOICES_MS.includes(n)) durationMs = n;
+  });
+  $('popupL2').addEventListener('change', () => {
+    api.storage.local.set({ devL2: $('popupL2').checked }).catch(() => {});
   });
   $('popupStart').addEventListener('click', startSession);
   $('popupStop').addEventListener('click', stopSession);

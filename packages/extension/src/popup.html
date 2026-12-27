@@ -19,6 +19,8 @@
   .notice.warn { color: var(--warn); }
   .row { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
   label { color: var(--muted); }
+  label.check { display: flex; align-items: center; gap: 6px; color: var(--fg); cursor: pointer; }
+  label.check input { margin: 0; }
   select { flex: 1; padding: 4px 6px; font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--border); border-radius: 6px; }
   button { padding: 6px 12px; font: inherit; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--fg); cursor: pointer; }
   button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); flex: 1; }
@@ -37,6 +39,9 @@
   <div id="popupDurationRow" class="row">
     <label for="popupDuration" data-i18n="popup_duration"></label>
     <select id="popupDuration"></select>
+  </div>
+  <div id="popupL2Row" class="row">
+    <label class="check"><input type="checkbox" id="popupL2" checked> <span data-i18n="popup_l2"></span></label>
   </div>
   <div class="row">
     <button id="popupStart" class="primary" data-i18n="popup_start"></button>

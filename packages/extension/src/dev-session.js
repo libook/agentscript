@@ -91,13 +91,14 @@ function removeDevBanner() {
 }
 
 export class DevSessionManager {
-  constructor({ api, area, now = () => Date.now(), logger = () => {}, labels }) {
+  constructor({ api, area, now = () => Date.now(), logger = () => {}, labels, capture = null }) {
     this.api = api;
     this.area = area || null;
     this.now = now;
     this.logger = logger;
     // labels(): { bannerTitle, bannerNetOff, bannerStop, bannerExpired, bannerRemaining, badgeTitle }
     this.labels = labels || (() => ({}));
+    this.capture = capture;
     this.session = null;
     this.loaded = false;
   }
@@ -140,6 +141,14 @@ export class DevSessionManager {
     }
   }
 
+  async discardCapture(reason) {
+    try {
+      await this.capture?.stop?.(reason);
+    } catch (e) {
+      this.logger(`dev-session capture stop failed: ${e?.message ?? e}`);
+    }
+  }
+
   // SW 唤醒后恢复会话：过期、标签页没了或已离开初始同源都直接结束。
   async load() {
     if (this.loaded) return this.session;
@@ -153,6 +162,7 @@ export class DevSessionManager {
       await this.clearAlarm();
       await this.clearBadge(rec.tabId);
       await this.removeBanner(rec.tabId);
+      await this.discardCapture('invalid_session');
       return null;
     }
     const tab = await this.tabOf(rec.tabId);
@@ -160,6 +170,7 @@ export class DevSessionManager {
       await this.writeArea(null);
       this.session = null;
       await this.clearAlarm();
+      await this.discardCapture('tab_closed');
       return null;
     }
     if (tab.url && devOriginOf(tab.url) !== rec.origin) {
@@ -167,10 +178,16 @@ export class DevSessionManager {
       this.session = null;
       await this.clearAlarm();
       await this.clearBadge(rec.tabId);
+      await this.discardCapture('cross_origin');
       return null;
     }
     this.session = rec;
     this.session.netAuthorized = await this.netAuthorized();
+    try {
+      await this.capture?.resume?.(this.session);
+    } catch (e) {
+      this.logger(`dev-session capture resume failed: ${e?.message ?? e}`);
+    }
     return this.session;
   }
 
@@ -193,16 +210,18 @@ export class DevSessionManager {
   async status() {
     await this.load();
     if (this.session && this.now() >= this.session.expiresAt) await this.stop('expired');
-    return {
+    const out = {
       ok: true,
       session: this.publicState(),
       netAuthorized: await this.netAuthorized(),
       durations: DURATION_CHOICES_MS,
       defaultDurationMs: DEFAULT_DURATION_MS,
     };
+    if (this.capture && typeof this.capture.status === 'function') out.capture = this.capture.status();
+    return out;
   }
 
-  async start({ tabId, durationMs } = {}) {
+  async start({ tabId, durationMs, l2Enabled } = {}) {
     await this.load();
     if (this.session && this.now() >= this.session.expiresAt) await this.stop('expired');
     if (this.session) {
@@ -228,6 +247,11 @@ export class DevSessionManager {
     await this.renderBadge();
     await this.createAlarm();
     await this.injectBanner();
+    try {
+      await this.capture?.start?.(this.session, { l2Enabled: l2Enabled !== false });
+    } catch (e) {
+      this.logger(`dev-session capture start failed: ${e?.message ?? e}`);
+    }
     return { ok: true, session: this.publicState() };
   }
 
@@ -240,6 +264,7 @@ export class DevSessionManager {
     await this.clearAlarm();
     await this.clearBadge(cur.tabId);
     await this.removeBanner(cur.tabId);
+    await this.discardCapture(reason);
     this.logger(`dev-session ended: ${reason}`);
     return { ok: true, ended: true, reason, session: null };
   }
@@ -275,6 +300,11 @@ export class DevSessionManager {
     if (this.now() >= this.session.expiresAt) { await this.stop('expired'); return; }
     await this.injectBanner();
     await this.renderBadge();
+    try {
+      await this.capture?.onTabComplete?.(this.session);
+    } catch (e) {
+      this.logger(`dev-session capture tab complete failed: ${e?.message ?? e}`);
+    }
   }
 
   async handleTabRemoved(tabId) {

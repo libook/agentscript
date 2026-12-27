@@ -41,6 +41,23 @@ test('开始/停止走开发会话消息，且不直接操作页面或引擎', (
   assert.ok(!/chrome\.tabs\.(reload|update|remove)|\.executeScript/.test(js), '弹窗不得自行驱动标签页/注入');
 });
 
+test('L2 开关默认开启、只持久化偏好并随开始消息发送', () => {
+  assert.match(html, /id="popupL2"[^>]*checked/, 'L2 默认开启');
+  assert.match(js, /prefs\.devL2 !== false/, '未设置时默认开启');
+  assert.match(js, /api\.storage\.local\.set\(\{ devL2: \$\('popupL2'\)\.checked \}\)/, '切换 L2 开关要持久化到 storage.local');
+  assert.match(js, /l2Enabled: \$\('popupL2'\)\.checked/, '开始会话要带上 L2 开关');
+  assert.ok(!/executeScript/.test(js), '弹窗不得自行执行注入');
+});
+
+test('采集降级提示：配额写满与 L2 注入失败要在弹窗可见，且提示不依赖 innerHTML', () => {
+  assert.match(js, /capture\.storageFailed/, '必须读取采集状态里的写入失败标记');
+  assert.match(js, /dev_capture_storage_full/, 'storage.session 写满/失败要有明确文案键');
+  assert.match(js, /l2Status === 'failed'/, 'L2 注入失败要显式提示');
+  assert.match(js, /dev_capture_l2_failed/, 'L2 失败要有明确文案键');
+  assert.match(js, /const noticeEl = \$\('popupNotice'\);[\s\S]*?noticeEl\.textContent = t\(notice\)/, '提示必须用 textContent');
+  assert.match(js, /\$\('popupL2Row'\)\.hidden = !!session/, '会话进行中隐藏 L2 开关（需停止后重开）');
+});
+
 test('只用 textContent 渲染页面 URL/状态等不可信数据，禁用 innerHTML/confirm', () => {
   assert.ok(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write/.test(js), '不得用 HTML 注入方式渲染');
   assert.ok(!/(?<![.\w])confirm\(/.test(js), '不得使用浏览器 confirm()');

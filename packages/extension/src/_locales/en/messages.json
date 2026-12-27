@@ -409,5 +409,8 @@
   "dev_banner_net_off": { "message": "Network observation not authorized (DOM only)" },
   "dev_banner_stop": { "message": "Stop" },
   "dev_banner_expired": { "message": "Session expired" },
-  "dev_badge_title": { "message": "AgentScript dev session · {remaining} left · {net}" }
+  "dev_badge_title": { "message": "AgentScript dev session · {remaining} left · {net}" },
+  "popup_l2": { "message": "Also capture in-page script requests (L2; pages may detect the wrapper)" },
+  "dev_capture_storage_full": { "message": "Session buffer write failed (the storage.session quota may be full): newer observations stay in memory only and are lost when the session stops — stop the session soon." },
+  "dev_capture_l2_failed": { "message": "In-page script observation (L2) injection failed; this session fell back to network-layer and page-snapshot capture." }
 }

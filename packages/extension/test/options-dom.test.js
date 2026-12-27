@@ -385,4 +385,9 @@ test('开发会话标签页：独立标签与面板、默认按钮禁用、面�
   assert.ok(!/dev_session_start/.test(js), '选项页不能开启开发会话（只有用户手势的弹窗能开启）');
   const devBlock = js.slice(js.indexOf('// ---------- 开发会话'), js.indexOf('// ---------- 启动 ----------'));
   assert.ok(!/innerHTML/.test(devBlock), '状态面板渲染不得使用 innerHTML');
+  assert.match(devBlock, /capture\.storageFailed/, '面板要显示存储写入失败提示');
+  assert.match(devBlock, /dev_capture_storage_full/);
+  assert.match(devBlock, /l2Status === 'failed'/);
+  assert.match(devBlock, /dev_capture_l2_failed/);
+  assert.match(devBlock, /capture: res\.capture \?\? null/, '面板状态要保存后台返回的采集状态');
 });

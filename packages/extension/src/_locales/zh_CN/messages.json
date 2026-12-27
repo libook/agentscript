@@ -409,5 +409,8 @@
   "dev_banner_net_off": { "message": "网络观测未授权（仅 DOM）" },
   "dev_banner_stop": { "message": "停止" },
   "dev_banner_expired": { "message": "会话已到期" },
-  "dev_badge_title": { "message": "AgentScript 开发会话 · 剩余 {remaining} · {net}" }
+  "dev_badge_title": { "message": "AgentScript 开发会话 · 剩余 {remaining} · {net}" },
+  "popup_l2": { "message": "同时采集页面内脚本请求（L2，页面可能检测到包装）" },
+  "dev_capture_storage_full": { "message": "会话缓冲写入失败（storage.session 配额可能已满）：后续观测仅保留在内存中，停止会话后即丢失，请尽快停止。" },
+  "dev_capture_l2_failed": { "message": "页面内脚本观测（L2）注入失败，本次会话已降级为网络层与页面快照采集。" }
 }

@@ -23,7 +23,7 @@ const read = (rel) => fs.readFileSync(path.join(pkg, rel), 'utf8');
 const dict = (lang) => JSON.parse(read(`src/_locales/${lang}/messages.json`));
 
 // 扫得到字面量的源文件（UI 层）
-const UI_SOURCES = ['src/options.js', 'src/background.js', 'src/direct-install.js', 'src/error-text.js', 'src/popup.js', 'src/dev-session.js'];
+const UI_SOURCES = ['src/options.js', 'src/background.js', 'src/direct-install.js', 'src/error-text.js', 'src/popup.js', 'src/dev-session.js', 'src/dev-capture.js'];
 
 // 键形状：小写字母开头、含至少一个下划线、全小写数字下划线。
 const KEY_SHAPE = /[a-z][a-z0-9]*(?:_[a-z0-9]+)+/;
@@ -40,9 +40,9 @@ const NOT_TEXT = new Set([
   // 编辑器试跑（P1.4）
   'editor_trial_run', 'editor_trial_cancel',
   // 开发会话（P2.2）
-  'dev_status', 'dev_session_start', 'dev_session_stop', 'dev_session_clear', 'dev_session_stop_ui',
+  'dev_status', 'dev_session_start', 'dev_session_stop', 'dev_session_clear', 'dev_session_stop_ui', 'dev_session_l2',
   // 开发会话结束原因（内部标识，不直接显示）
-  'user_stopped', 'cross_origin', 'tab_closed',
+  'user_stopped', 'cross_origin', 'tab_closed', 'invalid_session',
 ]);
 
 function literals() {
@@ -154,7 +154,7 @@ test('界面代码里没有硬编码中文（注释除外）', () => {
     .replace(/\/\*[\s\S]*?\*\//g, '')
     .replace(/(^|[^:'"`])\/\/.*$/gm, '$1');
 
-  for (const file of ['src/options.js', 'src/background.js', 'src/popup.js', 'src/dev-session.js']) {
+  for (const file of ['src/options.js', 'src/background.js', 'src/popup.js', 'src/dev-session.js', 'src/dev-capture.js']) {
     const code = stripComments(read(file));
     const hits = [...code.matchAll(/(['"`])((?:\\.|(?!\1)[^\\])*)\1/g)]
       .map((m) => m[2])

@@ -10,6 +10,7 @@ import { describeError } from './error-text.js';
 import { BANNER_PALETTE } from './banner-palette.js';
 import { DebugSnapshotStore } from './debug.js';
 import { DevSessionManager, DEV_ALARM } from './dev-session.js';
+import { DevCapture } from './dev-capture.js';
 
 const api = globalThis.browser ?? globalThis.chrome;
 const storage = {
@@ -96,9 +97,21 @@ function devLabels() {
       : 'AgentScript'),
   };
 }
-const devSession = new DevSessionManager({
-  api, area: sessionArea, logger: (m) => console.log('[agentscript]', m), labels: devLabels,
+// 开发会话采集（P2.3 / ADR-0028）：webRequest 监听必须在后台顶层注册；未授权时
+// api.webRequest 为 undefined，注册不能抛错中断后台首跑（授权后需重载/重启生效）。
+const devCapture = new DevCapture({
+  api, area: sessionArea, browser: channel.browser ?? 'unknown', logger: (m) => console.log('[agentscript]', m),
 });
+try {
+  devCapture.registerNetwork();
+} catch (e) {
+  console.warn('[agentscript] dev-capture network registration failed:', e?.message ?? e);
+}
+const devSession = new DevSessionManager({
+  api, area: sessionArea, logger: (m) => console.log('[agentscript]', m), labels: devLabels, capture: devCapture,
+});
+// webRequest 事件唤醒 SW 时由它恢复会话（status 内部会加载/校验并恢复采集缓冲）
+devCapture.loadSession = () => devSession.status();
 engine = new ExecutionEngine({
   api, store, channel, logger: (m) => console.log('[agentscript]', m), debugStore, browser: channel.browser,
 });
@@ -187,14 +200,14 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       case 'editor_trial_cancel':
         sendResponse(await engine.cancel(String(msg.id), { reason: 'cancelled' }));
         break;
-      // 开发会话（P2.2，议题 #17 / ADR-0028）：状态查询、开始、停止/清空（后两者等价，缓冲在 P2.3 接入）
+      // 开发会话（P2.2/P2.3，议题 #17 / ADR-0028）：状态查询、开始、停止/清空与页面世界采集消息
       case 'dev_status':
         await ensureI18n();
         sendResponse(await devSession.status());
         break;
       case 'dev_session_start':
         await ensureI18n();
-        sendResponse(await devSession.start({ tabId: msg.tabId, durationMs: msg.durationMs }));
+        sendResponse(await devSession.start({ tabId: msg.tabId, durationMs: msg.durationMs, l2Enabled: msg.l2Enabled }));
         break;
       case 'dev_session_stop':
         sendResponse(await devSession.stop('user_stopped'));
@@ -205,6 +218,10 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       // 页顶横幅上的「停止」按钮
       case 'dev_session_stop_ui':
         sendResponse(await devSession.stop('user_stopped'));
+        break;
+      // 页面主世界 L2 采集记录（经隔离世界桥转发；token/tabId/来源校验在 DevCapture 内）
+      case 'dev_session_l2':
+        sendResponse(await devCapture.handleL2Message(msg, sender));
         break;
       // 清除凭据（ADR-0013：选项页那边先勾选才可点，这里只负责执行）
       case 'clear_credential':

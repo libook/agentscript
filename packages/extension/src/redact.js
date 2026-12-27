@@ -66,10 +66,11 @@ function safeDecode(value) {
   try { return decodeURIComponent(String(value).replace(/\+/g, ' ')); } catch { return String(value); }
 }
 
-// 高置信凭据形态：JWT、Bearer/Basic 凭据、超长随机串等
-const JWT_RE = /eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*/g;
-const AUTH_SCHEME_RE = /\b(Bearer|Basic)\s+([A-Za-z0-9._~+/=-]{8,})/g;
-const HIGH_ENTROPY_RE = /\b[A-Za-z0-9][A-Za-z0-9._~+/-]{31,}\b/g;
+// 高置信凭据形态：JWT、Bearer/Basic 凭据、超长随机串等。
+// 量词一律给上界：大段 HTML/内联脚本（长连续字母、data URI 等）上不设上界会退化成二次回溯。
+const JWT_RE = /eyJ[A-Za-z0-9_-]{8,4096}\.[A-Za-z0-9_-]{8,4096}\.[A-Za-z0-9_-]*/g;
+const AUTH_SCHEME_RE = /\b(Bearer|Basic)\s+([A-Za-z0-9._~+/=-]{8,4096})/g;
+const HIGH_ENTROPY_RE = /\b[A-Za-z0-9][A-Za-z0-9._~+/-]{31,4096}\b/g;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -83,8 +84,8 @@ export function looksLikeCredential(value) {
   return new Set(s).size >= 10;
 }
 
-// PII 模式遮罩：保留位置与结构，不保留完整原值
-const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+// PII 模式遮罩：保留位置与结构，不保留完整原值。邮箱局部段按 RFC 上界限长，避免长串回溯。
+const EMAIL_RE = /[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,24}/g;
 const CN_MOBILE_RE = /(?<!\d)(?:\+?86[- ]?)?(1[3-9]\d)\d{4}(\d{4})(?!\d)/g;
 const CN_ID_RE = /(?<!\d)([1-9]\d{5})(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?!\d)/g;
 const CARD_RE = /(?<!\d)(?:\d[ -]?){15,19}(?!\d)/g;
@@ -146,7 +147,8 @@ function maskPhone(match, _area, tail) {
 
 function maskPii(text) {
   let out = String(text);
-  out = out.replace(EMAIL_RE, maskEmail);
+  if (out.includes('@')) out = out.replace(EMAIL_RE, maskEmail);
+  if (!/\d/.test(out)) return out;
   out = out.replace(CN_ID_RE, maskIdNumber);
   out = out.replace(CN_MOBILE_RE, maskPhone);
   out = out.replace(CARD_RE, maskCard);
@@ -154,10 +156,12 @@ function maskPii(text) {
 }
 
 export class Redactor {
-  constructor() {
+  // startAt：SW 重启后从既有缓冲的最大标签序号继续，避免不同值复用到同一标签
+  constructor({ startAt = 0 } = {}) {
     this._tags = new Map();      // 原始值 -> 序号（仅会话内存）
     this._hints = new Map();     // 原始值 -> 首次可用的来源提示
-    this._next = 0;
+    const n = Number(startAt);
+    this._next = Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
   }
 
   // 为一个敏感值分配会话内不变标签；同一值多次出现返回同一标签。
@@ -182,6 +186,11 @@ export class Redactor {
 
   hintFor(value) {
     return this._hints.get(String(value ?? '')) ?? { source: 'unknown' };
+  }
+
+  // 已分配的最大标签序号：SW 重启恢复缓冲时让新 Redactor 从这里继续编号
+  get maxTag() {
+    return this._next;
   }
 }
 
@@ -238,10 +247,11 @@ function redactSetCookie(value, redactor) {
 // headers：对象或 [name, value] 可迭代（Headers 风格）。返回普通对象（名称小写）。
 export function redactHeaders(headers, redactor) {
   const out = {};
-  const pairs = headers && typeof headers.entries === 'function'
-    ? [...headers.entries()]
-    : Array.isArray(headers)
-      ? headers
+  // 注意 Array 也有 .entries()，必须先判数组，否则把 [name, value] 拆成 [index, pair]
+  const pairs = Array.isArray(headers)
+    ? headers
+    : headers && typeof headers.entries === 'function'
+      ? [...headers.entries()]
       : Object.entries(headers ?? {});
   for (const pair of pairs) {
     const name = String(Array.isArray(pair) ? pair[0] : pair.name ?? '').toLowerCase();

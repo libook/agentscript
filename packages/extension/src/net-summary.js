@@ -6,6 +6,10 @@ import { describeRequestBody, describeResponseBody, MAX_BODY_BYTES } from './sha
 
 export const MAX_DEBUG_REQUESTS = 50;
 export const SHAPE_SOURCE = 'script-world';
+export const PAGE_SHAPE_SOURCE = 'page-world';
+export const NETWORK_SHAPE_SOURCE = 'network';
+export const MIXED_SHAPE_SOURCE = 'mixed';
+export const API_TYPES = Object.freeze(['fetch', 'xhr', 'websocket', 'eventsource', 'other']);
 
 function normalizeContentType(ct) {
   return String(ct ?? '').split(';')[0].trim().toLowerCase();
@@ -144,26 +148,95 @@ export function describeCapturedResponseBody(desc, {
   }
 }
 
-function requestBodyCoverage(requestBody, rawDesc) {
+export function requestBodyCoverageOf(requestBody) {
   if (requestBody) {
     if (requestBody.shape) return 'shape';
     if (requestBody.kind === 'too-large') return 'too-large';
     if (requestBody.kind === 'empty') return 'none';
     return requestBody.kind;
   }
-  if (rawDesc && rawDesc.kind === 'stream') return 'stream';
   return 'none';
 }
 
-function responseBodyCoverage(responseBody, rawDesc) {
+export function responseBodyCoverageOf(responseBody) {
   if (responseBody) {
     if (responseBody.shape) return 'shape';
     if (responseBody.kind === 'too-large') return 'too-large';
     if (responseBody.kind === 'empty') return 'empty';
     return 'summary';
   }
+  return 'none';
+}
+
+function requestBodyCoverage(requestBody, rawDesc) {
+  if (requestBody) return requestBodyCoverageOf(requestBody);
+  if (rawDesc && rawDesc.kind === 'stream') return 'stream';
+  return 'none';
+}
+
+function responseBodyCoverage(responseBody, rawDesc) {
+  if (responseBody) return responseBodyCoverageOf(responseBody);
   if (rawDesc && typeof rawDesc.kind === 'string') return rawDesc.kind;
   return 'none';
+}
+
+// 统一组装请求条目（已脱敏的输入）：debug 的脚本世界摘要与开发会话的网络/页面世界采集共用。
+export function finalizeRequestObservation(p = {}) {
+  const api = API_TYPES.includes(p.api) ? p.api : 'fetch';
+  const method = String(p.method || 'GET').trim().toUpperCase() || 'GET';
+  const url = String(p.url ?? '');
+  const urlTemplate = p.urlTemplate !== undefined ? p.urlTemplate : deriveUrlTemplate(url);
+  const sameOrigin = p.sameOrigin === true;
+  const status = typeof p.status === 'number' && Number.isFinite(p.status) ? p.status : null;
+  const durationMs = typeof p.durationMs === 'number' && Number.isFinite(p.durationMs)
+    ? Math.max(0, Math.round(p.durationMs))
+    : null;
+  const resourceType = typeof p.resourceType === 'string' && p.resourceType ? p.resourceType : api;
+  const requestHeaders = p.requestHeaders && typeof p.requestHeaders === 'object' ? p.requestHeaders : {};
+  const responseHeaders = p.responseHeaders && typeof p.responseHeaders === 'object' ? p.responseHeaders : {};
+  const requestBody = p.requestBody ?? null;
+  const responseBody = p.responseBody ?? null;
+  const coverage = {
+    scope: p.scope || 'script-initiated',
+    requestBody: p.requestBodyCoverage !== undefined ? p.requestBodyCoverage : requestBodyCoverage(requestBody, p.rawRequestBody ?? null),
+    responseBody: p.responseBodyCoverage !== undefined ? p.responseBodyCoverage : responseBodyCoverage(responseBody, p.rawResponseBody ?? null),
+  };
+  let error = null;
+  if (p.error && typeof p.error === 'object') {
+    error = {
+      name: String(p.error.name || 'Error'),
+      message: String(p.error.message ?? ''),
+    };
+  }
+  const redirects = typeof p.redirects === 'number' && Number.isFinite(p.redirects)
+    ? Math.max(0, Math.round(p.redirects))
+    : (p.redirected ? 1 : 0);
+  const authHints = Array.isArray(p.authHints) ? p.authHints.map((h) => ({ ...h })) : [];
+  const timeline = {
+    method,
+    url,
+    urlTemplate,
+    sameOrigin,
+    status,
+    durationMs,
+    resourceType,
+    redirects,
+    authHints,
+    coverage,
+  };
+  if (p.shapeSource !== undefined) timeline.shapeSource = p.shapeSource;
+  else timeline.shapeSource = SHAPE_SOURCE;
+  const detail = {
+    requestHeaders: { ...requestHeaders },
+    cookies: [],
+  };
+  if (Object.keys(responseHeaders).length) detail.responseHeaders = { ...responseHeaders };
+  if (requestBody) detail.requestBody = requestBody;
+  if (responseBody) detail.responseBody = responseBody;
+  if (error) detail.error = error;
+  if (p.finalUrl) detail.finalUrl = String(p.finalUrl);
+  if (api === 'websocket' || api === 'eventsource' || p.stream === true) detail.stream = true;
+  return { timeline, detail };
 }
 
 // 把一条脚本执行世界采集的原始请求转成 ObservationLog.addRequest 的 (timeline, detail)。
@@ -171,7 +244,7 @@ function responseBodyCoverage(responseBody, rawDesc) {
 // responseHeaders/responseBody/redirected/finalUrl/error/coverage
 export function buildRequestObservation(raw, { redactor = new Redactor(), defaultOrigin = null } = {}) {
   const record = raw && typeof raw === 'object' ? raw : {};
-  const api = ['fetch', 'xhr', 'websocket', 'eventsource'].includes(record.api) ? record.api : 'fetch';
+  const api = API_TYPES.includes(record.api) ? record.api : 'fetch';
   const method = String(record.method || 'GET').trim().toUpperCase() || 'GET';
   const rawUrlInput = String(record.url || '');
   let resolvedUrl = null;
@@ -186,9 +259,6 @@ export function buildRequestObservation(raw, { redactor = new Redactor(), defaul
     try { sameOrigin = new URL(rawUrl).origin === defaultOrigin; } catch { sameOrigin = false; }
   }
   const status = typeof record.status === 'number' && Number.isFinite(record.status) ? record.status : null;
-  const durationMs = typeof record.durationMs === 'number' && Number.isFinite(record.durationMs)
-    ? Math.max(0, Math.round(record.durationMs))
-    : null;
 
   const rawReqHeaders = record.requestHeaders && typeof record.requestHeaders === 'object' ? record.requestHeaders : {};
   const rawResHeaders = record.responseHeaders && typeof record.responseHeaders === 'object' ? record.responseHeaders : {};
@@ -216,13 +286,9 @@ export function buildRequestObservation(raw, { redactor = new Redactor(), defaul
   const rawRespCov = record.coverage && typeof record.coverage.responseBody === 'string'
     ? record.coverage.responseBody
     : null;
-  const coverage = {
-    scope: 'script-initiated',
-    requestBody: requestBodyCoverage(requestBody, record.requestBody),
-    responseBody: responseBodyCoverage(responseBody, record.responseBody),
-  };
+  let responseCoverage = responseBodyCoverage(responseBody, record.responseBody);
   if (!responseBody && rawRespCov && ['stream', 'opaque', 'unavailable', 'error', 'pending', 'none'].includes(rawRespCov)) {
-    coverage.responseBody = rawRespCov;
+    responseCoverage = rawRespCov;
   }
 
   let error = null;
@@ -233,31 +299,28 @@ export function buildRequestObservation(raw, { redactor = new Redactor(), defaul
     };
   }
 
-  const redirects = record.redirected ? 1 : 0;
-  const timeline = {
+  return finalizeRequestObservation({
+    api,
+    resourceType: record.resourceType || api,
     method,
     url: redactedUrl,
     urlTemplate,
     sameOrigin,
     status,
-    durationMs,
-    resourceType: api,
-    redirects,
+    durationMs: record.durationMs,
+    redirects: record.redirected ? 1 : 0,
     authHints,
-    coverage,
-    shapeSource: SHAPE_SOURCE,
-  };
-  const detail = {
     requestHeaders,
-    cookies: [],
-  };
-  if (Object.keys(responseHeaders).length) detail.responseHeaders = responseHeaders;
-  if (requestBody) detail.requestBody = requestBody;
-  if (responseBody) detail.responseBody = responseBody;
-  if (error) detail.error = error;
-  if (record.finalUrl) detail.finalUrl = redactUrl(String(record.finalUrl), redactor);
-  if (api === 'websocket' || api === 'eventsource') detail.stream = true;
-  return { timeline, detail };
+    responseHeaders,
+    requestBody,
+    requestBodyCoverage: requestBodyCoverage(requestBody, record.requestBody),
+    responseBody,
+    responseBodyCoverage: responseCoverage,
+    error,
+    finalUrl: record.finalUrl ? redactUrl(String(record.finalUrl), redactor) : null,
+    shapeSource: SHAPE_SOURCE,
+    scope: 'script-initiated',
+  });
 }
 
 // 汇总脚本执行世界网络能力的覆盖与缺口（写进 meta.coverage / meta.gaps）

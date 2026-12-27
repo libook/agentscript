@@ -2149,7 +2149,7 @@ $('trialClose').addEventListener('click', closeTrial);
 // ---------- 开发会话（P2.2，议题 #17 / ADR-0028）----------
 // 只读观测会话的状态面板：展示绑定标签页/剩余时间/网络观测授权，提供停止与清空。
 // 会话只能由用户在工具栏弹窗里主动开启；Agent/CLI 不能在这里或后台开启。
-let devStatus = { session: null, netAuthorized: false };
+let devStatus = { session: null, netAuthorized: false, capture: null };
 let devNoticeKey = null;
 
 function fmtDevClock(ms) {
@@ -2170,8 +2170,13 @@ function renderDev() {
   $('devClear').disabled = !session;
   $('devStop').setAttribute('aria-disabled', String(!session));
   $('devClear').setAttribute('aria-disabled', String(!session));
-  $('devNote').hidden = !devNoticeKey;
-  $('devNote').textContent = devNoticeKey ? t(devNoticeKey) : '';
+  let noteKey = devNoticeKey;
+  if (!noteKey && session && devStatus.capture) {
+    if (devStatus.capture.storageFailed) noteKey = 'dev_capture_storage_full';
+    else if (devStatus.capture.l2Status === 'failed') noteKey = 'dev_capture_l2_failed';
+  }
+  $('devNote').hidden = !noteKey;
+  $('devNote').textContent = noteKey ? t(noteKey) : '';
 }
 
 async function refreshDev() {
@@ -2179,7 +2184,7 @@ async function refreshDev() {
   try {
     const res = await api.runtime.sendMessage({ type: 'dev_status' });
     if (res && res.ok) {
-      devStatus = { session: res.session ?? null, netAuthorized: res.netAuthorized === true };
+      devStatus = { session: res.session ?? null, netAuthorized: res.netAuthorized === true, capture: res.capture ?? null };
       devNoticeKey = null;
     }
   } catch {
