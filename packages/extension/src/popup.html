@@ -1,0 +1,51 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title data-i18n="popup_title"></title>
+<style>
+  :root { color-scheme: light dark; --fg: #1f2328; --muted: #6b7280; --bg: #ffffff; --surface: #f3f4f6; --border: #d1d5db; --accent: #2563eb; --accent-fg: #ffffff; --danger: #b91c1c; --warn: #92400e; --ok: #166534; }
+  @media (prefers-color-scheme: dark) { :root { --fg: #e5e7eb; --muted: #9ca3af; --bg: #111827; --surface: #1f2937; --border: #374151; --accent: #3b82f6; --accent-fg: #ffffff; --danger: #f87171; --warn: #fbbf24; --ok: #34d399; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 14px; width: 22rem; font: 13px/1.5 system-ui, sans-serif; background: var(--bg); color: var(--fg); }
+  h1 { margin: 0; font-size: 14px; }
+  .muted { color: var(--muted); }
+  .url { margin: 10px 0 6px; padding: 6px 8px; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; font: 12px/1.4 ui-monospace, monospace; overflow-wrap: anywhere; }
+  .state { margin: 8px 0 4px; font-weight: 600; }
+  .net { margin: 0 0 8px; font-size: 12px; }
+  .net.on { color: var(--ok); }
+  .net.off { color: var(--warn); }
+  .notice { margin: 8px 0 0; padding: 6px 8px; border-radius: 6px; background: var(--surface); border: 1px solid var(--border); font-size: 12px; }
+  .notice.warn { color: var(--warn); }
+  .row { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+  label { color: var(--muted); }
+  select { flex: 1; padding: 4px 6px; font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--border); border-radius: 6px; }
+  button { padding: 6px 12px; font: inherit; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--fg); cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); flex: 1; }
+  button.danger { background: var(--danger); border-color: var(--danger); color: #ffffff; flex: 1; }
+  button:disabled { opacity: .55; cursor: not-allowed; }
+  .hint { margin: 10px 0 0; font-size: 11px; color: var(--muted); }
+  .foot { margin-top: 12px; display: flex; justify-content: flex-end; }
+</style>
+</head>
+<body>
+  <h1 data-i18n="popup_title"></h1>
+  <div id="popupUrl" class="url"></div>
+  <div id="popupState" class="state"></div>
+  <div id="popupNet" class="net"></div>
+  <div id="popupNotice" class="notice" hidden></div>
+  <div id="popupDurationRow" class="row">
+    <label for="popupDuration" data-i18n="popup_duration"></label>
+    <select id="popupDuration"></select>
+  </div>
+  <div class="row">
+    <button id="popupStart" class="primary" data-i18n="popup_start"></button>
+    <button id="popupStop" class="danger" data-i18n="popup_stop" hidden></button>
+  </div>
+  <p class="hint" data-i18n="popup_hint"></p>
+  <div class="foot">
+    <button id="popupOpenOptions" data-i18n="popup_open_options"></button>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>

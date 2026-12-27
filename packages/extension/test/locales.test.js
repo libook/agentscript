@@ -23,7 +23,7 @@ const read = (rel) => fs.readFileSync(path.join(pkg, rel), 'utf8');
 const dict = (lang) => JSON.parse(read(`src/_locales/${lang}/messages.json`));
 
 // 扫得到字面量的源文件（UI 层）
-const UI_SOURCES = ['src/options.js', 'src/background.js', 'src/direct-install.js', 'src/error-text.js'];
+const UI_SOURCES = ['src/options.js', 'src/background.js', 'src/direct-install.js', 'src/error-text.js', 'src/popup.js', 'src/dev-session.js'];
 
 // 键形状：小写字母开头、含至少一个下划线、全小写数字下划线。
 const KEY_SHAPE = /[a-z][a-z0-9]*(?:_[a-z0-9]+)+/;
@@ -39,6 +39,10 @@ const NOT_TEXT = new Set([
   'cancel_task', 'clear_queue', 'get_cli_offer', 'clear_cli_offer',
   // 编辑器试跑（P1.4）
   'editor_trial_run', 'editor_trial_cancel',
+  // 开发会话（P2.2）
+  'dev_status', 'dev_session_start', 'dev_session_stop', 'dev_session_clear', 'dev_session_stop_ui',
+  // 开发会话结束原因（内部标识，不直接显示）
+  'user_stopped', 'cross_origin', 'tab_closed',
 ]);
 
 function literals() {
@@ -46,7 +50,9 @@ function literals() {
   for (const file of UI_SOURCES) {
     for (const m of read(file).matchAll(/'([a-z][a-z0-9]*(?:_[a-z0-9]+)+)'/g)) out.set(m[1], file);
   }
-  for (const m of read('src/options.html').matchAll(/data-i18n(?:-placeholder|-title)?="([a-z0-9_]+)"/g)) out.set(m[1], 'options.html');
+  for (const file of ['src/options.html', 'src/popup.html']) {
+    for (const m of read(file).matchAll(/data-i18n(?:-placeholder|-title)?="([a-z0-9_]+)"/g)) out.set(m[1], file);
+  }
   for (const target of ['chrome', 'firefox']) {
     for (const m of read(`src/manifest.${target}.json`).matchAll(/__MSG_([a-z0-9_]+)__/g)) out.set(m[1], `manifest.${target}.json`);
   }
@@ -148,7 +154,7 @@ test('界面代码里没有硬编码中文（注释除外）', () => {
     .replace(/\/\*[\s\S]*?\*\//g, '')
     .replace(/(^|[^:'"`])\/\/.*$/gm, '$1');
 
-  for (const file of ['src/options.js', 'src/background.js']) {
+  for (const file of ['src/options.js', 'src/background.js', 'src/popup.js', 'src/dev-session.js']) {
     const code = stripComments(read(file));
     const hits = [...code.matchAll(/(['"`])((?:\\.|(?!\1)[^\\])*)\1/g)]
       .map((m) => m[2])
@@ -157,11 +163,13 @@ test('界面代码里没有硬编码中文（注释除外）', () => {
   }
 
   // HTML 的文本节点：语言名（简体中文 / English）按惯例用各自的本地写法，允许
-  const html = read('src/options.html')
-    .replace(/<style[\s\S]*?<\/style>/g, '')
-    .replace(/<script[\s\S]*?<\/script>/g, '')
-    .replace(/<!--[\s\S]*?-->/g, '');
-  const allowed = ['简体中文'];
-  const nodes = [...html.matchAll(/>([^<]+)</g)].map((m) => m[1].trim()).filter((s) => CJK.test(s) && !allowed.includes(s));
-  assert.deepEqual(nodes, [], `options.html 里有硬编码中文：${nodes.join(' | ')}`);
+  for (const file of ['src/options.html', 'src/popup.html']) {
+    const html = read(file)
+      .replace(/<style[\s\S]*?<\/style>/g, '')
+      .replace(/<script[\s\S]*?<\/script>/g, '')
+      .replace(/<!--[\s\S]*?-->/g, '');
+    const allowed = ['简体中文'];
+    const nodes = [...html.matchAll(/>([^<]+)</g)].map((m) => m[1].trim()).filter((s) => CJK.test(s) && !allowed.includes(s));
+    assert.deepEqual(nodes, [], `${file} 里有硬编码中文：${nodes.join(' | ')}`);
+  }
 });

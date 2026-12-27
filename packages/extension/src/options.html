@@ -253,6 +253,11 @@ tr.log-row:hover td { background: var(--surface-2); }
 .trial-list { margin: var(--space-1) 0; padding-left: var(--space-4); font-size: var(--fs-sm); }
 .trial-item { margin: var(--space-2) 0; }
 .trial-item > summary { cursor: pointer; font-size: var(--fs-sm); color: var(--text-muted); }
+.dev-panel { border: 1px solid var(--border); border-radius: var(--radius); padding: var(--space-4); margin-top: var(--space-3); display: grid; gap: var(--space-2); }
+.dev-panel p { margin: 0; }
+.dev-url { overflow-wrap: anywhere; }
+.dev-actions { display: flex; gap: var(--space-2); flex-wrap: wrap; }
+.dev-actions button.danger { border-color: var(--danger); color: var(--danger); }
 .overlay {
   position: fixed; inset: 0; z-index: 20;
   display: grid; place-items: center;
@@ -392,6 +397,7 @@ pre.code { background: var(--surface-2); padding: var(--space-3); overflow: auto
   <nav class="tabs" role="tablist">
     <button role="tab" id="tabScripts" class="tab" aria-controls="panelScripts" aria-selected="true" data-tab="scripts" data-i18n="tab_scripts"></button>
     <button role="tab" id="tabTasks" class="tab" aria-controls="panelTasks" aria-selected="false" tabindex="-1" data-tab="tasks" data-i18n="tab_tasks"></button>
+    <button role="tab" id="tabDev" class="tab" aria-controls="panelDev" aria-selected="false" tabindex="-1" data-tab="dev" data-i18n="tab_dev"></button>
     <button role="tab" id="tabLog" class="tab" aria-controls="panelLog" aria-selected="false" tabindex="-1" data-tab="log" data-i18n="tab_log"></button>
     <button role="tab" id="tabSettings" class="tab" aria-controls="panelSettings" aria-selected="false" tabindex="-1" data-tab="settings" data-i18n="tab_settings"></button>
   </nav>
@@ -465,6 +471,21 @@ pre.code { background: var(--surface-2); padding: var(--space-3); overflow: auto
         <tbody id="taskRows"></tbody>
       </table>
       <p id="tasksEmpty" class="muted" hidden data-i18n="tasks_empty"></p>
+    </section>
+
+    <section id="panelDev" class="panel" role="tabpanel" aria-labelledby="tabDev" hidden>
+      <h2 data-i18n="dev_panel_title"></h2>
+      <p class="hint" data-i18n="dev_panel_desc"></p>
+      <div class="dev-panel">
+        <p id="devState"></p>
+        <p id="devUrl" class="mono dev-url" hidden></p>
+        <p id="devNet" class="hint"></p>
+        <div class="dev-actions">
+          <button id="devStop" disabled aria-disabled="true" data-i18n="dev_stop"></button>
+          <button id="devClear" class="danger" disabled aria-disabled="true" data-i18n="dev_clear"></button>
+        </div>
+        <p id="devNote" class="hint warn" hidden></p>
+      </div>
     </section>
 
     <section id="panelLog" class="panel" role="tabpanel" aria-labelledby="tabLog" hidden>

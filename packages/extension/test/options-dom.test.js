@@ -26,7 +26,7 @@ test('options.js 引用的每个 id 都在 options.html 里（否则那个控件
 
 test('options.html 的每个 id 都被用到（动态拼接的 tab/panel 除外）', () => {
   // 这两组由 tabEl()/panelEl() 按名字拼出来，不会以字面量出现在 $() 里
-  const dynamic = ['tabScripts', 'tabTasks', 'tabLog', 'tabSettings', 'panelScripts', 'panelTasks', 'panelLog', 'panelSettings'];
+  const dynamic = ['tabScripts', 'tabTasks', 'tabDev', 'tabLog', 'tabSettings', 'panelScripts', 'panelTasks', 'panelDev', 'panelLog', 'panelSettings'];
   // 覆盖层的标题只做 aria-labelledby 的目标，不被 JS 读写
   const labelledBy = ['addTitle', 'approvalTitle', 'importTitle', 'historyTitle', 'trialTitle'];
   // 表单里的提交按钮由 form 的 submit 事件驱动，不需要单独绑定
@@ -337,7 +337,7 @@ test('批量批准列表的复选框独占一列，选中状态整行可见', ()
 test('任务标签页：独立标签与面板、执行中取消行内确认、清空排队确认勾选', () => {
   assert.match(html, /id="tabTasks"[^>]*aria-controls="panelTasks"[^>]*data-tab="tasks"/, '任务标签必须控制自己的面板');
   assert.match(html, /id="panelTasks"[^>]*role="tabpanel"[^>]*aria-labelledby="tabTasks"/, '任务面板要带正确的可访问性关联');
-  assert.match(js, /const TABS = \['scripts', 'tasks', 'log', 'settings'\]/, '任务页必须加入标签切换');
+  assert.match(js, /const TABS = \['scripts', 'tasks', 'dev', 'log', 'settings'\]/, '任务页与开发会话页必须加入标签切换');
   assert.match(js, /if \(name === 'tasks'\) refreshTasks\(\{ force: true \}\)/, '切到任务页要立刻刷新');
   assert.match(js, /if \(running\) \{\s*confirmingTaskId = task\.id;/, '执行中取消必须先展开行内确认');
   assert.match(js, /t\('task_cancel_running_text'\)/, '行内确认必须写明副作用可能已发生');
@@ -364,4 +364,25 @@ test('编辑器试跑：按钮/模态齐全，经后台试跑消息执行，不�
   assert.match(trial, /JSON\.parse\(raw\)/, '参数在本地解析并提示非法 JSON');
   assert.match(trial, /trial_params_not_object/, '参数必须是 JSON 对象');
   assert.match(js, /function closeTrial\(\)[\s\S]*?openOverlay\(\$\('editorOverlay'\), \{ focus: '#trialScript', onEscape: closeEditor \}\)/, '关闭试跑后恢复编辑器模态语义');
+});
+
+
+// 开发会话（P2.2，议题 #17 / ADR-0028）：独立标签与状态面板；只能查看/停止/清空，不能开启会话。
+test('开发会话标签页：独立标签与面板、默认按钮禁用、面板不提供开启入口', () => {
+  assert.match(html, /id="tabDev"[^>]*aria-controls="panelDev"[^>]*data-tab="dev"/, '开发会话标签必须控制自己的面板');
+  assert.match(html, /id="panelDev"[^>]*role="tabpanel"[^>]*aria-labelledby="tabDev"/, '开发会话面板要带正确的可访问性关联');
+  assert.match(js, /if \(name === 'dev'\) refreshDev\(\)/, '切到开发会话页要立刻刷新');
+  for (const id of ['devStop', 'devClear']) {
+    const tag = new RegExp(`<button id="${id}"[^>]*>`).exec(html);
+    assert.ok(tag, `找不到 #${id}`);
+    assert.match(tag[0], /\bdisabled\b/, `#${id} 必须初始禁用`);
+    assert.match(tag[0], /aria-disabled="true"/, `#${id} 必须同时带 aria-disabled`);
+  }
+  assert.match(js, /\$\('devStop'\)\.addEventListener\('click', \(\) => endDevSession\('dev_session_stop'\)\)/, '停止按钮必须走后台消息');
+  assert.match(js, /\$\('devClear'\)\.addEventListener\('click', \(\) => endDevSession\('dev_session_clear'\)\)/, '清空按钮必须走后台消息');
+  assert.match(js, /\$\('devStop'\)\.setAttribute\('aria-disabled', String\(!session\)\)/, '停用状态要同步 aria-disabled，否则读屏与自动化仍视为禁用');
+  assert.match(js, /\$\('devClear'\)\.setAttribute\('aria-disabled', String\(!session\)\)/, '停用状态要同步 aria-disabled');
+  assert.ok(!/dev_session_start/.test(js), '选项页不能开启开发会话（只有用户手势的弹窗能开启）');
+  const devBlock = js.slice(js.indexOf('// ---------- 开发会话'), js.indexOf('// ---------- 启动 ----------'));
+  assert.ok(!/innerHTML/.test(devBlock), '状态面板渲染不得使用 innerHTML');
 });

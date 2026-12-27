@@ -63,3 +63,4 @@
   - **Service Worker 请求的归属**：页面 Service Worker 发起的 fetch（服务端返回 200）被 `webRequest` 捕获但 `tabId:-1`，被会话 `tabId` 过滤丢弃；其 `respondWith` 返回的合成响应没有任何 `webRequest` 事件（页面 fetch 正常拿到 200 与响应体）；扩展自身后台发起的 fetch（服务端返回 200）不产生任何 `webRequest` 事件。
   - **待人工复验**：稳定版 Chrome（品牌版）与 Firefox 的可选权限确认框/持久化/重载生效行为与撤销权限；Firefox 的 `webRequest` 头可见性（含 `Authorization`/`Cookie`/`Set-Cookie`）与 `scripting.registerContentScripts({world:"MAIN"})`、`storage.session` 配额表现；两浏览器真实页面上的包装透明性与性能。
   - **对后续票的影响**：P2.2 需实现「授权后重载生效或明示下次生效」的交互与未授权时 `webRequest` 容错注册；P2.3 的缓冲写入需合并/批量并显式处理 `storage.session` 配额失败，L2 清单需标注 `shapeSource`/缺口（SW、缓存、Worker、非 fetch/XHR、注入前、跨域不透明）；P2.4 的清单/选读沿用 `ObservationLog` 与 `Redactor`。
+- 2026-12-27：P2.2 按本 ADR 落地工具栏弹窗、`DevSessionManager`、badge/页顶横幅与选项页「开发会话」面板；`webRequest` 声明为 `optional_permissions`，首次开始在用户手势内申请，拒绝仍可开启仅 DOM 会话，授予后提示需重载扩展/重启浏览器。采集（L0+L1+L2）与 Agent 侧交付在 P2.3/P2.4 接入。

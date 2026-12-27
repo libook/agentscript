@@ -18,7 +18,7 @@ for (const target of ['chrome', 'firefox']) {
   const out = path.join(root, 'dist', target);
   fs.mkdirSync(out, { recursive: true });
   await esbuild.build({
-    entryPoints: ['options.js', 'pair-listener.js'].map((f) => path.join(src, f)),
+    entryPoints: ['options.js', 'popup.js', 'pair-listener.js'].map((f) => path.join(src, f)),
     outdir: out,
     bundle: true,
     minify: true, // 编辑器（CodeMirror）让 options 体积上到 ~300KB，压缩后仍是可读的单文件字节码
@@ -38,6 +38,7 @@ for (const target of ['chrome', 'firefox']) {
   });
   fs.copyFileSync(path.join(src, `manifest.${target}.json`), path.join(out, 'manifest.json'));
   fs.copyFileSync(path.join(src, 'options.html'), path.join(out, 'options.html'));
+  fs.copyFileSync(path.join(src, 'popup.html'), path.join(out, 'popup.html'));
   fs.cpSync(path.join(src, 'icons'), path.join(out, 'icons'), { recursive: true });
   // _locales 是原生位置：manifest 的 __MSG_*__ 与商店本地化都认它，缺了扩展直接装不上。
   // 选项页与后台自己也 fetch 同一批文件（设置页要能覆盖浏览器语言）。

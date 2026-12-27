@@ -160,7 +160,7 @@ document.addEventListener('keydown', (e) => {
 
 // ---------- 标签页 ----------
 
-const TABS = ['scripts', 'tasks', 'log', 'settings'];
+const TABS = ['scripts', 'tasks', 'dev', 'log', 'settings'];
 const tabEl = (name) => $(`tab${name[0].toUpperCase()}${name.slice(1)}`);
 const panelEl = (name) => $(`panel${name[0].toUpperCase()}${name.slice(1)}`);
 
@@ -173,6 +173,7 @@ function selectTab(name, { focus = false } = {}) {
   }
   if (focus) tabEl(name).focus();
   if (name === 'tasks') refreshTasks({ force: true });
+  if (name === 'dev') refreshDev();
   if (name === 'log') refreshLog({ force: true });
   if (name === 'scripts') refreshScripts();
 }
@@ -2145,6 +2146,56 @@ $('trialRun').addEventListener('click', startTrialRun);
 $('trialCancel').addEventListener('click', cancelTrialRun);
 $('trialClose').addEventListener('click', closeTrial);
 
+// ---------- 开发会话（P2.2，议题 #17 / ADR-0028）----------
+// 只读观测会话的状态面板：展示绑定标签页/剩余时间/网络观测授权，提供停止与清空。
+// 会话只能由用户在工具栏弹窗里主动开启；Agent/CLI 不能在这里或后台开启。
+let devStatus = { session: null, netAuthorized: false };
+let devNoticeKey = null;
+
+function fmtDevClock(ms) {
+  const total = Math.ceil(Math.max(0, ms) / 1000);
+  return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
+}
+
+function renderDev() {
+  const session = devStatus.session;
+  $('devState').textContent = session
+    ? t('dev_panel_active', { remaining: fmtDevClock(session.remainingMs), origin: session.origin })
+    : t('dev_panel_idle');
+  $('devUrl').textContent = session ? session.url : '';
+  $('devUrl').hidden = !session;
+  const authorized = session ? session.netAuthorized : devStatus.netAuthorized;
+  $('devNet').textContent = authorized ? t('dev_net_on') : t('dev_net_off');
+  $('devStop').disabled = !session;
+  $('devClear').disabled = !session;
+  $('devStop').setAttribute('aria-disabled', String(!session));
+  $('devClear').setAttribute('aria-disabled', String(!session));
+  $('devNote').hidden = !devNoticeKey;
+  $('devNote').textContent = devNoticeKey ? t(devNoticeKey) : '';
+}
+
+async function refreshDev() {
+  if ($('panelDev').hidden) return;
+  try {
+    const res = await api.runtime.sendMessage({ type: 'dev_status' });
+    if (res && res.ok) {
+      devStatus = { session: res.session ?? null, netAuthorized: res.netAuthorized === true };
+      devNoticeKey = null;
+    }
+  } catch {
+    // 后台暂不可用：保留上次状态，下一拍再试
+  }
+  renderDev();
+}
+
+async function endDevSession(type) {
+  try { await api.runtime.sendMessage({ type }); } catch { /* 状态由下一次刷新纠正 */ }
+  await refreshDev();
+}
+
+$('devStop').addEventListener('click', () => endDevSession('dev_session_stop'));
+$('devClear').addEventListener('click', () => endDevSession('dev_session_clear'));
+
 // ---------- 启动 ----------
 
 (async () => {
@@ -2165,6 +2216,7 @@ $('trialClose').addEventListener('click', closeTrial);
     if (!$('approvalOverlay').hidden && prepared) renderApproval();
     if (!$('historyOverlay').hidden && historyId) openHistory(historyId);
     if (!$('trialOverlay').hidden) { syncTrialControls(); renderTrialOutcome(); }
+    if (!$('panelDev').hidden) renderDev();
   });
 
   $('concurrency').value = concurrency;
@@ -2188,6 +2240,7 @@ $('trialClose').addEventListener('click', closeTrial);
   setInterval(refreshStatus, 3000);
   setInterval(() => refreshLog(), 3000); // 数据变了才重绘（见 refreshLog 的签名判断）
   setInterval(() => refreshTasks(), 3000); // 仅在任务标签页可见时轮询
+  setInterval(() => refreshDev(), 2000); // 仅在开发会话标签页可见时轮询
 
   // 直达安装（ADR-0009）：横幅按钮打开的页面带 #install，取出后台暂存的源码直接进批准流程
   if (location.hash === '#install') {

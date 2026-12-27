@@ -9,6 +9,7 @@ import { I18n } from './i18n.js';
 import { describeError } from './error-text.js';
 import { BANNER_PALETTE } from './banner-palette.js';
 import { DebugSnapshotStore } from './debug.js';
+import { DevSessionManager, DEV_ALARM } from './dev-session.js';
 
 const api = globalThis.browser ?? globalThis.chrome;
 const storage = {
@@ -77,6 +78,27 @@ const sessionArea = api.storage?.session ? {
   async remove(keys) { return api.storage.session.remove(keys); },
 } : null;
 const debugStore = new DebugSnapshotStore({ area: sessionArea, logger: (m) => console.log('[agentscript]', m) });
+// 开发会话（P2.2 / ADR-0028）：会话状态只存 storage.session；采集与交付在 P2.3/P2.4 接入。
+function fmtDevRemaining(ms) {
+  const total = Math.ceil(Math.max(0, ms) / 1000);
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+}
+function devLabels() {
+  const tr = (k, subs) => (i18n ? i18n.t(k, subs) : '');
+  return {
+    bannerTitle: tr('dev_banner_title'),
+    bannerRemaining: tr('dev_banner_remaining'),
+    bannerNetOff: tr('dev_banner_net_off'),
+    bannerStop: tr('dev_banner_stop'),
+    bannerExpired: tr('dev_banner_expired'),
+    badgeTitle: ({ remainingMs, netAuthorized }) => (i18n
+      ? i18n.t('dev_badge_title', { remaining: fmtDevRemaining(remainingMs), net: i18n.t(netAuthorized ? 'dev_net_on' : 'dev_net_off') })
+      : 'AgentScript'),
+  };
+}
+const devSession = new DevSessionManager({
+  api, area: sessionArea, logger: (m) => console.log('[agentscript]', m), labels: devLabels,
+});
 engine = new ExecutionEngine({
   api, store, channel, logger: (m) => console.log('[agentscript]', m), debugStore, browser: channel.browser,
 });
@@ -165,6 +187,25 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       case 'editor_trial_cancel':
         sendResponse(await engine.cancel(String(msg.id), { reason: 'cancelled' }));
         break;
+      // 开发会话（P2.2，议题 #17 / ADR-0028）：状态查询、开始、停止/清空（后两者等价，缓冲在 P2.3 接入）
+      case 'dev_status':
+        await ensureI18n();
+        sendResponse(await devSession.status());
+        break;
+      case 'dev_session_start':
+        await ensureI18n();
+        sendResponse(await devSession.start({ tabId: msg.tabId, durationMs: msg.durationMs }));
+        break;
+      case 'dev_session_stop':
+        sendResponse(await devSession.stop('user_stopped'));
+        break;
+      case 'dev_session_clear':
+        sendResponse(await devSession.stop('cleared'));
+        break;
+      // 页顶横幅上的「停止」按钮
+      case 'dev_session_stop_ui':
+        sendResponse(await devSession.stop('user_stopped'));
+        break;
       // 清除凭据（ADR-0013：选项页那边先勾选才可点，这里只负责执行）
       case 'clear_credential':
         await channel.clearCredential();
@@ -205,6 +246,9 @@ api.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   // 重新判定一次。只按 tabId+url 记账、直到关标签页才清，会让"第二次点同一个链接"
   // 彻底没反应，而用户只会以为扩展坏了。
   if (changeInfo.status === 'loading' || changeInfo.url) forgetTab(tabId);
+  // 开发会话：离开初始同源即结束；同源导航完成后补挂横幅
+  if (changeInfo.url) devSession.handleTabUrl(tabId, changeInfo.url).catch(() => {});
+  if (changeInfo.status === 'complete') devSession.handleTabComplete(tabId, tab).catch(() => {});
   if (changeInfo.status !== 'complete') return;
   // 先信 changeInfo.url：它只在"这次导航换了 URL"时出现，必然是新的；
   // tab.url 在少数时序下会慢一拍还是上一页，那会让本该判定的地址被静默跳过。
@@ -220,6 +264,7 @@ api.tabs.onRemoved.addListener((tabId, removeInfo) => {
   // 执行期间临时页被关掉（L1）：引擎按 PAGE_CLOSED 即时结算，不等 @timeout；
   // 引擎自关的页已在反查表里摘除，不会误报
   engine?.handleTabRemoved(tabId, removeInfo);
+  devSession.handleTabRemoved(tabId).catch(() => {});
 });
 
 async function detectInstall(tabId, url) {
@@ -337,9 +382,8 @@ function showInstallBanner(labels) {
   document.documentElement.appendChild(bar);
 }
 
-// 选项页入口：action 没有 default_popup，点图标即打开选项页；
-// 首次安装也自动打开一次，免得用户装完扩展不知道从哪进去装脚本。
-api.action?.onClicked?.addListener(() => { api.runtime.openOptionsPage(); });
+// 工具栏入口：action 声明 default_popup（popup.html，开发会话的开启/状态/停止），
+// 弹窗里有「打开选项页」按钮；首次安装仍自动打开一次选项页，免得用户不知道从哪进去装脚本。
 api.runtime.onInstalled.addListener(({ reason }) => {
   if (reason === 'install') api.runtime.openOptionsPage();
 });

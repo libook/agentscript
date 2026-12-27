@@ -41,10 +41,12 @@ for (const target of ['chrome', 'firefox']) {
     }
   });
 
-  // 选项页入口：action 若声明了 default_popup，onClicked 永不触发，用户就没有进入选项页的按钮
-  test(`${target}：图标存在且 action 不占用弹窗`, () => {
+  // 工具栏入口（P2.2，议题 #17）：点图标打开开发会话弹窗；选项页从弹窗里的按钮进入。
+  test(`${target}：图标存在且 action 指向开发会话弹窗`, () => {
     const m = read(target);
-    assert.equal(m.action.default_popup, undefined, 'action 不得声明 default_popup');
+    assert.equal(m.action.default_popup, 'popup.html', 'action 必须声明 default_popup 指向 popup.html');
+    assert.ok(fs.existsSync(path.join(src, 'popup.html')), '缺少 popup.html');
+    assert.ok(fs.existsSync(path.join(src, 'popup.js')), '缺少 popup.js');
     const referenced = [...Object.values(m.icons), ...Object.values(m.action.default_icon ?? {})];
     assert.ok(referenced.length >= 3);
     for (const rel of referenced) {
@@ -53,6 +55,14 @@ for (const target of ['chrome', 'firefox']) {
       const head = fs.readFileSync(file).subarray(0, 8);
       assert.deepEqual([...head], [137, 80, 78, 71, 13, 10, 26, 10], `${rel} 不是有效 PNG`);
     }
+  });
+
+  // 开发会话网络观测（P2.2 / ADR-0028）：webRequest 必须在 optional_permissions，
+  // 由用户手势申请；不得进入安装期 permissions。
+  test(`${target}：webRequest 位于 optional_permissions 而非 permissions`, () => {
+    const m = read(target);
+    assert.ok(m.optional_permissions.includes('webRequest'), '必须在 optional_permissions 声明 webRequest');
+    assert.ok(!m.permissions.includes('webRequest'), 'webRequest 不得进入安装期 permissions');
   });
 }
 
@@ -70,10 +80,11 @@ test('firefox：声明不收集/传输数据（data_collection_permissions）', 
   }
 });
 
-test('background 注册了选项页入口', () => {
-  const code = fs.readFileSync(path.join(src, 'background.js'), 'utf8');
-  assert.match(code, /action\??\.onClicked\??\.addListener/, '点工具栏图标必须能打开选项页');
-  assert.match(code, /openOptionsPage\(\)/);
+test('选项页入口：弹窗按钮 + 首次安装自动打开', () => {
+  const bg = fs.readFileSync(path.join(src, 'background.js'), 'utf8');
+  const popup = fs.readFileSync(path.join(src, 'popup.js'), 'utf8');
+  assert.match(bg, /openOptionsPage\(\)/, '首次安装仍应自动打开选项页');
+  assert.match(popup, /runtime\.openOptionsPage\(\)/, '开发会话弹窗必须提供进入选项页的按钮');
 });
 
 // 直达安装需要往标签页注入探针（读 document.contentType 与渲染正文）与安装横幅。
