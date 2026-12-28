@@ -8,38 +8,58 @@
 
 Chrome 认证采用 GitHub Actions OIDC + Google Cloud **Workload Identity Federation（WIF）**：每次运行时工作流用仓库的 OIDC token 换取服务账号的短期 access token（scope 仅 `chromewebstore`，有效期 1 小时），仓库与 GCP 都不保存长期私钥。服务账号 JSON key 只作为备选方案保留（见本节末尾）。
 
-1. 打开 Google Cloud Console，新建或选择项目，搜索并启用 **Chrome Web Store API**；同时确认已启用 **IAM Service Account Credentials API**（`iamcredentials.googleapis.com`）与 **Security Token Service API**（`sts.googleapis.com`），WIF 换取 token 需要它们。
-2. 创建服务账号（不需要授予项目级 IAM 角色）：IAM 和管理 → 服务账号 → 创建服务账号，记下邮箱（`xxx@项目.iam.gserviceaccount.com`）。
-3. 创建 Workload Identity Pool 与 OIDC Provider（控制台：IAM 和管理 → Workload Identity 联合 → 新建池 / 新建提供方；或用下方 gcloud 命令）：
+1. 打开 Google Cloud Console，新建或选择项目，搜索并启用 **Chrome Web Store API**；同时确认已启用 **IAM Service Account Credentials API**（`iamcredentials.googleapis.com`）与 **Security Token Service API**（`sts.googleapis.com`），WIF 换取 token 需要它们（也可用下方 `gcloud services enable` 一次启用）。
+2. 创建服务账号（不需要授予项目级 IAM 角色）：IAM 和管理 → 服务账号 → 创建服务账号，记下邮箱（`xxx@项目.iam.gserviceaccount.com`）；或用下方 `gcloud iam service-accounts create` 创建（邮箱为 `github-store-submit@项目ID.iam.gserviceaccount.com`）。
+3. 在 Cloud Shell 或已登录 `gcloud` 的终端里执行下列命令。**命令里的 `PROJECT_ID`、`PROJECT_NUMBER`、`SA_EMAIL` 都是占位符**，先把前两个变量设成实际值（`PROJECT_ID` 是项目 ID，即 Cloud Shell 提示符括号里的名字；`SA_EMAIL` 是服务账号邮箱；`PROJECT_NUMBER` 是项目**编号**，不是项目 ID，拼 provider 资源名与 `principalSet` 都要用）：
 
    ```bash
-   # 项目编号（不是项目 ID）：后面拼 provider 资源名与 principalSet 都要用
-   gcloud projects describe PROJECT_ID --format='value(projectNumber)'
+   # 把 PROJECT_ID 换成你的项目 ID；服务账号邮箱若不是默认名也一并改 SA_EMAIL
+   export PROJECT_ID=你的项目ID
+   export SA_EMAIL="github-store-submit@${PROJECT_ID}.iam.gserviceaccount.com"
+   export PROJECT_NUMBER=$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)')
+   echo "PROJECT_NUMBER=$PROJECT_NUMBER SA_EMAIL=$SA_EMAIL"
+   ```
 
+   确认输出的项目编号与服务账号邮箱无误后，再整段执行（`iam service-accounts create` 那一行在服务账号已存在时会报已存在，可跳过）：
+
+   ```bash
+   # 启用 Chrome Web Store API、IAM Service Account Credentials API、Security Token Service API
+   gcloud services enable chromewebstore.googleapis.com iamcredentials.googleapis.com sts.googleapis.com \
+     --project="$PROJECT_ID"
+
+   # 创建服务账号（已在控制台创建过可跳过，但 SA_EMAIL 要对应）
+   gcloud iam service-accounts create github-store-submit \
+     --project="$PROJECT_ID" --display-name="GitHub Actions store submit"
+
+   # 创建 Workload Identity Pool 与 OIDC Provider
    gcloud iam workload-identity-pools create github-actions \
-     --project=PROJECT_ID --location=global --display-name="GitHub Actions"
+     --project="$PROJECT_ID" --location=global --display-name="GitHub Actions"
 
    gcloud iam workload-identity-pools providers create-oidc github \
-     --project=PROJECT_ID --location=global \
+     --project="$PROJECT_ID" --location=global \
      --workload-identity-pool=github-actions \
      --display-name="GitHub Actions" \
      --issuer-uri="https://token.actions.githubusercontent.com/" \
      --attribute-mapping="google.subject=assertion.sub,attribute.repository_id=assertion.repository_id,attribute.repository_owner_id=assertion.repository_owner_id,attribute.environment=assertion.environment" \
      --attribute-condition="assertion.repository_id=='1500119406' && assertion.environment=='store-publish'"
+
+   # 允许该池中本仓库的 GitHub Actions 冒充服务账号
+   gcloud iam service-accounts add-iam-policy-binding "$SA_EMAIL" \
+     --project="$PROJECT_ID" \
+     --role="roles/iam.workloadIdentityUser" \
+     --member="principalSet://iam.googleapis.com/projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/github-actions/attribute.repository_id/1500119406"
    ```
 
    - Issuer 必须是 `https://token.actions.githubusercontent.com/`（带结尾斜杠）；audience 保持默认（provider 完整资源名，`google-github-actions/auth` 会自动带上）。
    - Attribute condition 把换取 token 限定到**本仓库**（不可变数字 ID `1500119406`，可用 `gh api repos/libook/agentscript --jq .id` 核对）且运行在 **`store-publish` 环境**（即人工审批通过之后）。条件不匹配时 STS 会拒绝换取 token。
-4. 允许该池中本仓库的 GitHub Actions 冒充服务账号：
+   - `principalSet` 中的仓库 ID 与 provider 的 attribute condition 共同生效；`principalSet` 里的 `PROJECT_NUMBER` 必须是项目编号。
+   - 新开 Cloud Shell 会话后这些 `export` 变量会丢失，重跑命令时先重新设置；也可以直接把变量替换成实际值。
+4. 打印要填进 GitHub Environment 的两个值（见第 3 节）：
 
    ```bash
-   gcloud iam service-accounts add-iam-policy-binding "SA_EMAIL" \
-     --project=PROJECT_ID \
-     --role="roles/iam.workloadIdentityUser" \
-     --member="principalSet://iam.googleapis.com/projects/PROJECT_NUMBER/locations/global/workloadIdentityPools/github-actions/attribute.repository_id/1500119406"
+   echo "GCP_WORKLOAD_IDENTITY_PROVIDER=projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/github-actions/providers/github"
+   echo "GCP_SERVICE_ACCOUNT=${SA_EMAIL}"
    ```
-
-   `PROJECT_NUMBER` 是上一步查到的项目编号；`principalSet` 中的仓库 ID 与 provider 的 attribute condition 共同生效。
 5. 打开 Chrome Web Store 开发者后台 → **Account** 页 → 把服务账号邮箱加为 API 访问者（无论用 WIF 还是 JSON key，后台都按服务账号邮箱授权）。
 6. 在开发者后台 **Publisher → Settings** 复制 **Publisher ID**。
 
