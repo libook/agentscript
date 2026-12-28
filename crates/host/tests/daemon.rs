@@ -1,6 +1,7 @@
 // 由 packages/host/test/daemon.test.js 与 channel.test.js 移植的行为测试（ADR-0022）。
 mod common;
 
+use agentscript::daemon::CaptureQuery;
 use agentscript::protocol::HOST_VERSION;
 use common::*;
 use serde_json::{json, Value};
@@ -1706,5 +1707,180 @@ async fn capture_validates_params_and_reports_executor_offline_fast() {
     let r = p.await.unwrap();
     assert_eq!(err_code(&r), "EXECUTOR_OFFLINE");
     assert!(started.elapsed() < std::time::Duration::from_millis(2000), "不应等到查询超时");
+    daemon.close().await;
+}
+
+#[tokio::test]
+async fn capture_query_filters_list_merge_and_wait_after() {
+    let daemon = start_daemon().await;
+    let chrome = paired_default(&daemon).await;
+    let firefox = paired_executor(
+        &daemon,
+        PairedOptions { name: "firefox".into(), browser: "firefox".into(), ..Default::default() },
+    )
+    .await;
+
+    // 1) show 新过滤参数透传：帧字段 requestType 不覆盖 type；snapshotId/type/sameOrigin/filter/limit
+    let d = daemon.clone();
+    let p = tokio::spawn(async move {
+        d.capture_query(CaptureQuery {
+            action: "show".into(),
+            section: Some("request".into()),
+            ids: vec!["req:1".into()],
+            snapshot_id: Some("cap-7".into()),
+            request_type: Some("xhr".into()),
+            same_origin: true,
+            filter: Some("api".into()),
+            limit: Some(5),
+            browser: Some("firefox".into()),
+            ..Default::default()
+        })
+        .await
+    });
+    let q = firefox.ws.next().await;
+    assert_eq!(q["type"], "query_capture");
+    assert_eq!(q["action"], "show");
+    assert_eq!(q["snapshotId"], "cap-7");
+    assert_eq!(q["requestType"], "xhr", "{q}");
+    assert_eq!(q["sameOrigin"], true);
+    assert_eq!(q["filter"], "api");
+    assert_eq!(q["limit"], 5);
+    assert_eq!(q["section"], "request");
+    assert_eq!(q["ids"], json!(["req:1"]));
+    firefox.ws.send(json!({
+        "type": "capture_result", "requestId": q["requestId"], "ok": true,
+        "state": "frozen", "snapshotId": "cap-7",
+        "envelope": {"kind": "observation"},
+        "details": {"page": [], "request": [{"id": "req:1"}], "runtime": []}
+    }));
+    let v = p.await.unwrap().unwrap();
+    assert_eq!(v["snapshotId"], "cap-7");
+    assert_eq!(v["details"]["request"][0]["id"], "req:1");
+
+    // 2) list 合并：各执行器快照按 createdAt 排序，count 累加，storageFailed 取或，active 取首个非 null；full 合并 items
+    let d = daemon.clone();
+    let p = tokio::spawn(async move {
+        d.capture_query(CaptureQuery { action: "list".into(), full: true, ..Default::default() }).await
+    });
+    let q1 = chrome.ws.next().await;
+    let q2 = firefox.ws.next().await;
+    assert_eq!(q1["type"], "query_capture");
+    assert_eq!(q1["action"], "list");
+    assert_eq!(q1["full"], true);
+    assert_eq!(q2["action"], "list");
+    assert_eq!(q2["full"], true);
+    chrome.ws.send(json!({
+        "type": "capture_result", "requestId": q1["requestId"], "ok": true,
+        "active": {"sessionId": "s-chrome"},
+        "snapshots": [{"snapshotId": "cap-b", "createdAt": "2026-01-01T00:02:00.000Z"}],
+        "count": 1, "storageFailed": false,
+        "items": [{"snapshotId": "cap-b", "envelope": {"kind": "observation"}}]
+    }));
+    firefox.ws.send(json!({
+        "type": "capture_result", "requestId": q2["requestId"], "ok": true,
+        "active": null,
+        "snapshots": [{"snapshotId": "cap-a", "createdAt": "2026-01-01T00:01:00.000Z"}],
+        "count": 1, "storageFailed": true,
+        "items": [{"snapshotId": "cap-a", "envelope": {"kind": "observation"}}]
+    }));
+    let v = p.await.unwrap().unwrap();
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["active"]["sessionId"], "s-chrome");
+    assert_eq!(v["count"], 2);
+    assert_eq!(v["snapshots"][0]["snapshotId"], "cap-a", "合并结果按 createdAt 排序");
+    assert_eq!(v["snapshots"][1]["snapshotId"], "cap-b");
+    assert_eq!(v["storageFailed"], true);
+    assert_eq!(v["items"].as_array().unwrap().len(), 2);
+
+    // list 不带 full：不请求 full，也不合并 items
+    let d = daemon.clone();
+    let p = tokio::spawn(async move {
+        d.capture_query(CaptureQuery { action: "list".into(), browser: Some("chrome".into()), ..Default::default() }).await
+    });
+    let q = chrome.ws.next().await;
+    assert!(q.get("full").is_none());
+    chrome.ws.send(json!({
+        "type": "capture_result", "requestId": q["requestId"], "ok": true,
+        "snapshots": [], "count": 0, "storageFailed": false,
+        "items": [{"snapshotId": "should-drop"}]
+    }));
+    let v = p.await.unwrap().unwrap();
+    assert_eq!(v["count"], 0);
+    assert!(v.get("items").is_none(), "非 full 不返回 items：{v}");
+
+    // list：一个失败一个成功 → 成功优先；全失败按错误优先级（WAIT_TIMEOUT 优先于 DEV_SESSION_REQUIRED）
+    let d = daemon.clone();
+    let p = tokio::spawn(async move {
+        d.capture_query(CaptureQuery { action: "list".into(), ..Default::default() }).await
+    });
+    let q1 = chrome.ws.next().await;
+    let q2 = firefox.ws.next().await;
+    chrome.ws.send(json!({
+        "type": "capture_result", "requestId": q1["requestId"], "ok": false,
+        "error": {"code": "DEV_SESSION_REQUIRED", "message": "没有开发会话"}
+    }));
+    firefox.ws.send(json!({
+        "type": "capture_result", "requestId": q2["requestId"], "ok": true,
+        "snapshots": [{"snapshotId": "cap-f", "createdAt": "2026-01-01T00:03:00.000Z"}],
+        "count": 1, "storageFailed": false
+    }));
+    let v = p.await.unwrap().unwrap();
+    assert_eq!(v["count"], 1);
+    assert_eq!(v["snapshots"][0]["snapshotId"], "cap-f");
+
+    let d = daemon.clone();
+    let p = tokio::spawn(async move {
+        d.capture_query(CaptureQuery { action: "list".into(), ..Default::default() }).await
+    });
+    let q1 = chrome.ws.next().await;
+    let q2 = firefox.ws.next().await;
+    chrome.ws.send(json!({
+        "type": "capture_result", "requestId": q1["requestId"], "ok": false,
+        "error": {"code": "DEV_SESSION_REQUIRED", "message": "没有开发会话"}
+    }));
+    firefox.ws.send(json!({
+        "type": "capture_result", "requestId": q2["requestId"], "ok": false,
+        "error": {"code": "WAIT_TIMEOUT", "message": "等待超时"}
+    }));
+    let r = p.await.unwrap();
+    assert_eq!(err_code(&r), "WAIT_TIMEOUT", "list 全失败按错误优先级");
+
+    // 3) wait --after 透传
+    let d = daemon.clone();
+    let p = tokio::spawn(async move {
+        d.capture_query(CaptureQuery {
+            action: "wait".into(),
+            after: Some("cap-1".into()),
+            wait_ms: Some(2500),
+            browser: Some("chrome".into()),
+            ..Default::default()
+        })
+        .await
+    });
+    let q = chrome.ws.next().await;
+    assert_eq!(q["action"], "wait");
+    assert_eq!(q["after"], "cap-1");
+    assert_eq!(q["waitMs"], 2500);
+    chrome.ws.send(json!({
+        "type": "capture_result", "requestId": q["requestId"], "ok": true,
+        "state": "frozen", "snapshotId": "cap-2", "reason": "frozen",
+        "envelope": {"kind": "observation"}
+    }));
+    let v = p.await.unwrap().unwrap();
+    assert_eq!(v["snapshotId"], "cap-2");
+    assert_eq!(v["reason"], "frozen");
+
+    // 4) 宿主侧校验组合非法（直接 INVALID_PARAMS，不下发帧）
+    for q in [
+        CaptureQuery { action: "list".into(), full: true, after: Some("cap-1".into()), ..Default::default() },
+        CaptureQuery { action: "show".into(), full: true, ..Default::default() },
+        CaptureQuery { action: "wait".into(), request_type: Some("xhr".into()), ..Default::default() },
+        CaptureQuery { action: "clear".into(), limit: Some(2), ..Default::default() },
+        CaptureQuery { action: "show".into(), limit: Some(0), ..Default::default() },
+    ] {
+        let r = daemon.capture_query(q).await;
+        assert_eq!(err_code(&r), "INVALID_PARAMS", "{}", err_message(&r));
+    }
+
     daemon.close().await;
 }

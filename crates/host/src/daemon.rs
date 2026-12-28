@@ -4,7 +4,7 @@
 use crate::paths::ensure_ipc_token;
 use crate::protocol::{
     version_incompatible_reason, CANCEL_CONFIRM_MS, CAPTURE_WAIT_DEFAULT_MS, CAPTURE_WAIT_MAX_MS,
-    DEFAULT_PORT, HOST_VERSION, SHUTDOWN_GRACE_MS,
+    DEFAULT_PORT, HOST_FEATURES, HOST_VERSION, SHUTDOWN_GRACE_MS,
 };
 use crate::script::{cap_id_from_value, capability_matches_query, is_http_url};
 use crate::state::{
@@ -195,6 +195,41 @@ impl Default for DaemonOptions {
             cancel_confirm_ms: CANCEL_CONFIRM_MS,
             on_stop: None,
         }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CaptureQuery {
+    pub action: String,
+    pub section: Option<String>,
+    pub ids: Vec<String>,
+    pub snapshot_id: Option<String>,
+    pub after: Option<String>,
+    pub request_type: Option<String>,
+    pub same_origin: bool,
+    pub filter: Option<String>,
+    pub limit: Option<u64>,
+    pub full: bool,
+    pub wait_ms: Option<u64>,
+    pub browser: Option<String>,
+}
+
+fn capture_error_rank(code: &str) -> u8 {
+    match code {
+        "DEV_SESSION_ENDED" => 0,
+        "WAIT_TIMEOUT" => 1,
+        "DEV_SESSION_REQUIRED" => 2,
+        _ => 3,
+    }
+}
+
+fn choose_capture_error(best: &mut Option<ErrorObj>, candidate: ErrorObj) {
+    let replace = match best {
+        None => true,
+        Some(cur) => capture_error_rank(&candidate.code) < capture_error_rank(&cur.code),
+    };
+    if replace {
+        *best = Some(candidate);
     }
 }
 
@@ -855,24 +890,24 @@ impl DaemonClient {
         Ok(json!({ "cleared": cleared }))
     }
 
-    // 向单个执行器发送开发会话观测查询（show/wait/clear；只读中转，不落盘/不写日志/调用记录）
-    async fn query_capture_on(
-        &self,
-        executor_name: &str,
-        action: &str,
-        section: Option<&str>,
-        ids: &[String],
-        wait_ms: Option<u64>,
-    ) -> ApiResult {
+    // 向单个执行器发送开发会话观测查询（show/list/wait/clear；只读中转，不落盘/不写日志/调用记录）
+    async fn query_capture_on(&self, executor_name: &str, q: &CaptureQuery) -> ApiResult {
         let (tx, rx) = oneshot::channel();
         if self
             .tx
             .send(Event::StartCaptureQuery {
                 executor_name: executor_name.to_string(),
-                action: action.to_string(),
-                section: section.map(|s| s.to_string()),
-                ids: ids.to_vec(),
-                wait_ms,
+                action: q.action.clone(),
+                section: q.section.clone(),
+                ids: q.ids.clone(),
+                snapshot_id: q.snapshot_id.clone(),
+                after: q.after.clone(),
+                request_type: q.request_type.clone(),
+                same_origin: q.same_origin,
+                filter: q.filter.clone(),
+                limit: q.limit,
+                full: q.full,
+                wait_ms: q.wait_ms,
                 reply: tx,
             })
             .is_err()
@@ -895,9 +930,7 @@ impl DaemonClient {
         }
     }
 
-    /// `agentscript capture`：读取/等待/清除开发会话观测快照（只读中转，脱敏后输出）。
-    /// 多执行器在线时并行查询：show/wait 取命中者，错误按 DEV_SESSION_ENDED > WAIT_TIMEOUT >
-    /// DEV_SESSION_REQUIRED 优先；clear 任一 cleared=true 即整体为 true。
+    /// `agentscript capture`（兼容旧调用形式）：等价于只带 action/section/ids/waitMs/browser 的 capture_query。
     pub async fn capture(
         &self,
         action: String,
@@ -906,58 +939,120 @@ impl DaemonClient {
         wait_ms: Option<u64>,
         browser: Option<&str>,
     ) -> ApiResult {
+        self.capture_query(CaptureQuery {
+            action,
+            section,
+            ids,
+            wait_ms,
+            browser: browser.map(|s| s.to_string()),
+            ..Default::default()
+        })
+        .await
+    }
+
+    /// `agentscript capture`：读取/等待/清除/列出开发会话观测快照（只读中转，脱敏后输出）。
+    /// 多执行器在线时并行查询：show/wait 取命中者，错误按 DEV_SESSION_ENDED > WAIT_TIMEOUT >
+    /// DEV_SESSION_REQUIRED 优先；list 合并各执行器队列；clear 任一 cleared=true 即整体为 true。
+    pub async fn capture_query(&self, q: CaptureQuery) -> ApiResult {
         if self.is_stopping().await? {
             return Err(ErrorObj::new(
                 "HOST_STOPPING",
                 "宿主正在停止，开发会话采集查询未执行，可安全重试",
             ));
         }
-        let action = action.trim().to_string();
-        if !matches!(action.as_str(), "show" | "wait" | "clear") {
+        let action = q.action.trim().to_string();
+        if !matches!(action.as_str(), "show" | "list" | "wait" | "clear") {
             return Err(ErrorObj::new(
                 "INVALID_PARAMS",
-                "action 必须是 show / wait / clear 之一",
+                "action 必须是 show / list / wait / clear 之一",
             ));
         }
-        let section = section
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
-        let ids: Vec<String> = ids
+        let section = q.section.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        let ids: Vec<String> = q
+            .ids
             .into_iter()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .collect();
-        if action == "show" {
-            if let Some(s) = section.as_deref() {
-                if !matches!(s, "page" | "request" | "runtime") {
+        let snapshot_id = q.snapshot_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        let after = q.after.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        let request_type = q.request_type.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        let filter = q.filter.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        let has_show_opt = section.is_some()
+            || !ids.is_empty()
+            || snapshot_id.is_some()
+            || request_type.is_some()
+            || q.same_origin
+            || filter.is_some()
+            || q.limit.is_some();
+        if let Some(0) = q.limit {
+            return Err(ErrorObj::new("INVALID_PARAMS", "limit 必须是正整数"));
+        }
+        match action.as_str() {
+            "show" => {
+                if let Some(s) = section.as_deref() {
+                    if !matches!(s, "page" | "request" | "runtime") {
+                        return Err(ErrorObj::new(
+                            "INVALID_PARAMS",
+                            "section 只能是 page / request / runtime 之一",
+                        ));
+                    }
+                }
+                if q.wait_ms.is_some() {
+                    return Err(ErrorObj::new("INVALID_PARAMS", "waitMs 只适用于 capture wait"));
+                }
+                if after.is_some() {
+                    return Err(ErrorObj::new("INVALID_PARAMS", "--after 只适用于 capture wait"));
+                }
+                if q.full {
+                    return Err(ErrorObj::new("INVALID_PARAMS", "--full 只适用于 capture list"));
+                }
+            }
+            "list" => {
+                if has_show_opt {
                     return Err(ErrorObj::new(
                         "INVALID_PARAMS",
-                        "section 只能是 page / request / runtime 之一",
+                        "--section / --id / --snapshot / --type / --same-origin / --filter / --limit 只适用于 capture show",
+                    ));
+                }
+                if q.wait_ms.is_some() {
+                    return Err(ErrorObj::new("INVALID_PARAMS", "waitMs 只适用于 capture wait"));
+                }
+                if after.is_some() {
+                    return Err(ErrorObj::new("INVALID_PARAMS", "--after 只适用于 capture wait"));
+                }
+            }
+            "wait" => {
+                if has_show_opt {
+                    return Err(ErrorObj::new(
+                        "INVALID_PARAMS",
+                        "--section / --id / --snapshot / --type / --same-origin / --filter / --limit 只适用于 capture show",
+                    ));
+                }
+                if q.full {
+                    return Err(ErrorObj::new("INVALID_PARAMS", "--full 只适用于 capture list"));
+                }
+            }
+            _ => {
+                if has_show_opt {
+                    return Err(ErrorObj::new(
+                        "INVALID_PARAMS",
+                        "--section / --id / --snapshot / --type / --same-origin / --filter / --limit 只适用于 capture show",
+                    ));
+                }
+                if q.full {
+                    return Err(ErrorObj::new("INVALID_PARAMS", "--full 只适用于 capture list"));
+                }
+                if q.wait_ms.is_some() || after.is_some() {
+                    return Err(ErrorObj::new(
+                        "INVALID_PARAMS",
+                        "--timeout / --after 只适用于 capture wait",
                     ));
                 }
             }
-            if wait_ms.is_some() {
-                return Err(ErrorObj::new(
-                    "INVALID_PARAMS",
-                    "waitMs 只适用于 capture wait",
-                ));
-            }
-        } else {
-            if section.is_some() || !ids.is_empty() {
-                return Err(ErrorObj::new(
-                    "INVALID_PARAMS",
-                    "--section / --id 只适用于 capture show",
-                ));
-            }
-            if action == "clear" && wait_ms.is_some() {
-                return Err(ErrorObj::new(
-                    "INVALID_PARAMS",
-                    "waitMs 只适用于 capture wait",
-                ));
-            }
         }
         let wait_ms = if action == "wait" {
-            let ms = wait_ms.unwrap_or(CAPTURE_WAIT_DEFAULT_MS);
+            let ms = q.wait_ms.unwrap_or(CAPTURE_WAIT_DEFAULT_MS);
             if ms == 0 || ms > CAPTURE_WAIT_MAX_MS {
                 return Err(ErrorObj::new(
                     "INVALID_PARAMS",
@@ -968,22 +1063,31 @@ impl DaemonClient {
         } else {
             None
         };
-        let targets = self.resolve_find_executors(browser).await?;
+        let normalized = CaptureQuery {
+            action: action.clone(),
+            section,
+            ids,
+            snapshot_id,
+            after,
+            request_type,
+            same_origin: q.same_origin,
+            filter,
+            limit: q.limit,
+            full: q.full,
+            wait_ms,
+            browser: q.browser.clone(),
+        };
+        let targets = self.resolve_find_executors(q.browser.as_deref()).await?;
         let futures = targets.iter().map(|(name, _)| {
-            let action = action.clone();
-            let section = section.clone();
-            let ids = ids.clone();
-            async move {
-                self.query_capture_on(name, &action, section.as_deref(), &ids, wait_ms)
-                    .await
-            }
+            let q = normalized.clone();
+            async move { (name.clone(), self.query_capture_on(name, &q).await) }
         });
         let results = futures_util::future::join_all(futures).await;
         if action == "clear" {
             let mut cleared = false;
             let mut any_ok = false;
             let mut first_err: Option<ErrorObj> = None;
-            for result in results {
+            for (_, result) in results {
                 match result {
                     Ok(v) => {
                         any_ok = true;
@@ -1003,32 +1107,71 @@ impl DaemonClient {
             }
             return Ok(json!({ "cleared": cleared }));
         }
-        let rank = |code: &str| -> u8 {
-            match code {
-                "DEV_SESSION_ENDED" => 0,
-                "WAIT_TIMEOUT" => 1,
-                "DEV_SESSION_REQUIRED" => 2,
-                _ => 3,
+        if action == "list" {
+            let mut ok_values: Vec<Value> = Vec::new();
+            let mut best_err: Option<ErrorObj> = None;
+            for (_, result) in results {
+                match result {
+                    Ok(v) => ok_values.push(v),
+                    Err(e) => choose_capture_error(&mut best_err, e),
+                }
             }
-        };
+            if ok_values.is_empty() {
+                return Err(best_err.unwrap_or_else(|| {
+                    ErrorObj::new("SYSTEM", "没有可查询的可读快照（执行器未响应）")
+                }));
+            }
+            let mut active = Value::Null;
+            let mut snapshots: Vec<Value> = Vec::new();
+            let mut items: Vec<Value> = Vec::new();
+            let mut storage_failed = false;
+            for v in ok_values {
+                if active.is_null() {
+                    if let Some(a) = v.get("active") {
+                        if !a.is_null() {
+                            active = a.clone();
+                        }
+                    }
+                }
+                if v.get("storageFailed") == Some(&Value::Bool(true)) {
+                    storage_failed = true;
+                }
+                if let Some(arr) = v.get("snapshots").and_then(|x| x.as_array()) {
+                    snapshots.extend(arr.iter().cloned());
+                }
+                if normalized.full {
+                    if let Some(arr) = v.get("items").and_then(|x| x.as_array()) {
+                        items.extend(arr.iter().cloned());
+                    }
+                }
+            }
+            snapshots.sort_by(|a, b| {
+                let ka = a.get("createdAt").and_then(|x| x.as_str()).unwrap_or("");
+                let kb = b.get("createdAt").and_then(|x| x.as_str()).unwrap_or("");
+                ka.cmp(kb)
+            });
+            let count = snapshots.len();
+            let mut merged = Map::new();
+            merged.insert("ok".into(), Value::Bool(true));
+            merged.insert("active".into(), active);
+            merged.insert("snapshots".into(), Value::Array(snapshots));
+            merged.insert("count".into(), json!(count));
+            merged.insert("storageFailed".into(), Value::Bool(storage_failed));
+            if normalized.full {
+                merged.insert("items".into(), Value::Array(items));
+            }
+            return Ok(Value::Object(merged));
+        }
         let mut hit: Option<Value> = None;
         let mut best_err: Option<ErrorObj> = None;
-        for result in results {
+        for (_, result) in results {
             match result {
                 Ok(v) => {
                     if hit.is_none() {
                         hit = Some(v);
                     }
                 }
-                Err(e) => {
-                    let replace = match &best_err {
-                        None => true,
-                        Some(cur) => rank(&e.code) < rank(&cur.code),
-                    };
-                    if replace {
-                        best_err = Some(e);
-                    }
-                }
+                Err(e) => choose_capture_error(&mut best_err, e),
             }
         }
         if let Some(v) = hit {
@@ -1434,6 +1577,10 @@ impl Daemon {
             .await
     }
 
+    pub async fn capture_query(&self, q: CaptureQuery) -> ApiResult {
+        self.client.capture_query(q).await
+    }
+
     pub async fn list_capabilities(&self, include_disabled: bool) -> Vec<Value> {
         self.client.list_capabilities_raw(include_disabled).await
     }
@@ -1753,7 +1900,22 @@ async fn ipc_handler(
     }
     if method_str == "GET" && path == "/ipc/status" {
         return match client.status_values().await {
-            Ok(v) => reply_ok(Value::Array(v)),
+            Ok(v) => {
+                let mut map = Map::new();
+                map.insert("ok".into(), Value::Bool(true));
+                map.insert("result".into(), Value::Array(v));
+                map.insert("hostVersion".into(), Value::String(HOST_VERSION.to_string()));
+                map.insert(
+                    "features".into(),
+                    Value::Array(
+                        HOST_FEATURES
+                            .iter()
+                            .map(|f| Value::String((*f).to_string()))
+                            .collect(),
+                    ),
+                );
+                json_response(StatusCode::OK, &Value::Object(map))
+            }
             Err(e) => reply_error(&e),
         };
     }
@@ -1881,11 +2043,58 @@ async fn ipc_handler(
                         }
                     },
                 };
+                let snapshot_id = opt_truthy_string(body.get("snapshotId"));
+                let after = opt_truthy_string(body.get("after"));
+                let request_type = opt_truthy_string(body.get("type"));
+                let filter = opt_truthy_string(body.get("filter"));
+                let same_origin = match body.get("sameOrigin") {
+                    None | Some(Value::Null) => false,
+                    Some(Value::Bool(b)) => *b,
+                    Some(_) => {
+                        return reply_error(&ErrorObj::new(
+                            "INVALID_PARAMS",
+                            "sameOrigin 必须是布尔值",
+                        ));
+                    }
+                };
+                let full = match body.get("full") {
+                    None | Some(Value::Null) => false,
+                    Some(Value::Bool(b)) => *b,
+                    Some(_) => {
+                        return reply_error(&ErrorObj::new(
+                            "INVALID_PARAMS",
+                            "full 必须是布尔值",
+                        ));
+                    }
+                };
+                let limit = match body.get("limit") {
+                    None | Some(Value::Null) => None,
+                    Some(v) => match v.as_u64() {
+                        Some(n) if n >= 1 => Some(n),
+                        _ => {
+                            return reply_error(&ErrorObj::new(
+                                "INVALID_PARAMS",
+                                "limit 必须是正整数",
+                            ));
+                        }
+                    },
+                };
                 let browser = opt_truthy_string(body.get("browser"));
-                match client
-                    .capture(action, section, ids, wait_ms, browser.as_deref())
-                    .await
-                {
+                let query = CaptureQuery {
+                    action,
+                    section,
+                    ids,
+                    snapshot_id,
+                    after,
+                    request_type,
+                    same_origin,
+                    filter,
+                    limit,
+                    full,
+                    wait_ms,
+                    browser,
+                };
+                match client.capture_query(query).await {
                     Ok(v) => reply_ok(v),
                     Err(e) => reply_error(&e),
                 }

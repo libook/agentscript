@@ -180,12 +180,19 @@ pub enum Event {
         ids: Vec<String>,
         reply: Reply<Option<oneshot::Receiver<ApiResult>>>,
     },
-    // `agentscript capture`：开发会话观测读取/等待/清除（action = show | wait | clear）
+    // `agentscript capture`：开发会话观测读取/等待/清除（action = show | list | wait | clear）
     StartCaptureQuery {
         executor_name: String,
         action: String,
         section: Option<String>,
         ids: Vec<String>,
+        snapshot_id: Option<String>,
+        after: Option<String>,
+        request_type: Option<String>,
+        same_origin: bool,
+        filter: Option<String>,
+        limit: Option<u64>,
+        full: bool,
         wait_ms: Option<u64>,
         reply: Reply<Option<oneshot::Receiver<ApiResult>>>,
     },
@@ -632,12 +639,22 @@ impl StateMachine {
                     reply,
                 );
             }
-            Event::StartCaptureQuery { executor_name, action, section, ids, wait_ms, reply } => {
+            Event::StartCaptureQuery {
+                executor_name, action, section, ids, snapshot_id, after, request_type,
+                same_origin, filter, limit, full, wait_ms, reply,
+            } => {
                 self.handle_start_capture_query(
                     &executor_name,
                     &action,
                     section.as_deref(),
                     &ids,
+                    snapshot_id.as_deref(),
+                    after.as_deref(),
+                    request_type.as_deref(),
+                    same_origin,
+                    filter.as_deref(),
+                    limit,
+                    full,
                     wait_ms,
                     reply,
                 );
@@ -1173,6 +1190,7 @@ impl StateMachine {
                     for key in [
                         "state", "snapshotId", "sessionId", "createdAt", "expiresAt", "observedAt",
                         "revision", "envelope", "details", "missing", "cleared", "reason", "waitedMs",
+                        "active", "snapshots", "count", "storageFailed", "items",
                     ] {
                         if let Some(v) = msg.get(key) {
                             map.insert(key.to_string(), v.clone());
@@ -1613,12 +1631,20 @@ impl StateMachine {
         let _ = reply.send(Some(qrx));
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn handle_start_capture_query(
         &mut self,
         executor_name: &str,
         action: &str,
         section: Option<&str>,
         ids: &[String],
+        snapshot_id: Option<&str>,
+        after: Option<&str>,
+        request_type: Option<&str>,
+        same_origin: bool,
+        filter: Option<&str>,
+        limit: Option<u64>,
+        full: bool,
         wait_ms: Option<u64>,
         reply: Reply<Option<oneshot::Receiver<ApiResult>>>,
     ) {
@@ -1647,6 +1673,27 @@ impl StateMachine {
                 "ids".into(),
                 Value::Array(ids.iter().map(|s| Value::String(s.clone())).collect()),
             );
+        }
+        if let Some(id) = snapshot_id {
+            frame.insert("snapshotId".into(), Value::String(id.to_string()));
+        }
+        if let Some(after) = after {
+            frame.insert("after".into(), Value::String(after.to_string()));
+        }
+        if let Some(t) = request_type {
+            frame.insert("requestType".into(), Value::String(t.to_string()));
+        }
+        if same_origin {
+            frame.insert("sameOrigin".into(), Value::Bool(true));
+        }
+        if let Some(f) = filter {
+            frame.insert("filter".into(), Value::String(f.to_string()));
+        }
+        if let Some(n) = limit {
+            frame.insert("limit".into(), Value::from(n));
+        }
+        if full {
+            frame.insert("full".into(), Value::Bool(true));
         }
         if let Some(ms) = wait_ms {
             frame.insert("waitMs".into(), Value::from(ms));

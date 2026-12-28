@@ -106,6 +106,31 @@ fn run_cli_with_cwd(args: &[String], env: &CliEnv, cwd: Option<&Path>) -> CliRes
     }
 }
 
+fn run_cli_with_stdin(args: &[String], env: &CliEnv, input: &str) -> CliResult {
+    use std::io::Write;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_agentscript"))
+        .args(args)
+        .env("AGENTSCRIPT_STATE_DIR", &env.state_dir)
+        .env("AGENTSCRIPT_PORT", env.port.to_string())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("启动 CLI 失败");
+    {
+        let mut stdin = child.stdin.take().expect("stdin 管道未打开");
+        stdin.write_all(input.as_bytes()).expect("写入 stdin 失败");
+    }
+    let output = child.wait_with_output().expect("读取 CLI 输出失败");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let json = serde_json::from_str(stdout.trim()).unwrap_or_else(|_| json!({}));
+    CliResult {
+        json,
+        code: output.status.code().unwrap_or(-1),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    }
+}
+
 async fn cli_owned(args: Vec<String>, env: CliEnv) -> CliResult {
     tokio::task::spawn_blocking(move || run_cli_sync(&args, &env))
         .await
@@ -1378,6 +1403,276 @@ async fn capture_subcommand_validates_locally_and_reads_waits_clears() {
     let cleared = clear_p.await.unwrap();
     assert_eq!(cleared.code, 0, "{}", cleared.json);
     assert_eq!(cleared.json["result"], json!({"cleared": true}));
+
+    cleanup(&env);
+    let _ = fs::remove_dir_all(&state_dir);
+}
+
+#[tokio::test]
+async fn capture_filters_list_params_file_stdin_pretty_out_and_status_features() {
+    let state_dir = temp_dir("agentscript-capture-flags");
+    let port = free_port();
+    let env = CliEnv::new(state_dir.clone(), port);
+
+    // 本地校验：错位/缺值/非法值（退出 1，不拉起宿主）
+    for args in [
+        vec!["capture", "list", "--section", "page"],
+        vec!["capture", "show", "--full"],
+        vec!["capture", "wait", "--full"],
+        vec!["capture", "clear", "--full"],
+        vec!["capture", "wait", "--same-origin"],
+        vec!["capture", "wait", "--snapshot", "cap-1"],
+        vec!["capture", "list", "--after", "cap-1"],
+        vec!["capture", "show", "--after", "cap-1"],
+        vec!["capture", "clear", "--after", "cap-1"],
+        vec!["capture", "show", "--snapshot"],
+        vec!["capture", "show", "--type"],
+        vec!["capture", "show", "--filter"],
+        vec!["capture", "show", "--limit"],
+        vec!["capture", "show", "--limit", "0"],
+        vec!["capture", "show", "--limit", "abc"],
+        vec!["capture", "wait", "--after"],
+        vec!["capture", "show", "--out"],
+        vec!["status", "--out"],
+    ] {
+        let r = cli(&args, &env).await;
+        assert_eq!(r.code, 1, "{args:?}: {}", r.json);
+        assert_eq!(r.json["ok"], false, "{args:?}: {}", r.json);
+        assert_eq!(r.json["error"]["code"], "INVALID_PARAMS", "{args:?}: {}", r.json);
+    }
+    assert!(!state_dir.join("daemon.pid").exists(), "参数非法不应拉起宿主");
+
+    let pair = cli(&["pair"], &env).await;
+    assert_eq!(pair.code, 0, "{}", pair.json);
+    let token = token_from_pair_url(pair.json["result"]["url"].as_str().unwrap());
+    let chrome = pair_executor(port, &token, "chrome", "chrome", vec![cli_cap()], 4, HOST_VERSION).await;
+    assert_eq!(chrome.hello["type"], "hello_ok", "握手失败：{}", chrome.hello);
+
+    // status 顶层带 hostVersion / features（供 skill 探测新能力）；result 仍是执行器数组
+    let st = cli(&["status"], &env).await;
+    assert_eq!(st.code, 0, "{}", st.json);
+    assert_eq!(st.json["hostVersion"], HOST_VERSION);
+    assert!(st.json["result"].is_array(), "status result 保持数组：{}", st.json);
+    let features = st.json["features"].as_array().expect("status 缺少 features");
+    for name in [
+        "dev-session-multi-tab",
+        "capture-snapshot-queue",
+        "capture-list",
+        "capture-filters",
+        "capture-wait-after",
+        "run-params-file",
+        "run-params-stdin",
+        "output-out",
+        "output-pretty",
+    ] {
+        assert!(features.iter().any(|f| f == name), "features 缺少 {name}：{features:?}");
+    }
+
+    // capture list：只发 action=list，不带 full；返回合并队列状态
+    let list_p = spawn_cli(&["capture", "list"], &env);
+    let q = chrome.ws.next().await;
+    assert_eq!(q["type"], "query_capture");
+    assert_eq!(q["action"], "list");
+    assert!(q.get("full").is_none());
+    chrome.ws.send(json!({
+        "type": "capture_result", "requestId": q["requestId"], "ok": true,
+        "active": {"sessionId": "s1", "tabs": 2},
+        "snapshots": [{"snapshotId": "cap-2", "createdAt": "2026-01-01T00:02:00.000Z"}],
+        "count": 1, "storageFailed": false
+    }));
+    let list = list_p.await.unwrap();
+    assert_eq!(list.code, 0, "{}", list.json);
+    assert_eq!(list.json["ok"], true);
+    assert_eq!(list.json["result"]["active"]["sessionId"], "s1");
+    assert_eq!(list.json["result"]["count"], 1);
+    assert_eq!(list.json["result"]["snapshots"][0]["snapshotId"], "cap-2");
+
+    // capture list --full：帧带 full=true，合并 items 与 storageFailed
+    let full_p = spawn_cli(&["capture", "list", "--full"], &env);
+    let q = chrome.ws.next().await;
+    assert_eq!(q["action"], "list");
+    assert_eq!(q["full"], true);
+    chrome.ws.send(json!({
+        "type": "capture_result", "requestId": q["requestId"], "ok": true,
+        "active": null, "snapshots": [],
+        "count": 0, "storageFailed": true,
+        "items": [{"snapshotId": "cap-2", "envelope": {"kind": "observation"}}]
+    }));
+    let full = full_p.await.unwrap();
+    assert_eq!(full.code, 0, "{}", full.json);
+    assert_eq!(full.json["result"]["items"][0]["snapshotId"], "cap-2");
+    assert_eq!(full.json["result"]["storageFailed"], true);
+
+    // capture show 新过滤参数：snapshotId / type(帧字段 requestType) / sameOrigin / filter / limit 透传
+    let show_p = spawn_cli(
+        &[
+            "capture", "show", "--snapshot", "cap-1", "--section", "request", "--id", "req:1",
+            "--type", "xhr", "--same-origin", "--filter", "api", "--limit", "5",
+        ],
+        &env,
+    );
+    let q = chrome.ws.next().await;
+    assert_eq!(q["type"], "query_capture");
+    assert_eq!(q["action"], "show");
+    assert_eq!(q["snapshotId"], "cap-1");
+    assert_eq!(q["section"], "request");
+    assert_eq!(q["ids"], json!(["req:1"]));
+    assert_eq!(q["requestType"], "xhr", "资源类型字段名是 requestType，不得覆盖帧类型：{q}");
+    assert_eq!(q["sameOrigin"], true);
+    assert_eq!(q["filter"], "api");
+    assert_eq!(q["limit"], 5);
+    chrome.ws.send(json!({
+        "type": "capture_result", "requestId": q["requestId"], "ok": true,
+        "state": "frozen", "snapshotId": "cap-1",
+        "envelope": {
+            "kind": "observation", "version": 1, "meta": {},
+            "catalog": {"page": [], "request": [{"id": "req:1"}], "runtime": []}
+        },
+        "details": {"page": [], "request": [{"id": "req:1"}], "runtime": []},
+        "missing": []
+    }));
+    let show = show_p.await.unwrap();
+    assert_eq!(show.code, 0, "{}", show.json);
+    assert_eq!(show.json["result"]["snapshotId"], "cap-1");
+    assert_eq!(show.json["result"]["details"]["request"][0]["id"], "req:1");
+
+    // capture wait --after：透传 after 与 waitMs
+    let wait_p = spawn_cli(&["capture", "wait", "--timeout", "3", "--after", "cap-1"], &env);
+    let q = chrome.ws.next().await;
+    assert_eq!(q["type"], "query_capture");
+    assert_eq!(q["action"], "wait");
+    assert_eq!(q["waitMs"], 3000);
+    assert_eq!(q["after"], "cap-1");
+    chrome.ws.send(json!({
+        "type": "capture_result", "requestId": q["requestId"], "ok": true,
+        "state": "frozen", "snapshotId": "cap-3", "reason": "frozen",
+        "envelope": {"kind": "observation"}
+    }));
+    let waited = wait_p.await.unwrap();
+    assert_eq!(waited.code, 0, "{}", waited.json);
+    assert_eq!(waited.json["result"]["snapshotId"], "cap-3");
+
+    // --pretty --out：完整 JSON 写入文件（缩进），stdout 只回摘要
+    let out_file = state_dir.join("capture-out.json");
+    let out_str = out_file.to_string_lossy().into_owned();
+    let out_p = spawn_cli(&["capture", "list", "--pretty", "--out", &out_str], &env);
+    let q = chrome.ws.next().await;
+    chrome.ws.send(json!({
+        "type": "capture_result", "requestId": q["requestId"], "ok": true,
+        "snapshots": [{"snapshotId": "cap-9", "createdAt": "2026-01-01T00:00:00.000Z"}],
+        "count": 1, "storageFailed": false
+    }));
+    let out_res = out_p.await.unwrap();
+    assert_eq!(out_res.code, 0, "{}", out_res.json);
+    assert_eq!(out_res.json["ok"], true);
+    assert_eq!(out_res.json["result"]["out"], out_str);
+    let bytes = out_res.json["result"]["bytes"].as_u64().expect("缺少 bytes");
+    let text = fs::read_to_string(&out_file).expect("应写入输出文件");
+    assert_eq!(fs::metadata(&out_file).unwrap().len(), bytes, "bytes 与文件大小一致");
+    assert!(text.contains("\n  \"ok\": true"), "--pretty 应缩进输出：{text}");
+    let filed: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(filed["ok"], true);
+    assert_eq!(filed["result"]["count"], 1);
+    assert_eq!(filed["result"]["snapshots"][0]["snapshotId"], "cap-9");
+    assert!(out_res.json["result"].get("snapshots").is_none(), "stdout 只有摘要：{}", out_res.json);
+
+    // --out 写文件失败：清掉 out 后报 SYSTEM（退出 2），stdout 输出错误 JSON 而非摘要
+    let missing_dir_out = state_dir.join("no-such-dir").join("out.json");
+    let bad_out_str = missing_dir_out.to_string_lossy().into_owned();
+    let bad_out_p = spawn_cli(&["capture", "list", "--out", &bad_out_str], &env);
+    let q = chrome.ws.next().await;
+    chrome.ws.send(json!({
+        "type": "capture_result", "requestId": q["requestId"], "ok": true,
+        "snapshots": [], "count": 0, "storageFailed": false
+    }));
+    let bad_out = bad_out_p.await.unwrap();
+    assert_eq!(bad_out.code, 2, "{}", bad_out.json);
+    assert_eq!(bad_out.json["error"]["code"], "SYSTEM", "{}", bad_out.json);
+    assert!(
+        bad_out.json["error"]["message"].as_str().unwrap().contains("写入输出文件失败"),
+        "{}",
+        bad_out.json
+    );
+
+    // 失败结果不写 --out 文件，错误直接打印（退出码不变）
+    let err_out = state_dir.join("should-not-exist.json");
+    let err_out_str = err_out.to_string_lossy().into_owned();
+    let err_p = spawn_cli(&["capture", "wait", "--timeout", "1", "--out", &err_out_str], &env);
+    let q = chrome.ws.next().await;
+    chrome.ws.send(json!({
+        "type": "capture_result", "requestId": q["requestId"], "ok": false,
+        "error": {"code": "WAIT_TIMEOUT", "message": "等待超时"}
+    }));
+    let err_res = err_p.await.unwrap();
+    assert_eq!(err_res.code, 1, "{}", err_res.json);
+    assert_eq!(err_res.json["error"]["code"], "WAIT_TIMEOUT");
+    assert!(!err_out.exists(), "失败结果不应写入 --out 文件");
+
+    // run --params-file：读 UTF-8 文件（容忍 BOM）
+    let params_file = state_dir.join("params.json");
+    fs::write(&params_file, "\u{feff}{\"id\":\"f1\"}").unwrap();
+    let params_file_str = params_file.to_string_lossy().into_owned();
+    let run_file_p = spawn_cli(&["run", "get-item", "--params-file", &params_file_str], &env);
+    let invoke = chrome.ws.next().await;
+    assert_eq!(invoke["type"], "invoke");
+    assert_eq!(invoke["params"], json!({"id": "f1"}));
+    chrome.ws.send(json!({"type": "result", "id": invoke["id"], "result": {"title": "F"}}));
+    let run_file = run_file_p.await.unwrap();
+    assert_eq!(run_file.code, 0, "{}", run_file.json);
+    assert_eq!(run_file.json["result"]["title"], "F");
+
+    // run --params -：从标准输入读 JSON
+    let stdin_args: Vec<String> = ["run", "get-item", "--params", "-"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let env_for_stdin = env.clone();
+    let run_stdin_p = tokio::spawn(async move {
+        tokio::task::spawn_blocking(move || {
+            run_cli_with_stdin(&stdin_args, &env_for_stdin, "{\"id\":\"s1\"}")
+        })
+        .await
+        .expect("CLI 任务失败")
+    });
+    let invoke = chrome.ws.next().await;
+    assert_eq!(invoke["type"], "invoke");
+    assert_eq!(invoke["params"], json!({"id": "s1"}));
+    chrome.ws.send(json!({"type": "result", "id": invoke["id"], "result": {"title": "S"}}));
+    let run_stdin = run_stdin_p.await.unwrap();
+    assert_eq!(run_stdin.code, 0, "{}", run_stdin.json);
+    assert_eq!(run_stdin.json["result"]["title"], "S");
+
+    // 参数来源互斥与错误
+    let both = cli(&["run", "get-item", "--params", "{}", "--params-file", "x.json"], &env).await;
+    assert_eq!(both.code, 1, "{}", both.json);
+    assert_eq!(both.json["error"]["code"], "INVALID_PARAMS");
+    assert!(both.json["error"]["message"].as_str().unwrap().contains("只能二选一"));
+
+    let miss_file = cli(&["run", "get-item", "--params-file", "no-such-params-file.json"], &env).await;
+    assert_eq!(miss_file.code, 2, "{}", miss_file.json);
+    assert_eq!(miss_file.json["error"]["code"], "SYSTEM");
+    assert!(miss_file.json["error"]["message"].as_str().unwrap().contains("读取参数文件失败"));
+
+    let bad_file = state_dir.join("bad-params.json");
+    fs::write(&bad_file, "{oops").unwrap();
+    let bad_file_res = cli(&["run", "get-item", "--params-file", &bad_file.to_string_lossy()], &env).await;
+    assert_eq!(bad_file_res.code, 1, "{}", bad_file_res.json);
+    assert_eq!(bad_file_res.json["error"]["code"], "INVALID_PARAMS");
+    assert!(bad_file_res.json["error"]["message"].as_str().unwrap().contains("不是合法 JSON"));
+
+    let bad_args: Vec<String> = ["run", "get-item", "--params", "-"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let env_for_bad_stdin = env.clone();
+    let bad_stdin = tokio::task::spawn_blocking(move || {
+        run_cli_with_stdin(&bad_args, &env_for_bad_stdin, "{oops")
+    })
+    .await
+    .unwrap();
+    assert_eq!(bad_stdin.code, 1, "{}", bad_stdin.json);
+    assert_eq!(bad_stdin.json["error"]["code"], "INVALID_PARAMS");
+    assert!(bad_stdin.json["error"]["message"].as_str().unwrap().contains("标准输入不是合法 JSON"));
 
     cleanup(&env);
     let _ = fs::remove_dir_all(&state_dir);

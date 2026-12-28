@@ -30,6 +30,20 @@ pub const CAPTURE_WAIT_DEFAULT_MS: u64 = 90_000;
 pub const CAPTURE_WAIT_MAX_MS: u64 = 90_000;
 pub const CAPTURE_QUERY_TIMEOUT_MS: u64 = 100_000;
 
+// 能力位：agentscript status 顶层 features 列出当前宿主支持的可选能力，
+// 供 Agent/skill 在调用新参数前探测旧宿主（旧版本没有这些键）。
+pub const HOST_FEATURES: &[&str] = &[
+    "dev-session-multi-tab",
+    "capture-snapshot-queue",
+    "capture-list",
+    "capture-filters",
+    "capture-wait-after",
+    "run-params-file",
+    "run-params-stdin",
+    "output-out",
+    "output-pretty",
+];
+
 // 错误码是稳定标识（ADR-0012）：调用方与界面按码做判断，message 是中文详情，用于排障。
 pub const ERROR_CODES: &[&str] = &[
     "EXECUTOR_OFFLINE",
@@ -45,6 +59,7 @@ pub const ERROR_CODES: &[&str] = &[
     "RESULT_TOO_LARGE",
     "URL_MISMATCH",
     "PAGE_NAVIGATED",
+    "HOST_PERMISSION_MISSING",
     "PAGE_INCOMPATIBLE",
     "PAGE_CLOSED",
     "INVOCATION_CANCELLED",
