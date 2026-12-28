@@ -306,3 +306,48 @@ jobs:
           else
             gh release create "$TAG" dist/release/* --title "$TAG" --generate-notes
           fi
+
+  publish-stores:
+    name: Submit extension packages to Chrome Web Store and Firefox Add-ons
+    needs: [meta, publish]
+    runs-on: ubuntu-22.04
+    environment: store-publish
+    permissions:
+      contents: read
+    concurrency:
+      group: ${{ github.repository }}-publish-stores
+      cancel-in-progress: false
+    env:
+      VERSION: ${{ needs.meta.outputs.version }}
+      TAG: ${{ needs.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+          fetch-depth: 1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Download extension release assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist/release
+          gh release download "$TAG" --dir dist/release \
+            --pattern "agentscript-extension-chrome-${VERSION}.zip" \
+            --pattern "agentscript-extension-firefox-${VERSION}.xpi" \
+            --pattern "SHA256SUMS"
+          ls -l dist/release
+
+      - name: Submit to extension stores
+        shell: bash
+        env:
+          CHROME_SERVICE_ACCOUNT_JSON: ${{ secrets.CHROME_SERVICE_ACCOUNT_JSON }}
+          CHROME_PUBLISHER_ID: ${{ vars.CHROME_PUBLISHER_ID }}
+          AMO_API_KEY: ${{ secrets.AMO_API_KEY }}
+          AMO_API_SECRET: ${{ secrets.AMO_API_SECRET }}
+        run: node scripts/store-submit.mjs --version "$VERSION" --tag "$TAG" --dir dist/release --store both

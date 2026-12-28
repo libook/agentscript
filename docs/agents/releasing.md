@@ -48,7 +48,7 @@ npm run notices -- --check
 # 3. 跑完整测试（同时刷新 Cargo.lock；version.rs 校验所有版本声明）
 npm test
 
-# 4. 重建扩展产物（上传 Firefox Add-ons / Chrome Web Store 用 dist）
+# 4. 重建扩展产物（Release 的扩展 zip/xpi 由它打包；商店提交复用该 Release 资产）
 npm run build -w @agentscript/extension
 
 # 5. 提交后打标签（推送 tag 会触发 release 工作流）
@@ -59,7 +59,7 @@ git push origin master vX.Y.Z
 
 - 扩展与宿主的主/次版本必须一致（ADR-0019）；修订号（`Z`）可独立，但发版流程仍统一升级所有文件，避免版本护栏失败。
 - 扩展商店上传用的 `packages/extension/dist/chrome`、`dist/firefox` 必须在改完版本后重建；未重建的旧 `dist` 不会反映新版本号。
-- 扩展商店渠道：Firefox 版已在 [Firefox Add-ons](https://addons.mozilla.org/addon/agentscript/) 上架，Chrome/Edge 版已在 [Chrome Web Store](https://chromewebstore.google.com/detail/agentscript/hmaolijboalhgmjojebajfmgehmnlllj) 上架。发版后在 AMO 开发者中心上传新版本（`dist/firefox` 或 Release 的 XPI），并在 Chrome Web Store 开发者后台上传 `dist/chrome`（或 Release 的 chrome zip），每次发版都需同步提交新版本。商店版本必须与宿主主/次版本一致（`0.X.*`）。商店文案（摘要与详细说明，中英文）见 `docs/agents/store-listings.md`；更新商店说明时先核对版本要求、支持平台与安装流程是否与 README 和实现一致。
+- 扩展商店渠道：Firefox 版已在 [Firefox Add-ons](https://addons.mozilla.org/addon/agentscript/) 上架，Chrome/Edge 版已在 [Chrome Web Store](https://chromewebstore.google.com/detail/agentscript/hmaolijboalhgmjojebajfmgehmnlllj) 上架。发版时 Release 工作流的 `publish-stores` job 在 `store-publish` Environment 审批后，复用 Release 的扩展 zip/xpi 自动向两商店提交新版本（预查已有版本则跳过）；一次性配置、审批、重跑与人工回退上传见 `docs/agents/store-publishing.md`（ADR-0029）。商店版本必须与宿主主/次版本一致（`0.X.*`）。商店文案（摘要与详细说明，中英文）见 `docs/agents/store-listings.md`；更新商店说明时先核对版本要求、支持平台与安装流程是否与 README 和实现一致。
 - `THIRD_PARTY_NOTICES.md` 由 `scripts/third-party-notices.mjs` 生成，依赖（Cargo.lock / package-lock）变化或发版前执行 `npm run notices` 并提交差异；随发布资产一并分发（ADR-0025 许可决定）。`npm run notices -- --check` 只比较不写入，与现有文件不一致时以退出码 1 失败；CI 用它防止声明漂移。
 - 发布资产命名、平台矩阵、skill 内嵌与入口导流见 [ADR-0027](../adr/0027-multi-platform-host-and-agent-first-onboarding.md)；早期 Windows 单平台规则见 [ADR-0026](../adr/0026-host-install-layout-and-install-upgrade.md)（已被 0027 扩展/取代的部分以 0027 为准）。
 
@@ -75,6 +75,7 @@ git push origin master vX.Y.Z
 4. **linux**（`ubuntu-22.04`）：`cargo install cross --locked` 后用 `cross build --release -p agentscript --locked --target <target>` 构建四个目标：`x86_64-unknown-linux-gnu`、`x86_64-unknown-linux-musl`、`aarch64-unknown-linux-gnu`、`aarch64-unknown-linux-musl`，各自把 `agentscript` 与 `LICENSE` 打包为 `agentscript-linux-{x64,arm64}-{gnu,musl}.tar.gz`；用 `dpkg-deb --build --root-owner-group` 为两个 GNU 目标生成 **`agentscript_<version>_amd64.deb` / `agentscript_<version>_arm64.deb`**（仅装 `/usr/bin/agentscript` 与版权文件，不附 skill、不装服务、不改 PATH，`Depends: libc6 (>= 2.31)`）。
 5. **package**（`ubuntu-22.04`）：把 `skills/agentscript/` 打包为 `agentscript-skill.tar.gz`（解压得到 `agentscript/` 目录），并把 `skills/agentscript/scripts/install.sh` 原样复制为 Release 资产 `install.sh`（`chmod 755` 并 `sh -n` 检查）。
 6. **publish**（`ubuntu-22.04`）：下载全部 job 的 artifact 到 `dist/release/`，运行 `node scripts/release-assets.mjs --dir dist/release --version X.Y.Z --tag vX.Y.Z` 生成 **`latest.json`（`schemaVersion: 2`）** 与 `SHA256SUMS`，再用 `gh release create` / `gh release upload --clobber` 上传 `dist/release/*`。
+7. **publish-stores**（`ubuntu-22.04`，`environment: store-publish`）：等待 Environment 审批（Required reviewers）后，用 `gh release download "$TAG"` 取回 `agentscript-extension-chrome-X.Y.Z.zip`、`agentscript-extension-firefox-X.Y.Z.xpi` 与 `SHA256SUMS`，运行 `node scripts/store-submit.mjs --version X.Y.Z --tag vX.Y.Z --dir dist/release --store both`：核对 SHA-256，预查两商店（目标版本已提交/已发布则跳过），Chrome 走服务账号 + API v2（`upload` → 轮询 → `publish`），Firefox 走 AMO API v5（上传 XPI → 轮询校验 → 创建 version 并附 `git archive` 源码包），结果与警告写入 job summary；任一失败则 job 失败，可用「重跑失败的 job」安全重试（已提交的那家跳过）。配置与排障见 `docs/agents/store-publishing.md`（ADR-0029）。
 
 ### `latest.json`（schemaVersion 2）
 
@@ -115,6 +116,8 @@ git push origin master vX.Y.Z
 node scripts/extension-assets.mjs --dir <输出目录> --version X.Y.Z
 # 在含 8 个平台产物 + agentscript-skill.tar.gz + install.sh 的目录里：
 node scripts/release-assets.mjs --dir <输出目录> --version X.Y.Z --tag vX.Y.Z
+# 校验扩展发布资产并只读预查商店（不写商店；无凭据时只做本地校验）：
+node scripts/store-submit.mjs --version X.Y.Z --tag vX.Y.Z --dir <输出目录> --dry-run
 ```
 
-`extension-assets.mjs` 需要先构建扩展（`packages/extension/dist/{chrome,firefox}` 的 manifest 版本须与 `--version` 一致），输出 `agentscript-extension-chrome-X.Y.Z.zip` 与 `agentscript-extension-firefox-X.Y.Z.xpi`；其单元测试 `scripts/extension-assets.test.mjs` 与 `scripts/release-assets.test.mjs` 由根 `npm test` 一并执行。
+`extension-assets.mjs` 需要先构建扩展（`packages/extension/dist/{chrome,firefox}` 的 manifest 版本须与 `--version` 一致），输出 `agentscript-extension-chrome-X.Y.Z.zip` 与 `agentscript-extension-firefox-X.Y.Z.xpi`；其单元测试 `scripts/extension-assets.test.mjs`、`scripts/release-assets.test.mjs` 与 `scripts/store-submit.test.mjs` 由根 `npm test` 一并执行。
