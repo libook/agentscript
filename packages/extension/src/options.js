@@ -14,6 +14,7 @@ import { I18n } from './i18n.js';
 import { bcp47, fmtTime, fmtDateTime, fmtDate, fmtRelative, fmtDuration, fmtBytes, localDayKey } from './format.js';
 import { describeError, statusTextKey, nextStepKey } from './error-text.js';
 import { matchScope, DEFAULT_METHODS } from '@agentscript/core';
+import { DEV_NET_PENDING_KEY } from './dev-session.js';
 import { EditorView, basicSetup } from 'codemirror';
 import { javascript } from '@codemirror/lang-javascript';
 
@@ -2149,8 +2150,20 @@ $('trialClose').addEventListener('click', closeTrial);
 // ---------- 开发会话（P2.2，议题 #17 / ADR-0028）----------
 // 只读观测会话的状态面板：展示绑定标签页/剩余时间/网络观测授权，提供停止与清空。
 // 会话只能由用户在工具栏弹窗里主动开启；Agent/CLI 不能在这里或后台开启。
-let devStatus = { session: null, netAuthorized: false, capture: null, frozen: null };
+let devStatus = { session: null, netAuthorized: false, netPendingReload: false, capture: null, frozen: null };
 let devNoticeKey = null;
+
+// 授权后需要重载扩展/重启浏览器才生效：标记存 storage.session，重载/重启会清空它。
+async function rememberDevNetPendingReload(pending) {
+  try {
+    const area = api.storage?.session;
+    if (!area?.set || !area?.remove) return;
+    if (pending) await area.set({ [DEV_NET_PENDING_KEY]: true });
+    else await area.remove(DEV_NET_PENDING_KEY);
+  } catch {
+    // storage.session 不可用时仅保留本次页面内的提示
+  }
+}
 
 function fmtDevClock(ms) {
   const total = Math.ceil(Math.max(0, ms) / 1000);
@@ -2167,8 +2180,29 @@ function renderDev() {
       : t('dev_panel_idle'));
   $('devUrl').textContent = session ? session.url : (frozen ? (frozen.origin ?? '') : '');
   $('devUrl').hidden = !session && !frozen;
-  const authorized = session ? session.netAuthorized : devStatus.netAuthorized;
-  $('devNet').textContent = authorized ? t('dev_net_on') : t('dev_net_off');
+  const authorized = session ? session.netAuthorized === true : devStatus.netAuthorized === true;
+  const authorizedStatus = devStatus.netAuthorized === true;
+  const pendingReload = authorizedStatus && devStatus.netPendingReload === true;
+  const ineffective = !!session && session.netAuthorized === true && pendingReload;
+  $('devNet').textContent = !authorized
+    ? t('dev_net_off')
+    : (ineffective ? t('net_authorized_ineffective') : (pendingReload ? t('net_authorized_pending') : t('dev_net_on')));
+  let devGuideKey = null;
+  if (session) {
+    if (session.netAuthorized !== true) devGuideKey = 'net_guide_session';
+    else if (pendingReload) devGuideKey = 'net_guide_session_ineffective';
+  } else if (!frozen) {
+    if (!authorizedStatus) devGuideKey = 'net_guide_unauthorized';
+    else if (pendingReload && devNoticeKey !== 'dev_net_granted_reload') devGuideKey = 'net_guide_reload';
+  }
+  $('devNetGuide').hidden = !devGuideKey;
+  $('devNetGuide').textContent = devGuideKey ? t(devGuideKey) : '';
+  const showDevGrant = !session && !frozen && !authorizedStatus;
+  const showDevReload = !session && !frozen && authorizedStatus && pendingReload;
+  $('devGrantNet').hidden = !showDevGrant;
+  $('devReloadExt').hidden = !showDevReload;
+  $('devGrantNet').disabled = !showDevGrant;
+  $('devReloadExt').disabled = !showDevReload;
   $('devDone').hidden = !session;
   $('devStop').hidden = !session;
   $('devClear').hidden = !session;
@@ -2182,7 +2216,7 @@ function renderDev() {
   $('devStop').setAttribute('aria-disabled', String(!session));
   $('devClear').setAttribute('aria-disabled', String(!session));
   let noteKey = devNoticeKey;
-  if (!noteKey && session && devStatus.capture) {
+  if (session && devStatus.capture) {
     if (devStatus.capture.storageFailed) noteKey = 'dev_capture_storage_full';
     else if (devStatus.capture.l2Status === 'failed') noteKey = 'dev_capture_l2_failed';
   }
@@ -2195,8 +2229,14 @@ async function refreshDev() {
   try {
     const res = await api.runtime.sendMessage({ type: 'dev_status' });
     if (res && res.ok) {
-      devStatus = { session: res.session ?? null, netAuthorized: res.netAuthorized === true, capture: res.capture ?? null, frozen: res.frozen ?? null };
-      devNoticeKey = null;
+      const netAuthorized = res.netAuthorized === true;
+      devStatus = {
+        session: res.session ?? null,
+        netAuthorized,
+        netPendingReload: netAuthorized && (res.netPendingReload === true || res.capture?.network?.registered === false),
+        capture: res.capture ?? null,
+        frozen: res.frozen ?? null,
+      };
     }
   } catch {
     // 后台暂不可用：保留上次状态，下一拍再试
@@ -2205,19 +2245,48 @@ async function refreshDev() {
 }
 
 async function endDevSession(type) {
+  devNoticeKey = null;
   try { await api.runtime.sendMessage({ type }); } catch { /* 状态由下一次刷新纠正 */ }
   await refreshDev();
 }
 
 async function freezeDevSession() {
+  devNoticeKey = null;
   try { await api.runtime.sendMessage({ type: 'dev_session_freeze' }); } catch { /* 状态由下一次刷新纠正 */ }
   await refreshDev();
+}
+
+// 选项页的授权/重载入口：只在点击手势内申请 webRequest，不提供开启会话入口。
+async function grantDevNet() {
+  let granted = false;
+  try {
+    granted = !!(await api.permissions.request({ permissions: ['webRequest'] }));
+  } catch {
+    granted = false;
+  }
+  devStatus.netAuthorized = granted;
+  devStatus.netPendingReload = granted;
+  await rememberDevNetPendingReload(granted);
+  devNoticeKey = granted ? 'dev_net_granted_reload' : 'dev_net_denied_dom';
+  await refreshDev();
+  renderDev();
+}
+
+function reloadDevExtension() {
+  try {
+    api.runtime.reload();
+  } catch {
+    devNoticeKey = 'dev_err_generic';
+    renderDev();
+  }
 }
 
 $('devDone').addEventListener('click', freezeDevSession);
 $('devStop').addEventListener('click', () => endDevSession('dev_session_stop'));
 $('devClear').addEventListener('click', () => endDevSession('dev_session_clear'));
 $('devFrozenClear').addEventListener('click', () => endDevSession('dev_session_clear'));
+$('devGrantNet').addEventListener('click', grantDevNet);
+$('devReloadExt').addEventListener('click', reloadDevExtension);
 
 // ---------- 启动 ----------
 

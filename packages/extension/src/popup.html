@@ -15,6 +15,7 @@
   .net { margin: 0 0 8px; font-size: 12px; }
   .net.on { color: var(--ok); }
   .net.off { color: var(--warn); }
+  .net-guide { margin: -4px 0 0; }
   .notice { margin: 8px 0 0; padding: 6px 8px; border-radius: 6px; background: var(--surface); border: 1px solid var(--border); font-size: 12px; }
   .notice.warn { color: var(--warn); }
   .row { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
@@ -24,6 +25,7 @@
   select { flex: 1; padding: 4px 6px; font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--border); border-radius: 6px; }
   button { padding: 6px 12px; font: inherit; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--fg); cursor: pointer; }
   button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); flex: 1; }
+  #popupNetActions button { flex: 1; }
   button.danger { background: var(--danger); border-color: var(--danger); color: #ffffff; flex: 1; }
   button:disabled { opacity: .55; cursor: not-allowed; }
   .hint { margin: 10px 0 0; font-size: 11px; color: var(--muted); }
@@ -35,6 +37,11 @@
   <div id="popupUrl" class="url"></div>
   <div id="popupState" class="state"></div>
   <div id="popupNet" class="net"></div>
+  <p id="popupNetGuide" class="hint net-guide" hidden></p>
+  <div id="popupNetActions" class="row" hidden>
+    <button id="popupGrantNet" data-i18n="net_grant"></button>
+    <button id="popupReloadExt" data-i18n="net_reload"></button>
+  </div>
   <div id="popupNotice" class="notice" hidden></div>
   <div id="popupDurationRow" class="row">
     <label for="popupDuration" data-i18n="popup_duration"></label>

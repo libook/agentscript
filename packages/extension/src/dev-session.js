@@ -9,6 +9,8 @@ import {
 } from './dev-delivery.js';
 
 export const DEV_SESSION_KEY = 'devSession';
+// 已授予 webRequest 但尚未重新加载扩展/重启浏览器时置位；storage.session 随扩展重载/浏览器重启清空。
+export const DEV_NET_PENDING_KEY = 'devNetPendingReload';
 export const DEV_BANNER_ID = 'agentscript-dev-banner';
 export const DEV_ALARM = 'dev-session';
 export const DEFAULT_DURATION_MS = 15 * 60 * 1000;
@@ -143,6 +145,19 @@ export class DevSessionManager {
     }
   }
 
+  // 授权后需要重载扩展/重启浏览器才生效：由授权入口写入 storage.session 标记，
+  // 扩展重载或浏览器重启会清空 storage.session，标记随之消失。
+  async netPendingReload() {
+    if (!this.area) return false;
+    try {
+      const o = await this.area.get(DEV_NET_PENDING_KEY);
+      return !!(o && o[DEV_NET_PENDING_KEY]);
+    } catch (e) {
+      this.logger(`dev-session read pending reload failed: ${e?.message ?? e}`);
+      return false;
+    }
+  }
+
   async tabOf(tabId) {
     try {
       return await this.api.tabs.get(tabId);
@@ -225,14 +240,21 @@ export class DevSessionManager {
   async status() {
     await this.load();
     if (this.session && this.now() >= this.session.expiresAt) await this.stop('expired');
+    const netAuthorized = await this.netAuthorized();
+    const captureOut = this.capture && typeof this.capture.status === 'function' ? this.capture.status() : null;
+    let pendingFlag = false;
+    if (netAuthorized) pendingFlag = await this.netPendingReload();
+    // 未完成重载（pending 标记；或后台启动时尚未注册到网络监听）时网络观测不生效
+    const netPendingReload = netAuthorized && (pendingFlag || captureOut?.network?.registered === false);
     const out = {
       ok: true,
       session: this.publicState(),
-      netAuthorized: await this.netAuthorized(),
+      netAuthorized,
+      netPendingReload,
       durations: DURATION_CHOICES_MS,
       defaultDurationMs: DEFAULT_DURATION_MS,
     };
-    if (this.capture && typeof this.capture.status === 'function') out.capture = this.capture.status();
+    if (captureOut) out.capture = captureOut;
     out.frozen = await this.frozenStatus();
     return out;
   }

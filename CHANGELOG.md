@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### 修复
+
+- **开发会话弹窗未引导授权网络观测**：工具栏弹窗在未授权时只显示「网络观测未授权（仅 DOM 观测）」却不说明如何授予；现在弹窗、页顶横幅与选项页「开发会话」面板都会给出可操作引导。
+  - **弹窗**：未授权时新增提示与「授权网络观测」按钮（仅在点击手势内调用 `permissions.request({ permissions: ['webRequest'] })`），说明权限用途、浏览器不再弹窗时到扩展管理页重新启用的路径（Firefox 在「权限」页打开开关、Chrome 可先「重置权限」），以及拒绝后仍可仅 DOM 观测；进行中的仅 DOM 会话提示停止后再授权。授权后记录待重载标记（`storage.session` 的 `devNetPendingReload`，扩展重载/浏览器重启自动清空），弹窗显示「网络观测已授权（需重新加载扩展生效）」与「重新加载扩展」按钮（`runtime.reload()`），生效前开始的会话会明确标注「已授权但未生效」，避免误以为正在采集网络请求。
+  - **状态与选项页**：`DevSessionManager.status()` 新增 `netPendingReload`（待重载标记，或后台启动时网络监听未注册）；选项页「开发会话」面板新增 `#devNetGuide`、`#devGrantNet`（授权）与 `#devReloadExt`（重载）并复用同一组引导/状态文案；`devNote` 保留授权结果且关键采集告警（配额写满/L2 失败）优先于授权提示。页顶横幅未授权文案补上「请在扩展弹窗授权」。
+  - **测试与文档**：`popup.test.js`/`options-dom.test.js` 补充授权引导、按钮点击链路、只申请 `webRequest` 与待重载状态护栏，`dev-session.test.js` 新增 `netPendingReload` 用例；扩展全量 351 项通过；`docs/user-guide.md` 同步授权/重载操作说明。
+
 ### 新增
 
 - **扩展商店提交自动化（Chrome Web Store / Firefox Add-ons，ADR-0029）**：`release.yml` 在 `publish` 之后新增 `publish-stores` job（`environment: store-publish`），审批后复用 Release 的扩展 zip/xpi 自动向两商店提交新版本。

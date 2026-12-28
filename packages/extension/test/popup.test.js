@@ -23,14 +23,31 @@ test('popup.html 的每个 id 都被 popup.js 用到', () => {
   assert.deepEqual(unused, [], `这些 id 没有任何引用：${unused.join(', ')}`);
 });
 
-test('权限申请只在用户手势（开始按钮点击）里发起，且只申请 webRequest', () => {
+test('权限申请只在用户手势（开始/授权按钮点击）里发起，且只申请 webRequest', () => {
   assert.match(js, /permissions\.request\(\{ permissions: \['webRequest'\] \}\)/, '必须申请 webRequest 可选权限');
   assert.ok(!/permissions\.request\([^)]*hosts/.test(js), '不得借机申请主机权限');
-  const startIdx = js.indexOf('function startSession');
-  const reqIdx = js.indexOf('permissions.request');
-  assert.ok(startIdx >= 0 && reqIdx > startIdx, 'permissions.request 必须在开始会话的点击处理链路里');
   assert.match(js, /\$\('popupStart'\)\.addEventListener\('click', startSession\)/, '开始按钮必须绑定 startSession');
+  assert.match(js, /\$\('popupGrantNet'\)\.addEventListener\('click', grantNetwork\)/, '授权按钮必须绑定点击处理器');
+  const reqIdx = js.indexOf('permissions.request');
+  assert.ok(reqIdx >= 0 && reqIdx < js.indexOf('async function init'), 'permissions.request 只能在用户动作函数里，不能在初始化/轮询里');
+  assert.match(js, /function startSession[\s\S]*?requestWebRequestPermission\(\)/, '开始会话要在点击链路里申请权限');
+  assert.match(js, /function grantNetwork[\s\S]*?requestWebRequestPermission\(\)/, '授权按钮要在点击链路里申请权限');
   assert.match(js, /popup_denied_dom/, '拒绝授权后必须以仅 DOM 会话继续并提示');
+});
+
+test('未授权/待重载时给出授权与重载引导，按钮齐全且走点击处理器', () => {
+  assert.match(html, /id="popupNetGuide"[^>]*hidden/, '提示默认隐藏，由状态渲染决定');
+  assert.match(html, /id="popupGrantNet"[^>]*data-i18n="net_grant"/, '弹窗要有「授权网络观测」按钮');
+  assert.match(html, /id="popupReloadExt"[^>]*data-i18n="net_reload"/, '弹窗要有「重新加载扩展」按钮');
+  assert.match(js, /net_guide_unauthorized/, '未授权时要说明如何授权');
+  assert.match(js, /net_guide_reload/, '已授权待重载时要说明如何生效');
+  assert.match(js, /net_guide_session\b/, '会话中未授权要引导停止后授权');
+  assert.match(js, /net_guide_session_ineffective/, '授权后尚未重载导致会话不生效要说明');
+  assert.match(js, /net_authorized_pending/, '待重载状态不能仍显示为已生效');
+  assert.match(js, /\$\('popupReloadExt'\)\.addEventListener\('click', reloadExtension\)/, '重载按钮要绑定点击处理器');
+  assert.match(js, /api\.runtime\.reload\(\)/, '重载按钮调用扩展重载 API');
+  assert.match(js, /DEV_NET_PENDING_KEY/, '授权后要记录待重载标记（storage.session，重载/重启清空）');
+  assert.match(js, /netPendingReload/, '弹窗要读取后台返回的待重载状态');
 });
 
 test('开始/停止走开发会话消息，且不直接操作页面或引擎', () => {

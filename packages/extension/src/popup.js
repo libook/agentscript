@@ -2,13 +2,13 @@
 // 并在用户手势内申请 `webRequest` 可选权限；未授权时仍可开启仅 DOM 观测的会话。
 // 只有用户可以在这里开启会话；Agent/CLI 不能触发本弹窗。
 import { I18n } from './i18n.js';
-import { DURATION_CHOICES_MS, DEFAULT_DURATION_MS } from './dev-session.js';
+import { DURATION_CHOICES_MS, DEFAULT_DURATION_MS, DEV_NET_PENDING_KEY } from './dev-session.js';
 
 const api = globalThis.browser ?? globalThis.chrome;
 const $ = (id) => document.getElementById(id);
 let i18n;
 const t = (key, subs) => i18n.t(key, subs);
-let status = { session: null, netAuthorized: false, frozen: null };
+let status = { session: null, netAuthorized: false, netPendingReload: false, capture: null, frozen: null };
 let activeTab = null;
 let durationMs = DEFAULT_DURATION_MS;
 let noticeKey = null;
@@ -29,6 +29,27 @@ async function loadMessages(lang) {
 
 function isWebUrl(url) {
   return typeof url === 'string' && /^https?:\/\//i.test(url);
+}
+
+// 授权后需要重载扩展/重启浏览器才生效：标记存 storage.session，重载/重启会清空它。
+async function rememberPendingReload(pending) {
+  try {
+    const area = api.storage?.session;
+    if (!area?.set || !area?.remove) return;
+    if (pending) await area.set({ [DEV_NET_PENDING_KEY]: true });
+    else await area.remove(DEV_NET_PENDING_KEY);
+  } catch {
+    // storage.session 不可用时仅保留本次弹窗内的提示
+  }
+}
+
+// 可选权限只能在用户手势里申请；拒绝不影响仅 DOM 会话。
+async function requestWebRequestPermission() {
+  try {
+    return !!(await api.permissions.request({ permissions: ['webRequest'] }));
+  } catch {
+    return false;
+  }
 }
 
 function fmtRemaining(ms) {
@@ -66,9 +87,36 @@ function render() {
       ? t('popup_frozen_state', { remaining: fmtRemaining(frozen.remainingMs) })
       : t('popup_state_idle'));
   const net = $('popupNet');
-  const authorized = session ? session.netAuthorized : status.netAuthorized === true;
-  net.textContent = authorized ? t('popup_net_authorized') : t('popup_net_unauthorized');
-  net.className = `net ${authorized ? 'on' : 'off'}`;
+  const authorized = session ? session.netAuthorized === true : status.netAuthorized === true;
+  const pendingReload = status.netAuthorized === true && status.netPendingReload === true;
+  const ineffective = !!session && session.netAuthorized === true && pendingReload;
+  let netKey = 'popup_net_unauthorized';
+  if (authorized) {
+    if (ineffective) netKey = 'net_authorized_ineffective';
+    else if (!session && pendingReload) netKey = 'net_authorized_pending';
+    else netKey = 'popup_net_authorized';
+  }
+  net.textContent = t(netKey);
+  net.className = `net ${authorized && !pendingReload ? 'on' : 'off'}`;
+
+  // 未授权 / 已授权待重载 / 会话中未生效：都把「为什么」和「怎么做」写在弹窗里。
+  let guideKey = null;
+  if (session) {
+    if (!session.netAuthorized) guideKey = 'net_guide_session';
+    else if (pendingReload) guideKey = 'net_guide_session_ineffective';
+  } else if (!frozen) {
+    if (!status.netAuthorized) guideKey = 'net_guide_unauthorized';
+    else if (pendingReload && noticeKey !== 'popup_granted_reload') guideKey = 'net_guide_reload';
+  }
+  const guideEl = $('popupNetGuide');
+  guideEl.hidden = !guideKey;
+  guideEl.textContent = guideKey ? t(guideKey) : '';
+
+  const showGrant = !session && !frozen && !status.netAuthorized;
+  const showReload = !session && !frozen && status.netAuthorized && pendingReload;
+  $('popupNetActions').hidden = !showGrant && !showReload;
+  $('popupGrantNet').hidden = !showGrant;
+  $('popupReloadExt').hidden = !showReload;
 
   const capture = session ? status.capture : null;
   let notice = noticeKey;
@@ -99,6 +147,8 @@ function render() {
   $('popupFrozenClear').disabled = busy;
   $('popupL2').disabled = busy;
   $('popupOpenOptions').disabled = busy;
+  $('popupGrantNet').disabled = busy;
+  $('popupReloadExt').disabled = busy;
 }
 
 async function refresh() {
@@ -111,9 +161,11 @@ async function refresh() {
   try {
     const res = await api.runtime.sendMessage({ type: 'dev_status' });
     if (res && res.ok) {
+      const netAuthorized = res.netAuthorized === true;
       status = {
         session: res.session ?? null,
-        netAuthorized: res.netAuthorized === true,
+        netAuthorized,
+        netPendingReload: netAuthorized && (res.netPendingReload === true || res.capture?.network?.registered === false),
         capture: res.capture ?? null,
         frozen: res.frozen ?? null,
       };
@@ -132,13 +184,10 @@ async function startSession() {
   try {
     // 可选权限只能在用户手势里申请；拒绝不影响仅 DOM 会话。
     if (!status.netAuthorized) {
-      let granted = false;
-      try {
-        granted = !!(await api.permissions.request({ permissions: ['webRequest'] }));
-      } catch {
-        granted = false;
-      }
+      const granted = await requestWebRequestPermission();
       status.netAuthorized = granted;
+      status.netPendingReload = granted;
+      await rememberPendingReload(granted);
       noticeKey = granted ? 'popup_granted_reload' : 'popup_denied_dom';
     }
     const res = await api.runtime.sendMessage({
@@ -154,6 +203,38 @@ async function startSession() {
     noticeKey = 'dev_err_generic';
   } finally {
     busy = false;
+    render();
+  }
+}
+
+// 用户点「授权网络观测」：只在点击手势内申请 webRequest，不自动开始会话。
+async function grantNetwork() {
+  if (busy) return;
+  busy = true;
+  noticeKey = null;
+  render();
+  try {
+    const granted = await requestWebRequestPermission();
+    status.netAuthorized = granted;
+    status.netPendingReload = granted;
+    await rememberPendingReload(granted);
+    noticeKey = granted ? 'popup_granted_reload' : 'popup_denied_dom';
+    await refresh();
+  } catch {
+    noticeKey = 'dev_err_generic';
+  } finally {
+    busy = false;
+    render();
+  }
+}
+
+// 授权后必须重载扩展或重启浏览器，后台才会在新上下文里注册网络监听（ADR-0028）。
+function reloadExtension() {
+  if (busy) return;
+  try {
+    api.runtime.reload();
+  } catch {
+    noticeKey = 'dev_err_generic';
     render();
   }
 }
@@ -229,6 +310,8 @@ async function init() {
   $('popupStop').addEventListener('click', stopSession);
   $('popupDone').addEventListener('click', finishSession);
   $('popupFrozenClear').addEventListener('click', clearFrozen);
+  $('popupGrantNet').addEventListener('click', grantNetwork);
+  $('popupReloadExt').addEventListener('click', reloadExtension);
   $('popupOpenOptions').addEventListener('click', async () => {
     await api.runtime.openOptionsPage();
     window.close();

@@ -391,6 +391,16 @@ test('开发会话标签页：独立标签与面板、默认按钮禁用、面�
   assert.match(js, /frozen: res\.frozen \?\? null/, '面板状态要保存后台返回的冻结快照');
   assert.ok(!/dev_session_start/.test(js), '选项页不能开启开发会话（只有用户手势的弹窗能开启）');
   const devBlock = js.slice(js.indexOf('// ---------- 开发会话'), js.indexOf('// ---------- 启动 ----------'));
+  assert.match(html, /id="devNetGuide"/, '开发会话面板要有网络观测授权引导');
+  assert.match(html, /<button id="devGrantNet"[^>]*data-i18n="net_grant"/, '开发会话面板要有「授权网络观测」按钮');
+  assert.match(html, /<button id="devReloadExt"[^>]*data-i18n="net_reload"/, '开发会话面板要有「重新加载扩展」按钮');
+  assert.match(devBlock, /permissions\.request\(\{ permissions: \['webRequest'\] \}\)/, '按钮点击时申请 webRequest 可选权限');
+  assert.match(js, /\$\('devGrantNet'\)\.addEventListener\('click', grantDevNet\)/, '授权按钮必须绑定点击处理器');
+  assert.match(js, /\$\('devReloadExt'\)\.addEventListener\('click', reloadDevExtension\)/, '重载按钮必须绑定点击处理器');
+  assert.match(devBlock, /net_guide_unauthorized/, '未授权时面板要说明如何授权');
+  assert.match(devBlock, /net_guide_reload/, '已授权待重载时面板要说明如何生效');
+  assert.match(devBlock, /netPendingReload/, '面板要读取后台返回的待重载状态');
+  assert.match(js, /api\.runtime\.reload\(\)/, '重载按钮调用扩展重载 API');
   assert.ok(!/innerHTML/.test(devBlock), '状态面板渲染不得使用 innerHTML');
   assert.match(devBlock, /capture\.storageFailed/, '面板要显示存储写入失败提示');
   assert.match(devBlock, /dev_capture_storage_full/);

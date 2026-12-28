@@ -480,7 +480,10 @@ pre.code { background: var(--surface-2); padding: var(--space-3); overflow: auto
         <p id="devState"></p>
         <p id="devUrl" class="mono dev-url" hidden></p>
         <p id="devNet" class="hint"></p>
+        <p id="devNetGuide" class="hint" hidden></p>
         <div class="dev-actions">
+          <button id="devGrantNet" data-i18n="net_grant" hidden></button>
+          <button id="devReloadExt" data-i18n="net_reload" hidden></button>
           <button id="devDone" disabled aria-disabled="true" data-i18n="dev_done"></button>
           <button id="devStop" disabled aria-disabled="true" data-i18n="dev_stop"></button>
           <button id="devClear" class="danger" disabled aria-disabled="true" data-i18n="dev_clear"></button>

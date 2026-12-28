@@ -257,3 +257,14 @@ test('网络观测授权状态：已授权时标题与横幅不显示仅 DOM 提
   assert.equal(inj.args[0].netOff, '');
   assert.ok(env.calls.titles.some((x) => x.tabId === 7 && x.title.includes('net=true')));
 });
+
+test('授权待重载：storage.session 标记让 status 报 netPendingReload；清除标记或未授权时为 false', async () => {
+  const env = makeEnv({ tabs: { 7: { id: 7, url: 'https://a.test/' } }, permitted: true });
+  const mgr = env.make();
+  assert.equal((await mgr.status()).netPendingReload, false, '刚授权且无标记（已重载）时不再提示重载');
+  env.data.devNetPendingReload = true;
+  assert.equal((await mgr.status()).netPendingReload, true, '授权后未重载时 status 要报待重载');
+  const denied = makeEnv({ tabs: { 7: { id: 7, url: 'https://a.test/' } }, permitted: false });
+  denied.data.devNetPendingReload = true;
+  assert.equal((await denied.make().status()).netPendingReload, false, '未授权时不显示待重载');
+});
