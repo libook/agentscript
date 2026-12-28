@@ -77,3 +77,4 @@
   - **只读中转**：`query_capture` → `capture_result` 复用 `find`/`debug` 查询台账模式，不写 outbox/调用记录/宿主日志；宿主多执行器并行查询，`show`/`wait` 取命中者、错误按 `DEV_SESSION_ENDED` > `WAIT_TIMEOUT` > `DEV_SESSION_REQUIRED` 优先，`clear` 任一 `cleared=true` 即 true；执行器断开立即 `EXECUTOR_OFFLINE`，`CAPTURE_QUERY_TIMEOUT_MS=100000` 兜底超时；参数非法在 CLI 本地或 `/ipc/capture` 拒绝（`INVALID_PARAMS`）。Agent/CLI 仍然无法开启/冻结会话。
   - **遗留**：冻结快照只存在扩展会话内存（`storage.session`），TTL 5 分钟；单槽只保留最近一次交付；`capture` 的观测内容仍为不可信数据，按文档与 skill 规则按需选读。
 - 2026-12-27：**P2.5 文档与合规**：`SECURITY*.md` 增开发会话边界/权限/非安全保证；`PRIVACY*.md` 信息安全章节补尽力脱敏与非完整抓包声明；`docs/user-guide.md` 增脱敏与安全边界及按钮/已知边界说明；`docs/agents/store-listings.md` 中英文商店文案增功能条目、可选 `webRequest` 权限说明与开发会话边界；README 与 skill 同步。文档明确：开发会话是限时只读排障旁路、不是安全边界/防检测/完整抓包承诺，L2 与横幅可被页面检测或移除，脱敏为尽力而为，冻结快照最多 5 分钟且观测只留 `storage.session`。
+- 2026-12-28：本记录中「单标签 + 同源过滤」「冻结快照单槽 + TTL 5 分钟」「响应体只留形状摘要」三项决定已由 ADR-0030（多标签观测与冻结快照队列）修订；其余边界仍沿用本记录。
