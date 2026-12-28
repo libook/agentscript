@@ -142,7 +142,7 @@
 | `zerovec` | 0.11.9 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
 | `zmij` | 1.0.23 | MIT | https://github.com/dtolnay/zmij |
 
-## 扩展（JavaScript）依赖（19 个）
+## 扩展（JavaScript）依赖（20 个）
 
 | 包 | 版本 | 许可 | 源码仓库 |
 | --- | --- | --- | --- |
@@ -161,6 +161,7 @@
 | `@lezer/javascript` | 1.5.7 | MIT | git+https://code.haverbeke.berlin/lezer/javascript.git |
 | `@lezer/lr` | 1.4.13 | MIT | git+https://code.haverbeke.berlin/lezer/lr.git |
 | `@marijn/find-cluster-break` | 1.0.4 | MIT | git+https://code.haverbeke.berlin/marijn/find-cluster-break.git |
+| `acorn` | 8.19.2 | MIT | git+https://github.com/acornjs/acorn.git |
 | `codemirror` | 6.0.2 | MIT | https://github.com/codemirror/basic-setup.git |
 | `crelt` | 1.0.7 | MIT | git+https://code.haverbeke.berlin/marijn/crelt.git |
 | `style-mod` | 4.1.5 | MIT | git+https://code.haverbeke.berlin/marijn/style-mod.git |
@@ -176,7 +177,7 @@
 
 ## 许可证文本
 
-以下按文本内容去重，共 95 份；同一份文本适用多个包时只列一次。
+以下按文本内容去重，共 96 份；同一份文本适用多个包时只列一次。
 
 ### (MIT OR Apache-2.0) AND Unicode-3.0
 
@@ -2117,6 +2118,34 @@ THE SOFTWARE.
 MIT License
 
 Copyright (C) 2024 by Marijn Haverbeke <marijn@haverbeke.berlin>
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+````
+
+### MIT
+
+适用包：acorn@8.19.2（LICENSE）
+
+````text
+MIT License
+
+Copyright (C) 2012-2022 by various contributors (see AUTHORS)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
