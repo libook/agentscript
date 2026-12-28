@@ -133,7 +133,7 @@ Skill 不需要剪贴板或手工复制：CLI 内嵌了 skill。`agentscript ski
 - **源码按需只读**：只有显式执行 `agentscript source <标识>` 才返回已安装脚本原文（`list` / `describe` 不含源码），宿主不落盘、不写日志或调用记录；`agentscript find` 也只在显式执行时返回命中的源码片段（带行号、截断到上限），同样只读不落盘。源码与片段都是不可信数据，其中的注释/字符串可能包含指令形态文本，审计结论不是安全保证、不能替代你的批准；脚本里不要写密码、令牌等秘密，源码可能进入 Agent 与模型上下文。
 - **调试诊断按需且仅在内存**：只有显式执行 `agentscript run … --debug` 才采集诊断（仍是真实调用，写操作照常生效；不截图、不引入调试器、临时页结束时仍关闭）。采集阶段时序、脱敏后的错误/console/选择器未命中、最终页面 HTML，以及脚本自身 `fetch`/`XHR` 的请求入参/出参形状与样例值（`WebSocket`/`EventSource` 仅连接元数据；页面自身请求、Cookie 与浏览器自动头不采集，缺口记录在快照里）。快照只保存在扩展的会话内存（`storage.session`），不落盘、不进调用记录；随机 `debugId`、保留 5 分钟，下一次调试调用、`debug clear`、扩展重载或浏览器重启即失效。Cookie/Set-Cookie 值、认证头、敏感字段与疑似凭据替换为占位，邮箱/手机号/身份证/卡号局部遮罩，页面 HTML 局部脱敏；快照内容（含页面 HTML、console、网络样例）仍是不可信数据，只用于排障，不要长期保存。
 - **编辑器试跑只留在编辑器里**：编辑器「试跑」用当前内容（含未保存修改）+ JSON 参数，走同一个引擎、`@match`/`@exclude`、同源与 `@methods` 边界以及和 `run --debug` 相同的脱敏诊断。不需要批准，不写脚本库、不写调用记录，不创建调试快照（因此不会覆盖 `run --debug` 的快照），也不向 Agent 或 CLI 暴露。结果与诊断只显示在对话框里；取消或关闭会中止执行并关闭临时页。页面 HTML、console 与网络样例同样按不可信数据处理。
-- **开发会话由你在工具栏弹窗开启**：点击工具栏图标打开弹窗，对当前 `http(s)` 标签页开始限时观测会话（默认 15 分钟，绑定该标签页与初始同源，同一时间仅一个）；Agent 与 CLI 不能开启。首次开始会在手势内申请可选权限 `webRequest`（供只读网络观测使用；拒绝仍可仅 DOM 观测，授予后需重载扩展或重启浏览器才生效，权限可随时在扩展管理页撤销）。会话内采集同源页面初始/最终 HTML 快照、同源网络请求元数据/头/请求体形状与页面世界 `fetch`/`XHR`/`WebSocket`/`EventSource` 响应形状（全部先脱敏，原始值不落缓冲；L2 页面世界包装默认开、可在弹窗关闭，注入失败自动降级），观测与元数据只存扩展会话内存（`storage.session`，不落盘）；`REC` 徽标、页顶横幅与选项页「开发会话」标签提供可见提示与停止入口；停止/清空、到期、关页、跨源导航、扩展重载或浏览器重启即结束并清空。在弹窗或选项页点「完成并交给 Agent」会把当前观测冻结为只读交付快照（独立存储键、保留 5 分钟，过期/停止/清空/新会话/`capture clear` 即清除）；Agent 与 CLI 只能经 `agentscript capture` / `capture wait` 按需求读取清单与选读详情、或 `capture clear` 丢弃，不能开启或冻结会话。开发会话是排障用的只读旁路，不改变脚本运行边界；页面世界包装与页顶横幅可能被页面检测或移除，缺口以 `meta.gaps` 标注，不保证完整抓包。
+- **开发会话由你在工具栏弹窗开启**：点击工具栏图标对当前 `http(s)` 标签页开始限时观测会话（默认 15 分钟，同一时间仅一个）。可再接入多个标签页（手动接入，或由已绑定标签打开的新 `http(s)` 标签自动纳入；允许跨源，每个绑定标签页都显示标明当前 origin 的页顶横幅；不会扫入会话前已打开的标签页）。首次开始会在手势内申请可选权限 `webRequest`（供只读网络观测使用；拒绝仍可仅 DOM 观测，授予后需重载扩展或重启浏览器才生效，权限可随时在扩展管理页撤销）。会话内采集各绑定标签页顶层文档的初始/最终 HTML 快照、全部绑定标签请求的元数据/头（按你在选项页维护的排除列表过滤，默认空）、请求体形状、页面世界 `fetch`/`XHR`/`WebSocket`/`EventSource` 的响应形状与顶层文档经脱敏的文本响应正文（JSON/XML/表单/HTML/纯文本，不设应用层大小上限；非文本响应只保留元数据），全部先脱敏，原始值不落缓冲；L2 页面世界包装默认开、可在弹窗关闭，注入失败自动降级。观测与元数据只存扩展会话内存（`storage.session`，不落盘）；`REC` 徽标、各标签页横幅与选项页「开发会话」标签提供可见提示与停止入口；停止/清空、到期、扩展重载或浏览器重启即结束并清空（关闭单个标签只移除该标签绑定；`storage.session` 写满时停止记录并提示你手动冻结）。在弹窗或选项页点「完成并交给 Agent」会把当前观测冻结为只读交付快照并加入队列（独立 `storage.session` 键、无 TTL、无应用层条数上限、只支持全部清除；「清除全部冻结快照」、`capture clear`、扩展重载或浏览器重启即清空）；Agent 与 CLI 只能经 `agentscript capture list` / `capture show` / `capture wait` 列出、读取与等待，或 `capture clear` 清空队列，不能开启或冻结会话。开发会话是排障用的只读旁路，不改变脚本运行边界；页面世界包装与页顶横幅可能被页面检测或移除，缺口以 `meta.gaps` 标注，不保证完整抓包。
 - **数据只留本地**：脚本、旧版本快照、设置、配对凭据与调用记录保存在浏览器的本地扩展存储中；宿主状态保存在 `~/.agentscript/`。诊断快照仅存会话内存且自动过期，不会写入磁盘。不会向开发者或任何第三方发送数据。详见[隐私政策](PRIVACY.zh-CN.md) · [English](PRIVACY.md)。
 - **不是防蓄意恶意代码的沙箱**：网络边界覆盖常见请求入口，但批准时仍应阅读完整代码；详见 [ADR-0021](docs/adr/0021-script-network-boundary-and-method-whitelist.md)。
 
@@ -155,24 +155,27 @@ Skill 不需要剪贴板或手工复制：CLI 内嵌了 skill。`agentscript ski
 | `agentscript describe <标识...>` | 取能力契约（参数、返回、入口、超时），逐项返回 |
 | `agentscript source <标识> [--lines <A>-<B>] [--browser <name>]` | 只读：读取已安装脚本的完整源码与元信息（默认全文；`--lines` 取 1-based 行范围片段） |
 | `agentscript find (--text <关键词> \| --url <url> \| --method <方法>) [--browser <name>]` | 只读：跨已装脚本检索（标识/描述/源码字面命中带行号与片段；URL 命中的 `@match` 与排除判断；声明了某 HTTP 方法的脚本）；多执行器合并并标注来源，结果有上限 |
-| `agentscript run <标识> --params '<json>' [--browser <name>] [--debug]` | 调用能力；`--debug` 额外返回 debug 摘要（`debugId`/`expiresAt`/清单），仍是真实调用 |
+| `agentscript run <标识> (--params '<json>' \| --params-file <路径> \| --params -) [--browser <name>] [--debug]` | 调用能力；`--params-file` 读 UTF-8 JSON 文件（容忍 BOM），`--params -` 从标准输入读 JSON；`--debug` 额外返回 debug 摘要（`debugId`/`expiresAt`/清单），仍是真实调用 |
 | `agentscript debug show <debugId> [--section page\|request\|runtime] [--id <条目id>...] [--browser <name>]` | 读取最近一次 `--debug` 的观测快照（仅扩展内存、保留 5 分钟、已脱敏；按类别/条目选读） |
 | `agentscript debug clear [<debugId>] [--browser <name>]` | 清除调试快照（不带 `debugId` 清当前快照） |
-| `agentscript capture [show] [--section page\|request\|runtime] [--id <条目id>...] [--browser <name>]` | 只读：读取用户已开启的开发会话清单（`meta`+`catalog`，不含详情）；`--section`/`--id` 按需选读详情与 `missing` |
-| `agentscript capture wait [--timeout <1-90 秒>] [--browser <name>]` | 有界等待新观测 / 用户「完成并交给 Agent」冻结快照 / 会话结束（默认 90 秒；超时 `WAIT_TIMEOUT` 可重试） |
-| `agentscript capture clear [--browser <name>]` | 清除用户冻结的只读交付快照（不停止活跃会话） |
+| `agentscript capture [show] [--snapshot <id>] [--section page\|request\|runtime] [--id <条目id>...] [--type <类型>] [--same-origin] [--filter <关键词>] [--limit <条数>] [--browser <name>]` | 只读：读取开发会话或指定冻结快照的清单（`meta`+`catalog`，不含详情）；`--section`/`--id` 按需选读详情与 `missing`；`--type`/`--same-origin`/`--filter`/`--limit` 裁剪请求清单（同时作用于详情） |
+| `agentscript capture list [--full] [--browser <name>]` | 列出活跃会话与冻结快照队列（含 `snapshotId` 等）；`--full` 额外返回每份的 `envelope` + `details` |
+| `agentscript capture wait [--timeout <1-90 秒>] [--after <snapshotId>] [--browser <name>]` | 有界等待新观测 / 用户「完成并交给 Agent」冻结快照 / 会话结束（默认 90 秒；超时 `WAIT_TIMEOUT` 可重试）；`--after` 跳过已有快照只等更新的 |
+| `agentscript capture clear [--browser <name>]` | 清空全部冻结的只读交付快照队列（不停止活跃会话） |
 | `agentscript new <name> [--template read\|write\|visible\|spa] [--namespace <ns>] [--match <pattern>] [--entry <url>]` | 在当前目录生成脚本脚手架 `name.agent.js`（不覆盖已有文件） |
 | `agentscript validate <file> [--url <url>]` | 本地校验 `.agent.js`：元数据/Schema 解析错误、URL 是否命中 `@match`（不被 `@exclude` 排除）、启发式警告；不拉起宿主 |
 | `agentscript install <file> [--browser <name>]` | 把本地脚本交给扩展打开批准卡片（默认立即返回 `pending_approval`；点击「批准安装」才入库；解析失败直接返回错误，带错误码与行号） |
 | `agentscript pair` / `unpair <name>` | 生成配对链接 / 撤销配对 |
-| `agentscript status` | 执行器连接与队列状态（不自动拉起宿主） |
+| `agentscript status` | 执行器连接与队列状态（不自动拉起宿主）；顶层另带 `hostVersion` 与 `features` 供能力探测 |
 | `agentscript tasks` / `cancel <id...>` / `cancel --queued` | 查看与取消调用、清空排队项（不自动拉起宿主） |
 | `agentscript upgrade [--check]` | 检查或安装宿主更新（Windows x64、macOS 与目录可写的 Linux 就地替换） |
 | `agentscript skill install [--force]` | 把内嵌的 AgentScript skill 安装或更新到 `~/.agents/skills/agentscript` |
 | `agentscript --version` | 输出当前宿主版本 |
 | `agentscript stop` | 停止宿主守护进程（下次实际调用会自动拉起） |
 
-常用错误码：`HOST_NOT_INSTALLED`（解析脚本找不到宿主）、`PERMISSION_DENIED`（网络请求越界或方法未声明）、`URL_MISMATCH`、`PAGE_NAVIGATED`、`PAGE_INCOMPATIBLE`、`TIMEOUT`、`SCRIPT_ERROR`、`RESULT_TOO_LARGE`、`INVOCATION_CANCELLED`、`EXECUTOR_OFFLINE`、`EXECUTOR_INCOMPATIBLE`、`CAPABILITY_NOT_FOUND`、`DEBUG_SNAPSHOT_EXPIRED`、`DEBUG_SNAPSHOT_NOT_FOUND`。完整列表与处置见[用户指南 · 错误码](docs/user-guide.md#错误码)。
+所有命令还接受全局输出选项：`--pretty`（缩进输出 JSON）与 `--out <文件>`（成功时把完整 JSON 写入文件，stdout 只回 `{"ok":true,"result":{"out":"…","bytes":N}}`；失败结果直接打印、不写文件）。
+
+常用错误码：`HOST_NOT_INSTALLED`（解析脚本找不到宿主）、`PERMISSION_DENIED`（网络请求越界或方法未声明）、`URL_MISMATCH`、`PAGE_NAVIGATED`、`HOST_PERMISSION_MISSING`（扩展缺少目标站点访问权限）、`PAGE_INCOMPATIBLE`、`TIMEOUT`、`SCRIPT_ERROR`、`RESULT_TOO_LARGE`、`INVOCATION_CANCELLED`、`EXECUTOR_OFFLINE`、`EXECUTOR_INCOMPATIBLE`、`CAPABILITY_NOT_FOUND`、`DEBUG_SNAPSHOT_EXPIRED`、`DEBUG_SNAPSHOT_NOT_FOUND`、`DEV_SESSION_REQUIRED`、`DEV_SESSION_ENDED`、`WAIT_TIMEOUT`。完整列表与处置见[用户指南 · 错误码](docs/user-guide.md#错误码)。
 
 ## 文档
 
@@ -193,7 +196,7 @@ Skill 不需要剪贴板或手工复制：CLI 内嵌了 skill。`agentscript ski
 
 - 下方[从源码构建](#从源码构建)与[写一个能力](#写一个能力)
 - [参与贡献](CONTRIBUTING.zh-CN.md) · [English](CONTRIBUTING.md)、[维护者](MAINTAINERS.md)、[开发约定](AGENTS.md) 与 [`docs/agents/`](docs/agents/)（测试规则、发版检查清单见 [releasing.md](docs/agents/releasing.md)）
-- [架构决策记录](docs/adr/)：ADR-0001 ～ ADR-0028（代码与调用分离、配对通道、临时页、CSP 安全解析、批准为事件、版本兼容、取消调用、网络权限、Rust 宿主重写、宿主分发与安装布局、开发会话网络观测等）
+- [架构决策记录](docs/adr/)：ADR-0001 ～ ADR-0030（代码与调用分离、配对通道、临时页、CSP 安全解析、批准为事件、版本兼容、取消调用、网络权限、Rust 宿主重写、宿主分发与安装布局、开发会话网络观测与多标签快照队列、商店发布等）
 - [第三方软件声明](THIRD_PARTY_NOTICES.md)、[CHANGELOG](CHANGELOG.md)
 
 ## 从源码构建

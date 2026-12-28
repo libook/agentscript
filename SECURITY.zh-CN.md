@@ -28,9 +28,10 @@ AgentScript 的威胁模型、信任边界与已知限制以 `README.zh-CN.md`�
 - Agent 调用通道只传能力标识与 JSON 参数；`list`/`describe` 不暴露 `@match`/`@exclude`/`@methods`。
 - 站点匹配、方法白名单、同源网络边界与一次性临时页由平台强制。
 - 宿主仅监听本机回环地址，配对链接与本地 IPC 使用随机令牌。
-- 开发会话观测是只读旁路：只能由你在工具栏弹窗开启并「完成并交给 Agent」冻结，Agent/CLI 只能用 `agentscript capture` / `capture wait` / `capture clear` 读取、等待或清除，不改变 `@match`、`@methods`、同源请求、临时页与批准模型等脚本运行时边界。
-- 网络观测使用可选权限 `webRequest`，只在弹窗点击「开始」的用户手势内申请；拒绝仍可开启仅页面快照的会话。监听器非阻塞、只读，在回调内按绑定标签页与初始同源过滤并即时脱敏，不拦截、不阻塞、不修改请求。
-- 页面世界采集（L2）在绑定页面的 MAIN world 只读包装 `fetch` / `XMLHttpRequest` / `WebSocket` / `EventSource`（默认开启，可在弹窗关闭）。页面可以检测、覆盖或移除包装，页顶横幅也可能被移除或无法注入。开发会话是排障辅助，不是防检测机制、完整抓包工具或安全边界；严格 CSP、Worker/Service Worker、跨域不透明响应、页面自身流量、流式响应、注入前请求等缺口记在 `meta.gaps`。
-- 开发会话观测与会话元数据只存在扩展的 `storage.session` 内存（不落盘、不写日志；除本机宿主读取外不发送到任何地方）；冻结交付快照最多保留 5 分钟，到期、停止/清空、开始新会话、`capture clear`、扩展重载或浏览器重启即清除。脱敏是尽力而为：快照、页面 HTML 与请求样例仍属于不可信数据（见 `docs/adr/0028-dev-session-network-observation.md`）。
+- 开发会话观测是只读旁路：只能由你在工具栏弹窗开启、纳入标签并「完成并交给 Agent」冻结，Agent/CLI 只能用 `agentscript capture` / `capture list` / `capture show` / `capture wait` / `capture clear` 读取、等待或清除，不改变 `@match`、`@methods`、同源请求、临时页与批准模型等脚本运行时边界。冻结快照是 `storage.session` 中的队列，无 TTL、无应用层条数上限，只支持全部清除。
+- 会话可跨多个用户主动纳入的标签页与不同源（用户手动接入，或已绑定标签打开的新 `http(s)` 标签自动纳入；不会扫入会话前已打开的标签）。每个绑定标签页显示页顶横幅；选项页维护的排除列表（默认空）命中的主机/URL 完全不记录（请求、响应与页面快照都跳过）。
+- 网络观测使用可选权限 `webRequest`，只在弹窗点击「开始」的用户手势内申请；拒绝仍可开启仅页面快照的会话。监听器非阻塞、只读，在回调内按绑定标签页与排除列表过滤并即时脱敏，不拦截、不阻塞、不修改请求。
+- 页面世界采集（L2）在绑定页面的 MAIN world 只读包装 `fetch` / `XMLHttpRequest` / `WebSocket` / `EventSource`（默认开启，可在弹窗关闭），一次性随机令牌保存在闭包而非页面可读的全局对象上。页面可以检测、覆盖或移除包装，页顶横幅也可能被移除或无法注入。顶层文档的文本类响应体（JSON/XML/表单/HTML/文本）经脱敏后记录、不设应用层大小上限（受浏览器 `storage.session` 配额约束；写满时停止记录并提示用户，不自动冻结）。开发会话是排障辅助，不是防检测机制、完整抓包工具或安全边界；严格 CSP、iframe/Worker/Service Worker、不透明与流式响应、注入前请求、L2 注入失败等缺口记在 `meta.gaps`。
+- 开发会话观测与会话元数据只存在扩展的 `storage.session` 内存（不落盘、不写日志；除本机宿主读取外不发送到任何地方）；冻结队列保留到用户全部清除、`capture clear`、扩展重载或浏览器重启为止。脱敏是尽力而为：快照、页面 HTML、请求样例与响应文本仍属于不可信数据（见 `docs/adr/0028-dev-session-network-observation.md` 与 `docs/adr/0030-dev-session-multi-tab-and-snapshot-queue.md`）。
 
 宿主安装包尚未代码签名（见 `docs/adr/0026-host-install-layout-and-install-upgrade.md`），系统信任提示不属于漏洞；但如果你发现发布资产、校验和或下载链路可被替换，请按上面的入口报告。

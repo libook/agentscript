@@ -36,7 +36,7 @@ AgentScript 采用「先审阅、再授权、可撤销」的方式：你安装�
 • 边界由扩展强制执行：每个脚本必须声明可访问的站点（@match / @exclude）和允许的 HTTP 方法（@methods）；脚本自身的网络请求只能指向当前页同源，跨域或未声明的方法会在发出前被拒绝。
 • 一次调用，一个临时页：每次调用打开临时标签页执行并在结束后关闭，脚本之间不共享状态，也不会一直占着你的窗口。
 • 本地运行，隐私优先：扩展只连接你电脑上 127.0.0.1 的 AgentScript 宿主（CLI / 守护进程）；没有开发者后端，没有统计或遥测，没有远程代码。脚本、设置、配对凭据和调用记录保存在浏览器的本地扩展存储中。
-• 开发会话排障：遇到脚本在真实页面上的行为问题时，可从工具栏弹窗开启限时的只读开发会话，采集同源页面快照与请求/响应结构（先脱敏，只留在扩展会话内存）；点「完成并交给 Agent」可冻结一份最多 5 分钟的只读快照，供本机 Agent 按需选读清单与条目，也可随时停止或清除。
+• 开发会话排障：遇到脚本在真实页面上的行为问题时，可从工具栏弹窗开启限时的只读开发会话，可接入多个标签页（不限同源，每个绑定标签页显示页顶横幅，排除列表命中的地址不记录），采集各绑定标签页的页面快照、请求元数据/头、请求与响应结构及脱敏后的文本响应正文（先脱敏，只留在扩展会话内存；空间写满时停止记录并提示你手动冻结）；点「完成并交给 Agent」可冻结一份只读快照加入队列（无过期时间、只支持全部清除），供本机 Agent 用 `capture list` / `capture show` 按需选读清单与条目，也可随时停止或清除。
 • 开源透明：MIT 许可证，源码、安全策略、隐私政策和完整文档都在 GitHub。
 
 ■ 典型使用场景
@@ -79,8 +79,8 @@ agentscript run <能力标识> --params '{"key":"value"}'
 • 系统要求：Chrome 或 Edge 135 及以上；Firefox 136 及以上（通过 Firefox Add-ons 安装）。本地宿主支持 Windows x64、macOS Apple Silicon 与 Linux x64/arm64（GNU 与 musl）。
 • 版本匹配：扩展与宿主的主/次版本必须一致（例如同为 0.7.x）。版本不匹配时扩展会提示，更新任意一端即可，无需重新配对。
 • 用户脚本开关：Chrome / Edge 138 及以上版本需要在扩展详情页开启「允许用户脚本」（Allow User Scripts）；扩展选项页会提示当前状态。
-• 权限用途：为了在你批准的站点上运行脚本，扩展需要访问网页的权限（<all_urls>）、标签页、存储等权限；它不会在后台随意浏览你未批准的页面。可选权限 webRequest 仅在你点击弹窗「开始」开启开发会话时申请，用于只读网络观测（读取同源请求元数据、头与请求体形状，不拦截或修改请求）；拒绝仍可开启仅页面快照的会话，权限可随时在扩展管理页撤销。权限用途详见隐私政策与源码。
-• 开发会话边界：开发会话是限时只读的排障旁路，不改变脚本的站点/方法/同源/临时页边界；页面世界包装与页顶横幅可能被页面检测或移除，只采集部分请求的响应形状，缺口会在清单标注，不保证完整抓包；观测只留会话内存，冻结快照最多保留 5 分钟。
+• 权限用途：为了在你批准的站点上运行脚本，扩展需要访问网页的权限（<all_urls>）、标签页、存储等权限；它不会在后台随意浏览你未批准的页面。可选权限 webRequest 仅在你点击弹窗「开始」开启开发会话时申请，用于只读网络观测（读取绑定标签页所有请求的元数据、头、请求体形状与脱敏文本响应正文，不拦截或修改请求）；拒绝仍可开启仅页面快照的会话，权限可随时在扩展管理页撤销。权限用途详见隐私政策与源码。
+• 开发会话边界：开发会话是限时只读的排障旁路，不改变脚本的站点/方法/同源/临时页边界；可接入多个标签页（跨源）并显示页顶横幅，页面世界包装与页顶横幅可能被页面检测或移除，文本响应只采顶层文档、iframe/Worker/Service Worker 只记元数据，缺口会在清单标注，不保证完整抓包；观测与冻结快照队列只留会话内存（无 TTL、只支持全部清除，扩展重载/浏览器重启即清空）。
 • 安全边界：AgentScript 的隔离与同源网络边界用于约束脚本行为，不能防御蓄意恶意代码；批准前请阅读完整代码，只安装你信任的来源。
 • 不提供云端 AI：本扩展不连接任何云端大模型，也不包含 AI 服务；你的 Agent 由你自己选择并运行。
 
@@ -106,7 +106,7 @@ AgentScript uses a review-first workflow: you install or write small .agent.js s
 • Boundaries are enforced by the extension: Every script must declare the sites it may touch (@match / @exclude) and the HTTP methods it may use (@methods). Requests made by a script are limited to the current page's origin; cross-origin requests and undeclared methods are rejected before they are sent.
 • One call, one disposable tab: Each call runs in a fresh temporary tab and closes when done. Scripts share no state and do not keep occupying your window.
 • Local and private: The extension only connects to the AgentScript host (CLI / daemon) on 127.0.0.1 on your computer. No developer backend, no analytics or telemetry, no remote code. Scripts, settings, pairing credentials and the invocation log stay in local extension storage.
-• Dev-session troubleshooting: When a script misbehaves on a real page, start a time-limited read-only dev session from the toolbar popup to capture same-origin page snapshots and request/response shapes (redacted first, kept only in extension session memory). Click "Finish & hand off to Agent" to freeze a read-only snapshot for up to 5 minutes so your local agent can read the catalog and selected entries on demand; you can stop or clear it at any time.
+• Dev-session troubleshooting: When a script misbehaves on a real page, start a time-limited read-only dev session from the toolbar popup; you can bind multiple tabs across origins (each bound tab shows a page-top banner, and your exclusion list skips matching hosts/URLs). It captures page snapshots, request metadata/headers, request/response shapes and redacted text response bodies of top-level documents (redacted first, kept only in extension session memory; when storage is full, recording stops and you are prompted to freeze manually). Click "Finish & hand off to Agent" to freeze a read-only snapshot into a queue with no expiry and clear-all-only controls, so your local agent can list and read entries on demand with `capture list` / `capture show`; you can stop or clear it at any time.
 • Open source: MIT licensed. Source code, security policy, privacy policy and full documentation are on GitHub.
 
 ■ What you can do with it
@@ -149,8 +149,8 @@ Every command outputs JSON, and calls carry only a capability id and parameters.
 • Requirements: Chrome or Edge 135+; Firefox 136+ (via Firefox Add-ons). The local host supports Windows x64, macOS Apple Silicon and Linux x64/arm64 (GNU and musl).
 • Matching versions: The extension and host must share the same major and minor version (for example, both 0.7.x). If they do not match, the extension tells you; update either side — no re-pairing needed.
 • User Scripts switch: On Chrome / Edge 138+, enable "Allow User Scripts" on the extension details page before first use; the options page shows whether it is enabled.
-• Permissions: To run approved scripts on the sites you allow, the extension requests access to web pages (<all_urls>), tabs, storage and related permissions. It does not browse pages you have not approved in the background. The optional webRequest permission is requested only when you click "Start" in the popup to open a dev session for read-only network observation (request metadata, headers and request-body shapes of same-origin requests; it never blocks or modifies requests); denying it still allows a page-snapshot-only session, and you can revoke it at any time on the extension management page. See the privacy policy and source for details.
-• Dev-session boundaries: A dev session is a time-limited read-only troubleshooting side channel; it does not change the script's site/method/same-origin/disposable-tab boundaries. Page-world wrappers and the page-top banner may be detected or removed by the page, response shapes are only available for some requests, and gaps are marked in the catalog — it is not a complete packet capture. Observations stay in session memory and frozen snapshots last at most 5 minutes.
+• Permissions: To run approved scripts on the sites you allow, the extension requests access to web pages (<all_urls>), tabs, storage and related permissions. It does not browse pages you have not approved in the background. The optional webRequest permission is requested only when you click "Start" in the popup to open a dev session for read-only network observation (request metadata, headers, request-body shapes and redacted text response bodies of bound-tab requests; it never blocks or modifies requests); denying it still allows a page-snapshot-only session, and you can revoke it at any time on the extension management page. See the privacy policy and source for details.
+• Dev-session boundaries: A dev session is a time-limited read-only troubleshooting side channel; it does not change the script's site/method/same-origin/disposable-tab boundaries. You can bind multiple tabs across origins and each shows a page-top banner; page-world wrappers and the banner may be detected or removed by the page, text responses are collected for top-level documents only (iframes/Workers/Service Workers keep metadata only), and gaps are marked in the catalog — it is not a complete packet capture. Observations and the frozen snapshot queue stay in session memory (no TTL, clear-all only, cleared by extension reload or browser restart).
 • Security boundary: AgentScript's isolation and same-origin network boundary constrain script behavior; they do not defend against deliberately malicious code. Read the full code before approving and only install scripts from sources you trust.
 • No cloud AI: This extension does not connect to any cloud LLM and is not an AI service itself. You choose and run your own agent.
 
