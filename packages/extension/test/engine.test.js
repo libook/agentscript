@@ -19,7 +19,7 @@ async (params) => ({ id: params.id, title: document.title });
 
 // mock browser API：可编程的 tabs / userScripts / webNavigation
 // blankReads：前 N 次 tabs.get 返回 about:blank + complete，模拟"导航尚未提交"的竞态窗口。
-function mockApi({ finalUrl, executeImpl, loadStatus = 'complete', blankReads = 0 } = {}) {
+function mockApi({ finalUrl, executeImpl, loadStatus = 'complete', blankReads = 0, hostPermission = false } = {}) {
   const calls = { created: [], removed: [], executed: [] };
   let nextId = 1;
   const tabs = new Map();
@@ -76,6 +76,9 @@ function mockApi({ finalUrl, executeImpl, loadStatus = 'complete', blankReads = 
         addListener(f) { removedListeners.add(f); },
         removeListener(f) { removedListeners.delete(f); },
       },
+    },
+    permissions: {
+      async contains() { return hostPermission; },
     },
     userScripts: {
       async execute(injection) {
@@ -206,6 +209,37 @@ test('脚本抛错 → SCRIPT_ERROR，仍关页', async (t) => {
   await engine.handleInvoke({ id: 'inv4', name: 'get-item', params: { id: 'a1' } });
   assert.equal(channel.sent[0].code, 'SCRIPT_ERROR');
   assert.deepEqual(api.calls.removed, [1]);
+});
+
+// Firefox：userScripts.execute 缺站点权限与执行瞬间导航共用同一文案（Bug 2047009），查权限区分。
+test('缺少主机权限 → HOST_PERMISSION_MISSING，message 带站点与恢复路径', async (t) => {
+  const { api, channel, engine } = await setup(t, {
+    executeImpl: async () => [{ error: 'Missing host permission for the tab' }],
+  });
+  await engine.handleInvoke({ id: 'invHostPerm', name: 'get-item', params: { id: 'a1' } });
+  assert.equal(channel.sent[0].code, 'HOST_PERMISSION_MISSING', JSON.stringify(channel.sent[0]));
+  assert.match(channel.sent[0].message, /https:\/\/example\.com/);
+  assert.match(channel.sent[0].message, /Missing host permission for the tab/);
+  assert.deepEqual(api.calls.removed, [1]);
+});
+
+test('仍持有主机权限时的同文案错误 → PAGE_NAVIGATED（执行瞬间导航，可重试）', async (t) => {
+  const { channel, engine } = await setup(t, {
+    hostPermission: true,
+    executeImpl: async () => [{ error: 'Missing host permission for the tab' }],
+  });
+  await engine.handleInvoke({ id: 'invTransient', name: 'get-item', params: { id: 'a1' } });
+  assert.equal(channel.sent[0].code, 'PAGE_NAVIGATED', JSON.stringify(channel.sent[0]));
+  assert.match(channel.sent[0].message, /导航/);
+});
+
+test('Firefox Xray 下迭代器不可迭代 → SCRIPT_ERROR 并附已知差异提示', async (t) => {
+  const { channel, engine } = await setup(t, {
+    executeImpl: async () => [{ error: "params.searchParams.entries is not iterable" }],
+  });
+  await engine.handleInvoke({ id: 'invXray', name: 'get-item', params: { id: 'a1' } });
+  assert.equal(channel.sent[0].code, 'SCRIPT_ERROR', JSON.stringify(channel.sent[0]));
+  assert.match(channel.sent[0].message, /URLSearchParams\.entries\(\)/);
 });
 
 // ADR-0015：宿主侧的 URL 复核到真正注入之间还有个窗口。包裹头在页面里再断言一次，

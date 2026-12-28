@@ -1,6 +1,7 @@
-// 工具栏弹窗（P2.2，议题 #17 / ADR-0028）：展示当前页、开发会话状态、时长与开始/停止，
-// 并在用户手势内申请 `webRequest` 可选权限；未授权时仍可开启仅 DOM 观测的会话。
-// 只有用户可以在这里开启会话；Agent/CLI 不能触发本弹窗。
+// 工具栏弹窗（P2.2，议题 #17 / ADR-0028 修订：ADR-0030）：展示当前页、开发会话状态
+// （可绑定多个标签页、不限同源）、时长与开始/停止/冻结，并在用户手势内申请
+// `webRequest` 可选权限；未授权时仍可开启仅 DOM 观测的会话。
+// 冻结快照是队列（无 TTL，只能全部清除）。只有用户可以在这里开启会话；Agent/CLI 不能触发本弹窗。
 import { I18n } from './i18n.js';
 import { DURATION_CHOICES_MS, DEFAULT_DURATION_MS, DEV_NET_PENDING_KEY } from './dev-session.js';
 
@@ -8,7 +9,7 @@ const api = globalThis.browser ?? globalThis.chrome;
 const $ = (id) => document.getElementById(id);
 let i18n;
 const t = (key, subs) => i18n.t(key, subs);
-let status = { session: null, netAuthorized: false, netPendingReload: false, capture: null, frozen: null };
+let status = { session: null, netAuthorized: false, netPendingReload: false, capture: null, frozen: [] };
 let activeTab = null;
 let durationMs = DEFAULT_DURATION_MS;
 let noticeKey = null;
@@ -74,18 +75,51 @@ function applyStaticText() {
   sel.value = String(durationMs);
 }
 
+function renderTabs(session) {
+  const block = $('popupTabsBlock');
+  const list = $('popupTabsList');
+  list.textContent = '';
+  const tabs = Array.isArray(session?.tabs) ? session.tabs : [];
+  block.hidden = tabs.length === 0;
+  if (!tabs.length) return;
+  $('popupTabsTitle').textContent = t('popup_tabs_title', { count: tabs.length });
+  for (const bt of tabs) {
+    const li = document.createElement('li');
+    const span = document.createElement('span');
+    span.className = 'tab-url';
+    span.textContent = bt.url || bt.origin || '';
+    const rm = document.createElement('button');
+    rm.type = 'button';
+    rm.textContent = t('popup_tab_remove');
+    rm.disabled = busy;
+    rm.addEventListener('click', () => removeTab(bt.tabId));
+    li.append(span, rm);
+    list.appendChild(li);
+  }
+}
+
 function render() {
   const session = status.session;
-  const frozen = session ? null : status.frozen;
+  const frozen = Array.isArray(status.frozen) ? status.frozen : [];
+  const frozenCount = frozen.length;
   const tabUrl = activeTab?.url ?? '';
   $('popupUrl').textContent = session
-    ? session.url
-    : (frozen ? (frozen.origin ?? '') : (tabUrl || t('popup_no_tab')));
+    ? (session.url || tabUrl)
+    : (tabUrl || (frozenCount ? (frozen[frozenCount - 1].origin ?? '') : t('popup_no_tab')));
   $('popupState').textContent = session
-    ? t('popup_state_active', { remaining: fmtRemaining(session.remainingMs) })
-    : (frozen
-      ? t('popup_frozen_state', { remaining: fmtRemaining(frozen.remainingMs) })
-      : t('popup_state_idle'));
+    ? t('popup_state_active', {
+      count: Array.isArray(session.tabs) ? session.tabs.length : 1,
+      remaining: fmtRemaining(session.remainingMs),
+    })
+    : (frozenCount ? t('popup_frozen_state', { count: frozenCount }) : t('popup_state_idle'));
+  renderTabs(session);
+
+  const boundIds = new Set((session?.tabs ?? []).map((x) => x.tabId));
+  const canAdd = !!session && !!activeTab && typeof activeTab.id === 'number'
+    && isWebUrl(tabUrl) && !boundIds.has(activeTab.id);
+  $('popupAddTabRow').hidden = !canAdd;
+  $('popupAddTab').disabled = busy;
+
   const net = $('popupNet');
   const authorized = session ? session.netAuthorized === true : status.netAuthorized === true;
   const pendingReload = status.netAuthorized === true && status.netPendingReload === true;
@@ -104,7 +138,7 @@ function render() {
   if (session) {
     if (!session.netAuthorized) guideKey = 'net_guide_session';
     else if (pendingReload) guideKey = 'net_guide_session_ineffective';
-  } else if (!frozen) {
+  } else {
     if (!status.netAuthorized) guideKey = 'net_guide_unauthorized';
     else if (pendingReload && noticeKey !== 'popup_granted_reload') guideKey = 'net_guide_reload';
   }
@@ -112,8 +146,8 @@ function render() {
   guideEl.hidden = !guideKey;
   guideEl.textContent = guideKey ? t(guideKey) : '';
 
-  const showGrant = !session && !frozen && !status.netAuthorized;
-  const showReload = !session && !frozen && status.netAuthorized && pendingReload;
+  const showGrant = !session && !status.netAuthorized;
+  const showReload = !session && status.netAuthorized && pendingReload;
   $('popupNetActions').hidden = !showGrant && !showReload;
   $('popupGrantNet').hidden = !showGrant;
   $('popupReloadExt').hidden = !showReload;
@@ -122,8 +156,13 @@ function render() {
   let notice = noticeKey;
   let warn = noticeKey === 'popup_denied_dom';
   if (!notice && capture) {
-    if (capture.storageFailed) { notice = 'dev_capture_storage_full'; warn = true; }
-    else if (capture.l2Status === 'failed') { notice = 'dev_capture_l2_failed'; warn = true; }
+    if (capture.storageFailed || (capture.recording === false && capture.stopReason === 'storage-limit')) {
+      notice = 'dev_capture_storage_full';
+      warn = true;
+    } else if (capture.l2Status === 'failed') {
+      notice = 'dev_capture_l2_failed';
+      warn = true;
+    }
   }
   const noticeEl = $('popupNotice');
   if (notice) {
@@ -135,12 +174,12 @@ function render() {
     noticeEl.textContent = '';
   }
 
-  $('popupDurationRow').hidden = !!session || !!frozen;
-  $('popupL2Row').hidden = !!session || !!frozen;
-  $('popupStart').hidden = !!session || !!frozen;
+  $('popupDurationRow').hidden = !!session;
+  $('popupL2Row').hidden = !!session;
+  $('popupStart').hidden = !!session;
   $('popupStop').hidden = !session;
   $('popupDone').hidden = !session;
-  $('popupFrozenClear').hidden = !frozen;
+  $('popupFrozenClear').hidden = frozenCount === 0;
   $('popupStart').disabled = busy || !activeTab || !isWebUrl(tabUrl);
   $('popupStop').disabled = busy;
   $('popupDone').disabled = busy;
@@ -167,7 +206,7 @@ async function refresh() {
         netAuthorized,
         netPendingReload: netAuthorized && (res.netPendingReload === true || res.capture?.network?.registered === false),
         capture: res.capture ?? null,
-        frozen: res.frozen ?? null,
+        frozen: Array.isArray(res.frozen) ? res.frozen : [],
       };
     }
   } catch {
@@ -203,6 +242,39 @@ async function startSession() {
     noticeKey = 'dev_err_generic';
   } finally {
     busy = false;
+    render();
+  }
+}
+
+// 把当前标签页接入已开启的会话（不限同源）
+async function addCurrentTab() {
+  if (busy || !activeTab || !status.session) return;
+  busy = true;
+  noticeKey = null;
+  render();
+  try {
+    const res = await api.runtime.sendMessage({ type: 'dev_session_add_tab', tabId: activeTab.id });
+    if (!res?.ok) noticeKey = ERR_KEYS[res?.error?.code] ?? 'dev_err_generic';
+  } catch {
+    noticeKey = 'dev_err_generic';
+  } finally {
+    busy = false;
+    await refresh();
+    render();
+  }
+}
+
+async function removeTab(tabId) {
+  if (busy || typeof tabId !== 'number') return;
+  busy = true;
+  render();
+  try {
+    await api.runtime.sendMessage({ type: 'dev_session_remove_tab', tabId });
+  } catch {
+    noticeKey = 'dev_err_generic';
+  } finally {
+    busy = false;
+    await refresh();
     render();
   }
 }
@@ -252,7 +324,7 @@ async function stopSession() {
   }
 }
 
-// 用户点按「完成并交给 Agent」：停止采集、冻结只读快照并生成分类清单（TTL 内可按需读取）。
+// 用户点按「完成并交给 Agent」：补抓 final 页面、停止采集、把只读快照追加进冻结队列。
 async function finishSession() {
   if (busy || !status.session) return;
   busy = true;
@@ -260,13 +332,7 @@ async function finishSession() {
   render();
   try {
     const res = await api.runtime.sendMessage({ type: 'dev_session_freeze' });
-    if (res && res.ok) {
-      status.session = null;
-      status.frozen = res.frozen ?? null;
-      if (res.frozen) status.capture = null;
-    } else {
-      noticeKey = 'dev_err_generic';
-    }
+    if (!(res && res.ok)) noticeKey = 'dev_err_generic';
   } catch {
     noticeKey = 'dev_err_generic';
   } finally {
@@ -276,6 +342,7 @@ async function finishSession() {
   }
 }
 
+// 只提供全部清除（不提供单条删除；不停止活跃会话）
 async function clearFrozen() {
   if (busy) return;
   busy = true;
@@ -307,6 +374,7 @@ async function init() {
     api.storage.local.set({ devL2: $('popupL2').checked }).catch(() => {});
   });
   $('popupStart').addEventListener('click', startSession);
+  $('popupAddTab').addEventListener('click', addCurrentTab);
   $('popupStop').addEventListener('click', stopSession);
   $('popupDone').addEventListener('click', finishSession);
   $('popupFrozenClear').addEventListener('click', clearFrozen);

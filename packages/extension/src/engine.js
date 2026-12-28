@@ -165,6 +165,8 @@ export class ExecutionEngine {
       debug: dbg,
       deliver,
       trial: trial === true,
+      url: check.url,
+      currentUrl: null,
     };
     this.active.set(id, record);
     // 单一时间预算：页面加载等待与脚本执行共享 @timeout（spec：加载等待计入超时）
@@ -190,6 +192,7 @@ export class ExecutionEngine {
       if (dbg) dbg.stage = 'url_check';
       const current = await this.api.tabs.get(tabId);
       const currentUrl = current.url ?? '';
+      record.currentUrl = currentUrl;
       if (!script.matches.some((p) => urlMatchesPattern(currentUrl, p))) {
         return await this.fail(id, 'URL_MISMATCH', `页面实际 URL ${currentUrl} 不在 @match 范围内（可能被重定向到登录页）`);
       }
@@ -1207,8 +1210,24 @@ ${debug ? `    if (__agsEnvelope && __agsEnvelope.__agsEnvelope === 'error' && _
 `;
   }
 
-  // 把页面返回的错误串映射成协议错误码：兼容性断言未通过、网络权限越界、注入期导航、其余脚本报错。
-  failDetail(id, detail, errorInfo = null) {
+  // 执行器是否仍拥有目标页面的主机权限（用于区分真实权限缺失与 Firefox 执行瞬间导航的瞬时错误）
+  async hasHostPermissionFor(record) {
+    const url = record?.currentUrl || record?.url || '';
+    const origin = originOf(url);
+    const probes = [];
+    if (origin) probes.push([`${origin}/*`]);
+    probes.push(['<all_urls>']);
+    for (const origins of probes) {
+      try {
+        if (await this.api.permissions?.contains?.({ origins })) return true;
+      } catch { /* 不支持/查询失败按无权限处理 */ }
+    }
+    return false;
+  }
+
+  // 把页面返回的错误串映射成协议错误码：兼容性断言未通过、网络权限越界、注入期导航、
+  // 主机权限缺失（含 Firefox 执行瞬间导航的瞬时同文案错误）、隔离 world 已知差异、其余脚本报错。
+  async failDetail(id, detail, errorInfo = null) {
     const text = String(detail ?? '');
     const record = this.active.get(id);
     const dbg = record?.debug ?? null;
@@ -1223,6 +1242,29 @@ ${debug ? `    if (__agsEnvelope && __agsEnvelope.__agsEnvelope === 'error' && _
         stack: info?.stack ?? null,
       });
     };
+    // Firefox：userScripts.execute 在缺少站点访问权限时给出 "Missing host permission for the tab"；
+    // 同一文案也可能只是执行瞬间页面正在导航（Bug 2047009）——查一次权限把两者分开。
+    if (/Missing host permission for the tab/i.test(text)) {
+      const granted = await this.hasHostPermissionFor(record);
+      if (granted) {
+        const message = '注入时页面正在导航，浏览器暂时拒绝访问该标签页（Missing host permission for the tab），可重试';
+        note('PAGE_NAVIGATED', message, 'inject');
+        return await this.fail(id, 'PAGE_NAVIGATED', message);
+      }
+      const origin = originOf(record?.currentUrl || record?.url || '') || '目标页面';
+      const where = this.browser === 'firefox'
+        ? 'Firefox：打开 about:addons → 扩展 → AgentScript → 权限，开启站点访问（「访问您在所有网站上的数据」或对应站点）后重试'
+        : 'Chrome：打开扩展详情页 → 网站访问权限，允许在所需站点上运行（或重新安装扩展恢复 <all_urls> 权限）后重试';
+      const message = `扩展缺少 ${origin} 的站点访问权限（${text}）。${where}`;
+      note('HOST_PERMISSION_MISSING', message, 'inject');
+      return await this.fail(id, 'HOST_PERMISSION_MISSING', message);
+    }
+    // 已知差异：Firefox 内容脚本/隔离 world 的 Xray 包装下，URLSearchParams 等迭代器不可直接 for..of 迭代
+    if (/is not iterable/i.test(text) && !text.includes(PERMISSION_DENIED_SENTINEL)) {
+      const message = `${text}（已知差异：Firefox 隔离 world 的 Xray 包装下 URLSearchParams.entries() 等迭代器不可迭代，改用 forEach 或手工累积参数；见技能参考 docs）`;
+      note('SCRIPT_ERROR', message, info?.phase ?? dbg?.stage);
+      return await this.fail(id, 'SCRIPT_ERROR', message);
+    }
     if (text.includes(INCOMPATIBLE_SENTINEL)) {
       const idx = text.indexOf(INCOMPATIBLE_SENTINEL);
       const reason = text.slice(idx + INCOMPATIBLE_SENTINEL.length).trim();

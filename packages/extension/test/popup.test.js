@@ -68,6 +68,7 @@ test('L2 开关默认开启、只持久化偏好并随开始消息发送', () =>
 
 test('采集降级提示：配额写满与 L2 注入失败要在弹窗可见，且提示不依赖 innerHTML', () => {
   assert.match(js, /capture\.storageFailed/, '必须读取采集状态里的写入失败标记');
+  assert.match(js, /capture\.recording === false && capture\.stopReason === 'storage-limit'/, '配额写满停止记录后也要提示');
   assert.match(js, /dev_capture_storage_full/, 'storage.session 写满/失败要有明确文案键');
   assert.match(js, /l2Status === 'failed'/, 'L2 注入失败要显式提示');
   assert.match(js, /dev_capture_l2_failed/, 'L2 失败要有明确文案键');
@@ -75,17 +76,32 @@ test('采集降级提示：配额写满与 L2 注入失败要在弹窗可见，�
   assert.match(js, /\$\('popupL2Row'\)\.hidden = !!session/, '会话进行中隐藏 L2 开关（需停止后重开）');
 });
 
-test('完成并交给 Agent：弹窗提供入口、冻结后展示冻结态与清除按钮（textContent）', () => {
+test('多标签：弹窗列出绑定标签、可接入当前标签页/移除单个标签', () => {
+  assert.match(html, /id="popupTabsBlock"/, '弹窗要有绑定标签块');
+  assert.match(html, /id="popupTabsList"/, '弹窗要有绑定标签列表');
+  assert.match(html, /id="popupAddTab"[^>]*data-i18n="popup_add_tab"/, '弹窗要能接入当前标签页');
+  assert.match(js, /function renderTabs\(session\)/);
+  assert.match(js, /t\('popup_tabs_title', \{ count: tabs\.length \}\)/);
+  assert.match(js, /t\('popup_tab_remove'\)/);
+  assert.match(js, /rm\.addEventListener\('click', \(\) => removeTab\(bt\.tabId\)\)/);
+  assert.match(js, /type: 'dev_session_add_tab', tabId: activeTab\.id/);
+  assert.match(js, /type: 'dev_session_remove_tab', tabId/);
+  assert.match(js, /\$\('popupAddTab'\)\.addEventListener\('click', addCurrentTab\)/);
+  assert.match(js, /t\('popup_state_active', \{[\s\S]*?count: Array\.isArray\(session\.tabs\) \? session\.tabs\.length : 1/);
+});
+
+test('完成并交给 Agent：弹窗提供入口、冻结后展示冻结态与清除按钮（队列计数，textContent）', () => {
   assert.match(html, /id="popupDone"[^>]*data-i18n="popup_done"/, '会话进行中要有「完成并交给 Agent」按钮');
   assert.match(html, /id="popupFrozenClear"[^>]*data-i18n="popup_frozen_clear"/, '冻结态要有清除按钮');
   assert.match(js, /type: 'dev_session_freeze'/, '完成按钮走 dev_session_freeze 消息');
   assert.match(js, /\$\('popupDone'\)\.addEventListener\('click', finishSession\)/);
   assert.match(js, /\$\('popupFrozenClear'\)\.addEventListener\('click', clearFrozen\)/);
-  assert.match(js, /t\('popup_frozen_state', \{ remaining: fmtRemaining\(frozen\.remainingMs\) \}\)/, '冻结态用剩余时间文案');
-  assert.match(js, /frozen: res\.frozen \?\? null/, '状态要保存后台返回的冻结快照');
+  assert.match(js, /t\('popup_frozen_state', \{ count: frozenCount \}\)/, '冻结态按队列条数展示');
+  assert.match(js, /frozen: Array\.isArray\(res\.frozen\) \? res\.frozen : \[\]/, '状态要保存后台返回的冻结快照队列');
   assert.match(js, /\$\('popupDone'\)\.hidden = !session/);
-  assert.match(js, /\$\('popupFrozenClear'\)\.hidden = !frozen/);
+  assert.match(js, /\$\('popupFrozenClear'\)\.hidden = frozenCount === 0/);
   assert.match(js, /\$\('popupFrozenClear'\)\.disabled = busy/);
+  assert.ok(!/popup_frozen_state[\s\S]{0,80}remainingMs/.test(js), '冻结快照没有 TTL，不应显示剩余时间');
 });
 
 test('只用 textContent 渲染页面 URL/状态等不可信数据，禁用 innerHTML/confirm', () => {

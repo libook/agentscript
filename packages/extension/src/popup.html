@@ -30,12 +30,24 @@
   button:disabled { opacity: .55; cursor: not-allowed; }
   .hint { margin: 10px 0 0; font-size: 11px; color: var(--muted); }
   .foot { margin-top: 12px; display: flex; justify-content: flex-end; }
+  .tabs-title { margin: 8px 0 4px; font-size: 12px; color: var(--muted); }
+  .tabs-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+  .tabs-list li { display: flex; align-items: center; gap: 6px; padding: 4px 6px; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; }
+  .tabs-list .tab-url { flex: 1; min-width: 0; font: 11px/1.4 ui-monospace, monospace; overflow-wrap: anywhere; }
+  .tabs-list button { padding: 2px 8px; font-size: 11px; }
 </style>
 </head>
 <body>
   <h1 data-i18n="popup_title"></h1>
   <div id="popupUrl" class="url"></div>
   <div id="popupState" class="state"></div>
+  <div id="popupTabsBlock" hidden>
+    <p id="popupTabsTitle" class="tabs-title"></p>
+    <ul id="popupTabsList" class="tabs-list"></ul>
+  </div>
+  <div id="popupAddTabRow" class="row" hidden>
+    <button id="popupAddTab" data-i18n="popup_add_tab"></button>
+  </div>
   <div id="popupNet" class="net"></div>
   <p id="popupNetGuide" class="hint net-guide" hidden></p>
   <div id="popupNetActions" class="row" hidden>

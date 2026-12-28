@@ -224,6 +224,8 @@ export function finalizeRequestObservation(p = {}) {
     authHints,
     coverage,
   };
+  if (Number.isInteger(p.tab)) timeline.tab = p.tab;
+  if (Number.isInteger(p.frame)) timeline.frame = p.frame;
   if (p.shapeSource !== undefined) timeline.shapeSource = p.shapeSource;
   else timeline.shapeSource = SHAPE_SOURCE;
   const detail = {

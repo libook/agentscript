@@ -88,8 +88,10 @@ function devLabels() {
   const tr = (k, subs) => (i18n ? i18n.t(k, subs) : '');
   return {
     bannerTitle: tr('dev_banner_title'),
+    bannerOrigin: tr('dev_banner_origin'),
     bannerRemaining: tr('dev_banner_remaining'),
     bannerNetOff: tr('dev_banner_net_off'),
+    bannerRemove: tr('dev_banner_remove'),
     bannerStop: tr('dev_banner_stop'),
     bannerExpired: tr('dev_banner_expired'),
     badgeTitle: ({ remainingMs, netAuthorized }) => (i18n
@@ -124,6 +126,12 @@ channel.onQueryCapture = (req) => devSession.handleCaptureQuery(req);
 // CLI 预填审批（`agentscript install <file>`）：待审草稿只存在后台内存里，不落盘；
 // 同一时间只保留一份（新的请求覆盖旧的），用户批准或取消即清除。
 let pendingCliOffer = null;
+// 为审批打开的选项页标签（#cli-install / #install）：批准或拒绝后自动关闭（ADR-0030 Q15）。
+// 用户手动打开的选项页不在集合内，不受影响。
+const approvalTabs = new Set();
+function trackApprovalTab(tab) {
+  if (tab && typeof tab.id === 'number') approvalTabs.add(tab.id);
+}
 
 function newOfferId() {
   return globalThis.crypto?.randomUUID?.() ?? `offer-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -144,7 +152,7 @@ channel.onOfferInstall = async (msg) => {
   const size = Number.isFinite(msg.size) ? msg.size : new TextEncoder().encode(source).length;
   pendingCliOffer = { offerId: newOfferId(), source, filename, size, at: Date.now() };
   try {
-    await api.tabs.create({ url: api.runtime.getURL('options.html#cli-install') });
+    trackApprovalTab(await api.tabs.create({ url: api.runtime.getURL('options.html#cli-install') }));
   } catch (e) {
     pendingCliOffer = null;
     return { ok: false, error: { code: 'SYSTEM', message: `Could not open the options page: ${e?.message ?? e}` } };
@@ -213,8 +221,17 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       case 'dev_session_stop':
         sendResponse(await devSession.stop('user_stopped'));
         break;
+      // 全部清除冻结快照队列（不停止活跃会话，不提供单条删除）
       case 'dev_session_clear':
-        sendResponse(await devSession.stop('cleared'));
+        sendResponse(await devSession.clearCapture());
+        break;
+      // 显式「接入此标签页」：把弹窗当前标签加入观测
+      case 'dev_session_add_tab':
+        sendResponse(await devSession.addTab(msg.tabId));
+        break;
+      // 每标签横幅上的「移除此标签」：只把该标签移出观测，会话继续
+      case 'dev_session_remove_tab':
+        sendResponse(await devSession.removeTab(sender && sender.tab ? sender.tab.id : msg.tabId));
         break;
       // 用户点「完成并交给 Agent」：冻结快照、停止采集并结束会话（仅用户 UI 触发）
       case 'dev_session_freeze':
@@ -242,9 +259,19 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         break;
       // 横幅按钮：另开一页走安装流程，不劫持用户正在看的源码页
       case 'install_from_url':
-        await api.tabs.create({ url: api.runtime.getURL('options.html#install') });
+        trackApprovalTab(await api.tabs.create({ url: api.runtime.getURL('options.html#install') }));
         sendResponse({ ok: true });
         break;
+      // 为审批打开的选项页在批准/拒绝后通知后台关闭自身标签
+      case 'approval_done': {
+        const tabId = sender && sender.tab ? sender.tab.id : null;
+        if (typeof tabId === 'number' && approvalTabs.has(tabId)) {
+          approvalTabs.delete(tabId);
+          try { await api.tabs.remove(tabId); } catch { /* 标签可能已被用户关闭 */ }
+        }
+        sendResponse({ ok: true });
+        break;
+      }
       // CLI 预填审批：选项页读取/清除后台内存里的待审草稿
       case 'get_cli_offer':
         sendResponse({ ok: true, offer: pendingCliOffer });
@@ -282,8 +309,18 @@ api.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 function forgetTab(tabId) {
   for (const key of detected) if (key.startsWith(`${tabId}|`)) detected.delete(key);
 }
+api.tabs.onCreated.addListener((tab) => {
+  devSession.handleTabCreated(tab).catch(() => {});
+});
+// 排除列表（storage.local.devExclude）由选项页维护：变化时同步给采集层
+try {
+  api.storage?.onChanged?.addListener?.((changes, areaName) => {
+    if (areaName === 'local' && changes && changes.devExclude) devSession.refreshExcludes().catch(() => {});
+  });
+} catch { /* storage.onChanged 不可用 */ }
 api.tabs.onRemoved.addListener((tabId, removeInfo) => {
   forgetTab(tabId);
+  approvalTabs.delete(tabId);
   // 执行期间临时页被关掉（L1）：引擎按 PAGE_CLOSED 即时结算，不等 @timeout；
   // 引擎自关的页已在反查表里摘除，不会误报
   engine?.handleTabRemoved(tabId, removeInfo);

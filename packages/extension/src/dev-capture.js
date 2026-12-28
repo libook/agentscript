@@ -1,12 +1,16 @@
-// 开发会话观测采集（P2.3，议题 #17 / #24 / ADR-0028）：
+// 开发会话观测采集（ADR-0028 修订：ADR-0030）：
+//   多标签、不限同源：会话可绑定多个标签页，每个标签页随当前文档导航；请求元数据覆盖
+//   绑定标签内所有 frame 的 http(s)/ws(s) 请求，页面快照与响应文本只采顶层文档。
 //   L0/L1：后台顶层容错注册的非阻塞 webRequest 监听器（元数据、头、请求体形状），
-//          回调内按会话 tabId + 初始同源过滤并立即脱敏，原始报文不进缓冲/日志。
-//   L2：经 scripting.executeScript 在页面主世界注入只读包装（fetch/XHR/WS/ES），
-//       隔离世界桥把脱敏前的形状描述（文本有上限）转交后台立即脱敏；注入失败自动降级并记缺口。
-//   页面：initial/final HTML 快照（redactHtml 后最多 512 KiB 字符）。
-// 全部观测存入 storage.session 键 `devCapture`（合并/批量写入），配额写满或写入失败显式降级；
-// 停止/结束即清空。缓冲只含已脱敏的条目，原始值不落缓冲，不写日志。
-import { Redactor, redactHtml, redactUrl, redactHeaders, redactText } from './redact.js';
+//          回调内按绑定 tabId 与排除列表过滤并立即脱敏，原始报文不进缓冲/日志。
+//   L2：经 scripting.executeScript 在顶层文档主世界注入只读包装（fetch/XHR/WS/ES），
+//       隔离世界桥把脱敏前的形状/文本描述转交后台立即脱敏；注入失败显式降级并记缺口。
+//       文本类响应记录脱敏后的完整文本（不设大小上限）；非文本只记头与元数据。
+//   页面：每个绑定标签的 initial/final HTML 快照（redactHtml 后最多 512 KiB 字符），
+//        冻结前实时补抓 final；快照带 capturedAt。
+// 全部观测存入 storage.session 键 `devCapture`（合并/批量写入）；配额写满时停止记录、
+// 保留内存已有观测并提示用户，由用户手动冻结交付。缓冲只含已脱敏数据，原始值不落缓冲。
+import { Redactor, redactHtml, redactUrl, redactHeaders, redactText, isSensitiveFieldName } from './redact.js';
 import { ObservationLog } from './envelope.js';
 import {
   finalizeRequestObservation, describeCapturedRequestBody, describeCapturedResponseBody,
@@ -15,21 +19,22 @@ import {
 } from './net-summary.js';
 import { describeRequestBody, MAX_BODY_BYTES } from './shape.js';
 import { devOriginOf } from './dev-session.js';
+import { matchesExclude } from './exclude.js';
 
 export const DEV_CAPTURE_KEY = 'devCapture';
-export const DEV_CAPTURE_VERSION = 1;
+export const DEV_CAPTURE_VERSION = 2;
 export const MAX_PAGE_HTML_CHARS = 512 * 1024;
-export const MAX_L2_TEXT_CHARS = 64 * 1024;
 export const FLUSH_DELAY_MS = 250;
 export const L2_MATCH_WINDOW_MS = 10_000;
 export const L2_APIS = Object.freeze(['fetch', 'xhr', 'websocket', 'eventsource']);
 
 export const CAPTURE_GAPS = Object.freeze({
-  crossOrigin: 'request.cross-origin',
   networkUnauthorized: 'request.network-unauthorized',
   networkUnavailable: 'request.network-unavailable',
   extraHeadersFallback: 'request.extra-headers-unavailable',
   serviceWorker: 'request.service-worker',
+  subframeBody: 'request.subframe-body',
+  navigationBody: 'request.navigation-body',
   responseBody: 'request.response-body',
   l2Disabled: 'request.l2-disabled',
   l2Failed: 'request.l2-failed',
@@ -41,9 +46,9 @@ export const CAPTURE_GAPS = Object.freeze({
   pageSnapshotLimit: 'page:snapshot-limit',
 });
 
-const ALLOWED_COVERAGE_FALLBACKS = new Set(['stream', 'opaque', 'unavailable', 'error', 'pending', 'none']);
+const ALLOWED_COVERAGE_FALLBACKS = new Set(['stream', 'opaque', 'unavailable', 'error', 'pending', 'none', 'empty', 'summary']);
 
-// 会话同源判定：http(s) 直接比较 origin；ws/wss 归一为 http/https 后比较 host:port
+// http(s) 直接返回 origin；ws/wss 归一为 http/https 后返回 host origin
 function captureOriginOf(rawUrl) {
   try {
     const u = new URL(String(rawUrl));
@@ -54,6 +59,14 @@ function captureOriginOf(rawUrl) {
     return null;
   } catch {
     return null;
+  }
+}
+
+function utf8ByteLength(text) {
+  try {
+    return new TextEncoder().encode(String(text ?? '')).length;
+  } catch {
+    return String(text ?? '').length;
   }
 }
 
@@ -101,7 +114,7 @@ function redactHeaderRecord(headers, redactor) {
 
 function sanitizeL2RequestBody(desc) {
   if (!desc || typeof desc !== 'object') return null;
-  const limit = MAX_L2_TEXT_CHARS;
+  const limit = MAX_BODY_BYTES;
   switch (desc.kind) {
     case 'text':
       return { kind: 'text', text: String(desc.text ?? '').slice(0, limit) };
@@ -129,13 +142,18 @@ function sanitizeL2RequestBody(desc) {
   }
 }
 
+// 响应描述不再截断文本：文本内容由后续脱敏后完整保存，非文本只保留摘要/元数据
 function sanitizeL2ResponseBody(desc) {
   if (!desc || typeof desc !== 'object') return null;
-  const limit = MAX_L2_TEXT_CHARS;
   switch (desc.kind) {
     case 'response-text': {
       const text = String(desc.text ?? '');
-      return { kind: 'response-text', text: text.slice(0, limit), contentType: String(desc.contentType ?? '').slice(0, 128), bytes: Number.isFinite(desc.bytes) ? Math.max(0, desc.bytes) : undefined };
+      return {
+        kind: 'response-text',
+        text,
+        contentType: String(desc.contentType ?? '').slice(0, 128),
+        bytes: Number.isFinite(desc.bytes) ? Math.max(0, desc.bytes) : utf8ByteLength(text),
+      };
     }
     case 'response-summary':
       return { kind: 'response-summary', bytes: Math.max(0, Number(desc.bytes) || 0), contentType: String(desc.contentType ?? '').slice(0, 128) };
@@ -151,14 +169,17 @@ function sanitizeL2ResponseBody(desc) {
 function sanitizeStoredPage(page) {
   if (!page || typeof page !== 'object') return null;
   if (typeof page.html !== 'string' || typeof page.url !== 'string') return null;
-  return {
+  const out = {
+    tabId: Number.isInteger(page.tabId) ? page.tabId : null,
     url: page.url,
     title: typeof page.title === 'string' ? page.title : '',
     readyState: typeof page.readyState === 'string' ? page.readyState : null,
     visibilityState: typeof page.visibilityState === 'string' ? page.visibilityState : null,
     html: page.html,
     truncated: page.truncated === true,
+    capturedAt: typeof page.capturedAt === 'string' ? page.capturedAt : null,
   };
+  return out;
 }
 
 function isStoredObservation(obs) {
@@ -166,6 +187,52 @@ function isStoredObservation(obs) {
 }
 
 // ---- 页面主世界 / 隔离世界注入函数（必须自包含，不能引用模块作用域）----
+
+// 纯文本响应体脱敏：JSON 字段值（敏感键替换为标签）、XML 敏感标签、表单敏感参数，
+// 再叠加通用的凭据/PII 文本脱敏；HTML 响应额外走 redactHtml 遮罩敏感 input/meta。
+const JSON_STRING_FIELD_RE = /("(?:[A-Za-z0-9_.-]+)"\s*:\s*")((?:\\.|[^"\\])*)(")/g;
+const JSON_PRIMITIVE_FIELD_RE = /("(?:[A-Za-z0-9_.-]+)"\s*:\s*)(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false)(?=\s*[,}\]])/g;
+const XML_ELEMENT_RE = /<([A-Za-z_][\w:.-]*)([^>]*)>([^<]+)<\/\1\s*>/g;
+const FORM_PAIR_RE = /(^|&)([^=&]+)=([^&]*)/g;
+
+function jsonKeyOf(prefix) {
+  const m = /"([A-Za-z0-9_.-]+)"/.exec(prefix);
+  return m ? m[1] : '';
+}
+
+export function redactStructuredText(text, contentType, redactor) {
+  let out = String(text ?? '');
+  const ct = String(contentType ?? '').split(';')[0].trim().toLowerCase();
+  if (ct.includes('json') || (!ct && /^\s*[{[]/.test(out)) || ct.endsWith('+json')) {
+    out = out.replace(JSON_STRING_FIELD_RE, (m, pre, val, post) => {
+      const key = jsonKeyOf(pre);
+      if (!key || !isSensitiveFieldName(key) || val === '') return m;
+      const raw = val.replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+      return `${pre}${redactor.tagFor(raw, { source: 'body', field: key })}${post}`;
+    });
+    out = out.replace(JSON_PRIMITIVE_FIELD_RE, (m, pre, val) => {
+      const key = jsonKeyOf(pre);
+      if (!key || !isSensitiveFieldName(key)) return m;
+      return `${pre}"${redactor.tagFor(val, { source: 'body', field: key })}"`;
+    });
+  }
+  if (ct.includes('xml') || (!ct && /^\s*</.test(out))) {
+    out = out.replace(XML_ELEMENT_RE, (m, name, attrs, val) => {
+      if (!isSensitiveFieldName(name) || !val.trim()) return m;
+      return `<${name}${attrs}>${redactor.tagFor(val, { source: 'body', field: name })}</${name}>`;
+    });
+  }
+  if (ct === 'application/x-www-form-urlencoded') {
+    out = out.replace(FORM_PAIR_RE, (m, pre, key, val) => {
+      let k = key;
+      try { k = decodeURIComponent(key); } catch { /* 保留原键 */ }
+      if (!isSensitiveFieldName(k) || !val) return m;
+      return `${pre}${key}=${redactor.tagFor(val, { source: 'body', field: k })}`;
+    });
+  }
+  if (ct.includes('html')) return redactHtml(out, redactor);
+  return redactText(out, redactor);
+}
 
 // 页面 HTML 快照（在隔离世界执行，返回给后台后立刻脱敏）
 export function capturePageSnapshot() {
@@ -179,14 +246,21 @@ export function capturePageSnapshot() {
   };
 }
 
-// 隔离世界桥：只转发来源为本窗口的 L2 消息，并带上本会话 token（页面无法直接拿到该 token）
+// 隔离世界桥：只转发来源为本窗口的 L2 消息，并带上本会话 token（页面拿不到该 token）。
+// 注意：Firefox 内容脚本的 globalThis 是沙箱，而 postMessage 事件的 source 是页面 window，
+// 因此监听挂在 window 上，并同时接受 window 与 globalThis。
 export function devL2Bridge(token) {
   const W = globalThis;
-  try { if (typeof W.__agentscriptDevL2BridgeOff === 'function') W.__agentscriptDevL2BridgeOff(); } catch (e) { /* ignore */ }
-  const ext = W.browser ?? W.chrome;
+  const win = (typeof window !== 'undefined' && window) ? window : W;
+  try {
+    const prev = win.__agentscriptDevL2BridgeOff || W.__agentscriptDevL2BridgeOff;
+    if (typeof prev === 'function') prev();
+  } catch (e) { /* ignore */ }
+  const ext = W.browser ?? W.chrome ?? win.browser ?? win.chrome;
   if (!ext || !ext.runtime || typeof ext.runtime.sendMessage !== 'function') return false;
   const onMessage = (event) => {
-    if (event.source !== W) return;
+    if (!event) return;
+    if (event.source !== win && event.source !== W) return;
     const data = event.data;
     if (!data || data.__agentscriptDevL2 !== true || data.token !== token) return;
     const record = data.record;
@@ -196,17 +270,26 @@ export function devL2Bridge(token) {
       if (ret && typeof ret.catch === 'function') ret.catch(() => {});
     } catch (e) { /* ignore */ }
   };
-  W.addEventListener('message', onMessage, true);
-  W.__agentscriptDevL2BridgeOff = () => {
-    try { W.removeEventListener('message', onMessage, true); } catch (e) { /* ignore */ }
-    W.__agentscriptDevL2BridgeOff = null;
+  try {
+    win.addEventListener('message', onMessage, true);
+  } catch (e) {
+    return false;
+  }
+  const off = () => {
+    try { win.removeEventListener('message', onMessage, true); } catch (e) { /* ignore */ }
+    try { if (win.__agentscriptDevL2BridgeOff === off) win.__agentscriptDevL2BridgeOff = null; } catch (e) { /* ignore */ }
+    try { if (W.__agentscriptDevL2BridgeOff === off) W.__agentscriptDevL2BridgeOff = null; } catch (e) { /* ignore */ }
   };
+  try { win.__agentscriptDevL2BridgeOff = off; } catch (e) { /* ignore */ }
+  try { W.__agentscriptDevL2BridgeOff = off; } catch (e) { /* ignore */ }
   return true;
 }
 
 export function cleanupDevL2Bridge() {
   try {
-    const off = globalThis.__agentscriptDevL2BridgeOff;
+    const W = globalThis;
+    const win = (typeof window !== 'undefined' && window) ? window : W;
+    const off = win.__agentscriptDevL2BridgeOff || W.__agentscriptDevL2BridgeOff;
     if (typeof off === 'function') off();
   } catch (e) { /* ignore */ }
 }
@@ -220,16 +303,15 @@ export function stopPageL2() {
 }
 
 // 主世界只读包装：fetch / XHR / WebSocket / EventSource；结果经 postMessage 发回隔离世界桥。
-// 不修改原调用返回值与异常；包装失败不影响页面功能；页面可以检测或覆盖该包装。
-export function installPageL2(token, maxTextChars) {
+// 不区分同源（由后台按标签与排除列表过滤）；文本类响应回传完整文本，非文本只回元数据；
+// 令牌保存在闭包里，页面无法从全局对象读到（但包装本身可被页面检测/覆盖，不承诺防检测）。
+export function installPageL2(token) {
   const W = globalThis;
   let state = W.__agentscriptDevL2;
-  if (state && state.installed === true) {
-    // 旧会话停止后同一文档再开会话：复用外层包装，只切换 token（旧桥忽略新 token）
-    try { state.token = token; } catch (e) { /* ignore */ }
-    return true;
+  if (state && state.installed === true && typeof state.setToken === 'function') {
+    // 旧会话停止后同一文档再开会话：复用外层包装，只切换闭包里的 token
+    try { state.setToken(token); return true; } catch (e) { return false; }
   }
-  const limit = Number(maxTextChars) > 0 ? Number(maxTextChars) : 65536;
   const orig = {
     fetch: W.fetch,
     open: XMLHttpRequest.prototype.open,
@@ -238,11 +320,14 @@ export function installPageL2(token, maxTextChars) {
     WS: W.WebSocket,
     ES: W.EventSource,
   };
+  const rawPost = typeof W.postMessage === 'function' ? W.postMessage.bind(W) : null;
   let active = true;
+  let currentToken = token;
+  const requestLimit = 256 * 1024;
   const post = (record) => {
-    if (!active) return;
+    if (!active || !rawPost) return;
     try {
-      W.postMessage({ __agentscriptDevL2: true, token: state.token, record }, '*');
+      rawPost({ __agentscriptDevL2: true, token: currentToken, record }, '*');
     } catch (e) { /* ignore */ }
   };
   const utf8Length = (text) => {
@@ -251,16 +336,30 @@ export function installPageL2(token, maxTextChars) {
     } catch (e) { /* ignore */ }
     try { return unescape(encodeURIComponent(text)).length; } catch (e) { return String(text).length; }
   };
-  const sameOrigin = (raw) => {
+  const resolveUrl = (raw) => {
+    try {
+      const u = new URL(String(raw), location.href);
+      if (u.protocol === 'http:' || u.protocol === 'https:' || u.protocol === 'ws:' || u.protocol === 'wss:') return u.href;
+      return null;
+    } catch (e) { return null; }
+  };
+  const sameOriginOf = (raw) => {
     try {
       const u = new URL(String(raw), location.href);
       let normalized;
       if (u.protocol === 'http:' || u.protocol === 'https:') normalized = u.origin;
       else if (u.protocol === 'ws:') normalized = `http://${u.host}`;
       else if (u.protocol === 'wss:') normalized = `https://${u.host}`;
-      else return null;
-      return normalized === location.origin ? u.href : null;
-    } catch (e) { return null; }
+      else return false;
+      return normalized === location.origin;
+    } catch (e) { return false; }
+  };
+  const isTextLike = (ct) => {
+    const mime = String(ct || '').split(';')[0].trim().toLowerCase();
+    if (!mime) return true;
+    if (/(javascript|ecmascript|\bcss\b|font|image\/|audio\/|video\/|pdf|wasm|zip|gzip|octet-stream|protobuf|msgpack)/.test(mime)) return false;
+    return mime.indexOf('text/') === 0 || mime.indexOf('json') >= 0 || mime.indexOf('xml') >= 0
+      || mime === 'application/x-www-form-urlencoded' || mime === 'application/graphql';
   };
   const headersToObject = (h) => {
     const out = {};
@@ -287,12 +386,12 @@ export function installPageL2(token, maxTextChars) {
       if (body === null || body === undefined) return null;
       if (typeof body === 'string') {
         const bytes = utf8Length(body);
-        return bytes > limit ? { kind: 'too-large', bytes } : { kind: 'text', text: body };
+        return bytes > requestLimit ? { kind: 'too-large', bytes } : { kind: 'text', text: body };
       }
       if (typeof URLSearchParams !== 'undefined' && body instanceof URLSearchParams) {
-        const text = body.toString();
+        const text = typeof body.toString === 'function' ? body.toString() : '';
         const bytes = utf8Length(text);
-        return bytes > limit ? { kind: 'too-large', bytes } : { kind: 'text', text };
+        return bytes > requestLimit ? { kind: 'too-large', bytes } : { kind: 'text', text };
       }
       if (typeof FormData !== 'undefined' && body instanceof FormData) {
         const entries = [];
@@ -304,7 +403,7 @@ export function installPageL2(token, maxTextChars) {
           } else if (typeof Blob !== 'undefined' && value instanceof Blob) {
             entries.push({ name: String(key), value: { __file: true, size: Number(value.size) || 0, type: value.type ? String(value.type) : '' } });
           } else {
-            entries.push({ name: String(key), value: String(value).slice(0, limit) });
+            entries.push({ name: String(key), value: String(value).slice(0, requestLimit) });
           }
         });
         return { kind: 'form-data', entries };
@@ -319,19 +418,28 @@ export function installPageL2(token, maxTextChars) {
       if (typeof body === 'object') {
         const text = JSON.stringify(body);
         const bytes = utf8Length(text);
-        return bytes > limit ? { kind: 'too-large', bytes } : { kind: 'text', text };
+        return bytes > requestLimit ? { kind: 'too-large', bytes } : { kind: 'text', text };
       }
       const text = String(body);
       const bytes = utf8Length(text);
-      return bytes > limit ? { kind: 'too-large', bytes } : { kind: 'text', text };
+      return bytes > requestLimit ? { kind: 'too-large', bytes } : { kind: 'text', text };
     } catch (e) { return null; }
   };
   const describeRespText = (text, contentType) => {
     const str = typeof text === 'string' ? text : '';
     const bytes = utf8Length(str);
-    if (bytes > limit) return { kind: 'too-large', bytes, contentType: contentType ? String(contentType).slice(0, 128) : undefined };
-    return { kind: 'response-text', text: str, contentType: contentType ? String(contentType).slice(0, 128) : undefined, bytes };
+    const ct = contentType ? String(contentType).slice(0, 128) : undefined;
+    if (isTextLike(contentType)) {
+      if (!contentType && /[\u0000-\u0008\u000e-\u001f]/.test(str.slice(0, 512))) {
+        return { kind: 'response-summary', bytes, contentType: ct };
+      }
+      return { kind: 'response-text', text: str, contentType: ct, bytes };
+    }
+    return { kind: 'response-summary', bytes, contentType: ct };
   };
+  const describeRespBinary = (bytes, contentType) => ({
+    kind: 'binary', bytes: Math.max(0, Number(bytes) || 0), contentType: contentType ? String(contentType).slice(0, 128) : undefined,
+  });
   const parseRespHeaders = (text) => {
     const out = {};
     try {
@@ -362,36 +470,36 @@ export function installPageL2(token, maxTextChars) {
         const body = init && init.body !== undefined && init.body !== null ? init.body : null;
         if (body !== null) reqBodyDesc = describeReqBody(body);
       } catch (e) { /* ignore */ }
-      const abs = sameOrigin(url);
       const startedAt = Date.now();
       const p = orig.fetch.apply(this, arguments);
+      const abs = resolveUrl(url);
       if (!abs) return p;
       Promise.resolve(p).then((res) => {
         try {
           const ct = res.headers ? res.headers.get('content-type') || '' : '';
           const respHeaders = headersToObject(res.headers);
           const base = {
-            api: 'fetch', method, url: abs, status: res.status, startedAt, durationMs: Date.now() - startedAt,
+            api: 'fetch', method, url: abs, sameOrigin: sameOriginOf(abs), status: res.status, startedAt, durationMs: Date.now() - startedAt,
             requestHeaders: reqHeaders, requestBody: reqBodyDesc, responseHeaders: respHeaders,
             redirected: res.redirected === true, finalUrl: res.url && res.url !== abs ? res.url : null,
           };
-          const lenHeader = res.headers ? Number(res.headers.get('content-length')) : NaN;
-          if (Number.isFinite(lenHeader) && lenHeader > limit) {
-            post({ ...base, responseBody: { kind: 'response-summary', bytes: lenHeader, contentType: ct }, coverage: { responseBody: 'summary' } });
+          if (!isTextLike(ct)) {
+            const lenHeader = res.headers ? Number(res.headers.get('content-length')) : NaN;
+            post({ ...base, responseBody: describeRespBinary(Number.isFinite(lenHeader) ? lenHeader : 0, ct), coverage: { responseBody: 'summary' } });
             return;
           }
           res.clone().text().then((text) => {
             const desc = describeRespText(text, ct);
-            post({ ...base, responseBody: desc, coverage: { responseBody: desc.kind === 'too-large' ? 'too-large' : 'shape' } });
+            post({ ...base, responseBody: desc, coverage: { responseBody: desc.kind === 'response-text' ? 'shape' : 'summary' } });
           }, () => {
             post({ ...base, coverage: { responseBody: 'unavailable' } });
           });
         } catch (e) {
-          post({ api: 'fetch', method, url: abs, status: null, startedAt, durationMs: Date.now() - startedAt, requestHeaders: reqHeaders, requestBody: reqBodyDesc, error: { name: 'Error', message: String(e && e.message || e) } });
+          post({ api: 'fetch', method, url: abs, sameOrigin: sameOriginOf(abs), status: null, startedAt, durationMs: Date.now() - startedAt, requestHeaders: reqHeaders, requestBody: reqBodyDesc, error: { name: 'Error', message: String(e && e.message || e) } });
         }
       }, (err) => {
         post({
-          api: 'fetch', method, url: abs, startedAt, durationMs: Date.now() - startedAt,
+          api: 'fetch', method, url: abs, sameOrigin: sameOriginOf(abs), startedAt, durationMs: Date.now() - startedAt,
           requestHeaders: reqHeaders, requestBody: reqBodyDesc,
           error: { name: (err && err.name) || 'Error', message: String((err && err.message) || err || 'fetch failed') },
         });
@@ -427,7 +535,7 @@ export function installPageL2(token, maxTextChars) {
     wrappedSend = function devL2XhrSend(body) {
       const req = this.__agentscriptDevL2Req;
       if (!active || !req) return orig.send.apply(this, arguments);
-      const abs = sameOrigin(req.resolvedUrl);
+      const abs = resolveUrl(req.resolvedUrl);
       if (!abs) return orig.send.apply(this, arguments);
       const startedAt = Date.now();
       let reqBodyDesc = null;
@@ -437,11 +545,12 @@ export function installPageL2(token, maxTextChars) {
         xhr.addEventListener('loadend', () => {
           try {
             const status = typeof xhr.status === 'number' ? xhr.status : 0;
-            const ctMatch = /^content-type:\s*(.*)$/im.exec(String(xhr.getAllResponseHeaders() || ''));
+            const allHeaders = xhr.getAllResponseHeaders ? String(xhr.getAllResponseHeaders() || '') : '';
+            const ctMatch = /^content-type:\s*(.*)$/im.exec(allHeaders);
             const ct = ctMatch ? ctMatch[1].trim() : '';
-            const respHeaders = parseRespHeaders(xhr.getAllResponseHeaders ? xhr.getAllResponseHeaders() : '');
+            const respHeaders = parseRespHeaders(allHeaders);
             const base = {
-              api: 'xhr', method: req.method, url: abs, status, startedAt, durationMs: Date.now() - startedAt,
+              api: 'xhr', method: req.method, url: abs, sameOrigin: sameOriginOf(abs), status, startedAt, durationMs: Date.now() - startedAt,
               requestHeaders: req.headers, requestBody: reqBodyDesc, responseHeaders: respHeaders,
               finalUrl: xhr.responseURL && xhr.responseURL !== abs ? xhr.responseURL : null,
             };
@@ -451,25 +560,29 @@ export function installPageL2(token, maxTextChars) {
               return;
             }
             if (rt === '' || rt === 'text') {
+              if (!isTextLike(ct)) {
+                post({ ...base, responseBody: describeRespBinary(0, ct), coverage: { responseBody: 'summary' } });
+                return;
+              }
               const text = typeof xhr.responseText === 'string' ? xhr.responseText : '';
               if (!text) {
                 post({ ...base, responseBody: { kind: 'empty', contentType: ct }, coverage: { responseBody: 'empty' } });
                 return;
               }
               const desc = describeRespText(text, ct);
-              post({ ...base, responseBody: desc, coverage: { responseBody: desc.kind === 'too-large' ? 'too-large' : 'shape' } });
+              post({ ...base, responseBody: desc, coverage: { responseBody: desc.kind === 'response-text' ? 'shape' : 'summary' } });
             } else if (rt === 'json') {
               try {
                 const text = JSON.stringify(xhr.response);
                 const desc = describeRespText(text, ct || 'application/json');
-                post({ ...base, responseBody: desc, coverage: { responseBody: desc.kind === 'too-large' ? 'too-large' : 'shape' } });
+                post({ ...base, responseBody: desc, coverage: { responseBody: desc.kind === 'response-text' ? 'shape' : 'summary' } });
               } catch (e) {
                 post({ ...base, coverage: { responseBody: 'unavailable' } });
               }
             } else if (rt === 'arraybuffer' || rt === 'blob') {
               const resp = xhr.response;
               const bytes = rt === 'arraybuffer' ? Number(resp?.byteLength) || 0 : Number(resp?.size) || 0;
-              post({ ...base, responseBody: { kind: 'binary', bytes, contentType: ct }, coverage: { responseBody: 'summary' } });
+              post({ ...base, responseBody: describeRespBinary(bytes, ct), coverage: { responseBody: 'summary' } });
             } else {
               post({ ...base, coverage: { responseBody: 'unavailable' } });
             }
@@ -493,10 +606,9 @@ export function installPageL2(token, maxTextChars) {
     if (typeof Orig !== 'function') return Orig;
     function DevL2Stream(url) {
       try {
-        const raw = url === undefined ? '' : String(url);
-        const abs = sameOrigin(raw);
+        const abs = resolveUrl(url === undefined ? '' : String(url));
         if (abs && active) {
-          post({ api, method: 'GET', url: abs, status: null, startedAt: Date.now(), durationMs: null, coverage: { responseBody: 'stream' } });
+          post({ api, method: 'GET', url: abs, sameOrigin: sameOriginOf(abs), status: null, startedAt: Date.now(), durationMs: null, coverage: { responseBody: 'stream' } });
         }
       } catch (e) { /* ignore */ }
       const args = arguments;
@@ -523,12 +635,29 @@ export function installPageL2(token, maxTextChars) {
     try { if (W.EventSource === wrappedES) W.EventSource = orig.ES; } catch (e) { /* ignore */ }
     try { delete W.__agentscriptDevL2; } catch (e) { /* ignore */ }
   };
-  state = { installed: true, token, restore };
+  state = {
+    installed: true,
+    setToken: (next) => { currentToken = next; return true; },
+    restore,
+  };
   try { W.__agentscriptDevL2 = state; } catch (e) { /* ignore */ }
   return true;
 }
 
 // ---- 后台采集器 ----
+
+function tabsFromSession(session) {
+  if (!session) return [];
+  if (Array.isArray(session.tabs) && session.tabs.length > 0) {
+    return session.tabs
+      .filter((t) => t && typeof t.tabId === 'number')
+      .map((t) => ({ tabId: t.tabId, origin: t.origin ?? devOriginOf(t.url), url: t.url ?? '' }));
+  }
+  if (typeof session.tabId === 'number') {
+    return [{ tabId: session.tabId, origin: session.origin ?? devOriginOf(session.url), url: session.url ?? '' }];
+  }
+  return [];
+}
 
 export class DevCapture {
   constructor({
@@ -542,16 +671,17 @@ export class DevCapture {
     this.browser = browser;
     this.flushDelayMs = flushDelayMs;
     this.l2EnabledDefault = l2EnabledDefault !== false;
-    this.pageSnapshot = pageSnapshot; // 测试可注入页面快照函数覆盖 capturePageSnapshot
-    this.loadSession = null; // 后台注入：async () => 公开会话对象或 null（用于 webRequest 唤醒 SW）
+    this.pageSnapshot = pageSnapshot;
+    this.loadSession = null;
     this._networkRegistered = false;
     this._networkError = null;
     this._headersFallback = false;
     this._netAuthorized = false;
     this._earlyQueue = [];
     this._waking = null;
-    this._wakeChecked = false; // SW 生命周期内已确认过“当前无开发会话”后，不再为每个网络事件唤醒
+    this._wakeChecked = false;
     this._stopped = true;
+    this._excludes = [];
     this._resetState();
   }
 
@@ -560,20 +690,42 @@ export class DevCapture {
     this._netAuthorized = false;
     this._token = null;
     this._redactor = null;
-    this._pages = { initial: null, final: null };
-    this._observations = []; // { timeline, detail, meta:{ startedAtMs, mergedL2, pageOnly } }
-    this._pending = new Map(); // requestId -> 网络层在途条目
+    this._pages = new Map(); // tabId -> { initial, final }
+    this._observations = [];
+    this._pending = new Map();
     this._seq = 0;
-    this._revision = 0; // 观测/页面版本号（供 capture wait 判断是否有新观测）
+    this._revision = 0;
     this._l2Enabled = this.l2EnabledDefault;
-    this._l2Status = 'idle';
-    this._l2Reason = null;
+    this._l2ByTab = new Map(); // tabId -> { status, reason }
     this._gaps = new Set();
     this._storageFailed = false;
     this._storageError = null;
+    this._recording = true;
+    this._stopReason = null;
     this._dirty = false;
     this._flushTimer = null;
     this._flushing = null;
+  }
+
+  // ---- 排除列表 ----
+
+  setExcludes(patterns) {
+    this._excludes = Array.isArray(patterns) ? patterns.map((p) => String(p ?? '').trim()).filter(Boolean) : [];
+  }
+
+  isExcluded(rawUrl) {
+    return matchesExclude(rawUrl, this._excludes);
+  }
+
+  // ---- 绑定标签索引 ----
+
+  _findTab(tabId) {
+    if (!this._session) return null;
+    return this._session.tabs.find((t) => t.tabId === tabId) || null;
+  }
+
+  getTabs() {
+    return this._session ? this._session.tabs.map((t) => ({ ...t })) : [];
   }
 
   // ---- 网络层注册（顶层调用；未授权时 api.webRequest 为 undefined，不能抛错）----
@@ -610,7 +762,6 @@ export class DevCapture {
       const on = (kind) => (details) => this._dispatchNetwork(kind, details);
       let ok = add(wr.onBeforeRequest, on('beforeRequest'), ['requestBody']);
       if (!ok) {
-        // ws/wss 匹配模式不被支持时退回 http/https（WebSocket 由 L2 记录）
         filter.urls = ['http://*/*', 'https://*/*'];
         ok = add(wr.onBeforeRequest, on('beforeRequest'), ['requestBody']);
       }
@@ -632,8 +783,6 @@ export class DevCapture {
   _dispatchNetwork(kind, details) {
     if (!details || typeof details !== 'object') return;
     if (!this._session) {
-      // SW 被 webRequest 事件唤醒：事件先排队，等会话从 storage.session 恢复后按顺序处理。
-      // 已确认无会话后直接忽略（webRequest 监听是全局的，不能每个请求都读一次存储）。
       if (this._wakeChecked) return;
       if (this._earlyQueue.length < 200) this._earlyQueue.push({ kind, details });
       this._wake().catch(() => {});
@@ -685,8 +834,14 @@ export class DevCapture {
     const redactor = this._redactor;
     const type = String(details.type || 'other');
     const api = type === 'websocket' ? 'websocket' : type === 'xmlhttprequest' ? 'xhr' : type === 'fetch' ? 'fetch' : 'other';
+    const tab = this._findTab(details.tabId);
+    const origin = captureOriginOf(rawUrl);
     entry = {
       requestId: rid,
+      tabId: details.tabId,
+      frameId: Number.isFinite(details.frameId) ? details.frameId : 0,
+      origin,
+      sameOrigin: !!(tab && tab.origin && origin === tab.origin),
       seq: ++this._seq,
       startedAtMs: Number.isFinite(details.timeStamp) ? details.timeStamp : this.now(),
       api,
@@ -694,7 +849,6 @@ export class DevCapture {
       method: String(details.method || 'GET').toUpperCase(),
       url: redactUrl(rawUrl, redactor),
       urlTemplate: this._template(rawUrl),
-      sameOrigin: true,
       requestHeaders: {},
       authHints: [],
       requestBody: null,
@@ -721,26 +875,28 @@ export class DevCapture {
 
   _handleNetworkEvent(kind, details) {
     const s = this._session;
-    if (!s || !this._redactor) return;
-    if (details.tabId !== s.tabId) return;
+    if (!s || !this._redactor || !this._recording) return;
+    const tab = this._findTab(details.tabId);
+    if (!tab) return;
     const rawUrl = String(details.url || '');
     const origin = captureOriginOf(rawUrl);
+    if (!origin) return;
     const existingPending = details.requestId ? this._pending.get(details.requestId) : null;
-    const allowExistingOffOrigin = !!existingPending && (kind === 'completed' || kind === 'errorOccurred' || kind === 'headersReceived' || kind === 'beforeRedirect');
-    if ((!origin || origin !== s.origin) && !allowExistingOffOrigin) return;
+    if (this.isExcluded(rawUrl) && !existingPending) return;
     if (kind === 'beforeRequest') {
-      const existing = details.requestId ? this._pending.get(details.requestId) : null;
+      const existing = existingPending;
       if (existing) {
-        // 重定向后的同一 requestId：已有条目继续沿用（onBeforeRedirect 负责记录 finalUrl/redirects）
         if (details.requestBody && !existing.requestBody) this._applyNetRequestBody(existing, details.requestBody);
         return;
       }
+      if (this.isExcluded(rawUrl)) return;
       const entry = this._ensureEntry(details);
       if (!entry) return;
       if (details.requestBody) this._applyNetRequestBody(entry, details.requestBody);
       this._touch();
       return;
     }
+    if (this.isExcluded(rawUrl) && !existingPending) return;
     const entry = this._ensureEntry(details);
     if (!entry) return;
     switch (kind) {
@@ -760,7 +916,7 @@ export class DevCapture {
       case 'beforeRedirect': {
         entry.redirects = (entry.redirects || 0) + 1;
         if (Number.isFinite(details.statusCode)) entry.status = details.statusCode;
-        if (typeof details.redirectUrl === 'string' && details.redirectUrl) {
+        if (typeof details.redirectUrl === 'string' && details.redirectUrl && !this.isExcluded(details.redirectUrl)) {
           entry.finalUrl = redactUrl(details.redirectUrl, this._redactor);
         }
         this._touch();
@@ -801,7 +957,7 @@ export class DevCapture {
       for (const [k, vals] of Object.entries(formData)) {
         if (++keys > 200) break;
         const arr = Array.isArray(vals) ? vals : [vals];
-        for (const v of arr.slice(0, 50)) params.append(String(k).slice(0, 200), String(v ?? '').slice(0, MAX_L2_TEXT_CHARS));
+        for (const v of arr.slice(0, 50)) params.append(String(k).slice(0, 200), String(v ?? '').slice(0, MAX_BODY_BYTES));
       }
       const shape = describeRequestBody(params.toString(), {
         contentType: 'application/x-www-form-urlencoded', redactor, maxBytes: MAX_BODY_BYTES,
@@ -860,12 +1016,12 @@ export class DevCapture {
     this._touch();
   }
 
-  // 页面世界记录先到（网络层事件尚未到达/稍后才到）：网络层完成时并入同一条，
-  // 避免同一请求出现 page-world + network 两条（如 EventSource 流关闭后的错误事件）。
+  // 页面世界记录先到：网络层完成时并入同一条（需同一标签页、同 method+URL、时间窗内）。
   _adoptPageOnly(entry, obs) {
     for (let i = this._observations.length - 1; i >= 0; i -= 1) {
       const po = this._observations[i];
       if (!po.meta.pageOnly) continue;
+      if (po.meta.tabId !== entry.tabId) continue;
       const pt = po.timeline;
       if (pt.method !== entry.method || pt.url !== entry.url) continue;
       if (Math.abs((po.meta.startedAtMs || 0) - entry.startedAtMs) > L2_MATCH_WINDOW_MS) continue;
@@ -901,7 +1057,7 @@ export class DevCapture {
         t.resourceType = pt.resourceType;
       }
       if (l2Used) t.shapeSource = hadNetShape ? MIXED_SHAPE_SOURCE : PAGE_SHAPE_SOURCE;
-      obs.meta = { startedAtMs: entry.startedAtMs, mergedL2: true, pageOnly: false };
+      obs.meta = { startedAtMs: entry.startedAtMs, mergedL2: true, pageOnly: false, tabId: entry.tabId };
       this._observations[i] = obs;
       return true;
     }
@@ -914,7 +1070,7 @@ export class DevCapture {
     const reqCov = entry.requestBodyCoverage ?? (l2 ? l2.requestBodyCoverage : null) ?? (reqBody ? requestBodyCoverageOf(reqBody) : 'none');
     const respBody = entry.responseBody ?? (l2 ? l2.responseBody : null);
     const stream = entry.stream || !!(l2 && l2.stream);
-    let respCov = entry.responseBodyCoverage ?? (l2 ? l2.responseBodyCoverage : null);
+    let respCov = entry.responseBodyCoverage ?? (l2 ? l2.responseBodyCoverage : null) ?? (respBody ? responseBodyCoverageOf(respBody) : null);
     if (!respCov) {
       if (respBody) respCov = responseBodyCoverageOf(respBody);
       else if (pending) respCov = 'pending';
@@ -929,7 +1085,6 @@ export class DevCapture {
     let shapeSource = NETWORK_SHAPE_SOURCE;
     if (hasNetShape && hasL2Shape) shapeSource = MIXED_SHAPE_SOURCE;
     else if (hasL2Shape) shapeSource = PAGE_SHAPE_SOURCE;
-    // 网络层头/状态/耗时优先（由扩展权限拿到，页面世界看不到浏览器自动附带的头）；缺失时用页面世界补充
     const hasReqHeaders = Object.keys(entry.requestHeaders || {}).length > 0;
     const hasRespHeaders = Object.keys(entry.responseHeaders || {}).length > 0;
     const requestHeaders = hasReqHeaders ? entry.requestHeaders : (l2 && l2.requestHeaders ? l2.requestHeaders : entry.requestHeaders);
@@ -944,6 +1099,8 @@ export class DevCapture {
       url: entry.url,
       urlTemplate: entry.urlTemplate,
       sameOrigin: entry.sameOrigin,
+      tab: entry.tabId,
+      frame: entry.frameId,
       status,
       durationMs,
       redirects: entry.redirects,
@@ -960,19 +1117,25 @@ export class DevCapture {
       scope: 'dev-session-network',
       stream,
     });
-    return { timeline: obs.timeline, detail: obs.detail, meta: { startedAtMs: entry.startedAtMs, mergedL2: !!l2, pageOnly: false } };
+    return {
+      timeline: obs.timeline,
+      detail: obs.detail,
+      meta: { startedAtMs: entry.startedAtMs, mergedL2: !!l2, pageOnly: false, tabId: entry.tabId },
+    };
   }
 
-  // ---- 页面 HTML 快照 ----
+  // ---- 页面 HTML 快照（按标签页）----
 
-  async _refreshPage(which) {
+  async _refreshPage(tabId, which) {
     const s = this._session;
-    if (!s || !this._redactor) return;
+    const tab = this._findTab(tabId);
+    if (!s || !tab || !this._redactor || !this._recording) return;
     let snap = null;
     try {
       const fn = typeof this.pageSnapshot === 'function' ? this.pageSnapshot : capturePageSnapshot;
-      const out = await this.api.scripting.executeScript({ target: { tabId: s.tabId }, func: fn });
+      const out = await this.api.scripting.executeScript({ target: { tabId }, func: fn });
       const first = Array.isArray(out) ? out[0] : out;
+      if (first && first.error) throw new Error(String(first.error.message || first.error));
       const res = first && typeof first === 'object' && 'result' in first ? first.result : first;
       if (res && typeof res === 'object' && typeof res.html === 'string') snap = res;
     } catch (e) {
@@ -980,83 +1143,138 @@ export class DevCapture {
       this.logger(`dev-capture page snapshot failed: ${e?.message ?? e}`);
       return;
     }
-    // 等待期间会话结束/切换：丢弃
     if (!this._session || this._session.id !== s.id) return;
+    if (!this._recording) return;
     if (!snap) { this._gaps.add(CAPTURE_GAPS.pageCaptureFailed); return; }
     const url = String(snap.url || '');
     const origin = devOriginOf(url);
-    if (!origin || origin !== s.origin) return; // 页面已离开初始同源，不写入别源内容
+    if (!origin) return; // 非 http(s) 页面不记录
+    if (this.isExcluded(url)) return; // 排除列表命中的地址不记录
+    const liveTab = this._findTab(tabId);
+    if (liveTab) {
+      liveTab.url = url;
+      liveTab.origin = origin;
+    }
     let html = redactHtml(String(snap.html), this._redactor);
+    let truncated = false;
     if (html.length > MAX_PAGE_HTML_CHARS) {
       html = html.slice(0, MAX_PAGE_HTML_CHARS);
+      truncated = true;
       this._gaps.add(CAPTURE_GAPS.pageSnapshotLimit);
     }
     const page = {
+      tabId,
       url,
       title: redactText(String(snap.title || '').slice(0, 500), this._redactor),
       readyState: snap.readyState ? String(snap.readyState).slice(0, 32) : null,
       visibilityState: snap.visibilityState ? String(snap.visibilityState).slice(0, 32) : null,
       html,
+      truncated,
+      capturedAt: new Date(this.now()).toISOString(),
     };
-    if (which === 'initial') this._pages.initial = page;
-    else this._pages.final = page;
+    let slot = this._pages.get(tabId);
+    if (!slot) {
+      slot = { initial: null, final: null };
+      this._pages.set(tabId, slot);
+    }
+    slot[which] = page;
     this._touch();
   }
 
-  // ---- L2 注入与消息处理 ----
-
-  async _ensureL2() {
-    const s = this._session;
-    if (!s) return;
-    if (!this._l2Enabled) {
-      this._l2Status = 'disabled';
-      this._l2Reason = null;
-      // 若此前注入过但本次禁用：仍尝试还原旧包装
-      return;
-    }
-    if (!this.api || !this.api.scripting || typeof this.api.scripting.executeScript !== 'function') {
-      this._l2Status = 'failed';
-      this._l2Reason = 'scripting unavailable';
-      this._touch();
-      return;
-    }
-    const resultOf = (out) => {
-      const first = Array.isArray(out) ? out[0] : out;
-      return first && typeof first === 'object' && 'result' in first ? first.result : first;
-    };
-    try {
-      const bridgeOut = await this.api.scripting.executeScript({
-        target: { tabId: s.tabId }, func: devL2Bridge, args: [this._token],
-      });
-      if (!this._session || this._session.id !== s.id) return;
-      if (resultOf(bridgeOut) === false) throw new Error('L2 bridge injection failed');
-      const mainOut = await this.api.scripting.executeScript({
-        target: { tabId: s.tabId }, world: 'MAIN', func: installPageL2, args: [this._token, MAX_L2_TEXT_CHARS],
-      });
-      if (!this._session || this._session.id !== s.id) return;
-      if (resultOf(mainOut) === false) throw new Error('L2 main-world injection failed');
-      this._l2Status = 'active';
-      this._l2Reason = null;
-      this._touch();
-    } catch (e) {
-      if (!this._session || this._session.id !== s.id) return;
-      this._l2Status = 'failed';
-      this._l2Reason = redactText(String(e?.message ?? e), this._redactor).slice(0, 300);
-      this._touch();
-      this.logger(`dev-capture L2 injection failed (degraded): ${this._l2Reason}`);
+  // 冻结前实时补抓所有绑定标签的顶层页面，保证 final 快照反映当前 DOM（SPA 也能拿到最新）
+  async refreshFinal() {
+    if (!this._session) return;
+    const tabIds = this._session.tabs.map((t) => t.tabId);
+    for (const tabId of tabIds) {
+      try {
+        await this._refreshPage(tabId, 'final');
+      } catch (e) {
+        this.logger(`dev-capture final snapshot failed: ${e?.message ?? e}`);
+      }
     }
   }
 
-  async _restoreL2() {
+  // ---- L2 注入与消息处理（按标签页）----
+
+  _l2Result(out, label) {
+    const first = Array.isArray(out) ? out[0] : out;
+    if (!first || typeof first !== 'object') throw new Error(`${label} injection failed: no result`);
+    if (first.error) throw new Error(`${label} injection failed: ${first.error.message || first.error}`);
+    const res = 'result' in first ? first.result : first;
+    if (res !== true) throw new Error(`${label} injection failed`);
+    return true;
+  }
+
+  async _ensureL2(tabId) {
+    const s = this._session;
+    if (!s) return;
+    const tab = this._findTab(tabId);
+    if (!tab) return;
+    const prev = this._l2ByTab.get(tabId);
+    if (!this._l2Enabled) {
+      this._l2ByTab.set(tabId, { status: 'disabled', reason: null });
+      return;
+    }
+    if (!this._recording) return;
+    if (tab.origin && this.isExcluded(tab.url)) {
+      this._l2ByTab.set(tabId, { status: 'disabled', reason: null });
+      return;
+    }
+    if (!this.api || !this.api.scripting || typeof this.api.scripting.executeScript !== 'function') {
+      this._l2ByTab.set(tabId, { status: 'failed', reason: 'scripting unavailable' });
+      this._touch();
+      return;
+    }
+    try {
+      const bridgeOut = await this.api.scripting.executeScript({
+        target: { tabId }, func: devL2Bridge, args: [this._token],
+      });
+      if (!this._session || this._session.id !== s.id) return;
+      this._l2Result(bridgeOut, 'L2 bridge');
+      const mainOut = await this.api.scripting.executeScript({
+        target: { tabId }, world: 'MAIN', func: installPageL2, args: [this._token],
+      });
+      if (!this._session || this._session.id !== s.id) return;
+      this._l2Result(mainOut, 'L2 main-world');
+      this._l2ByTab.set(tabId, { status: 'active', reason: null });
+      this._touch();
+    } catch (e) {
+      if (!this._session || this._session.id !== s.id) return;
+      const reason = redactText(String(e?.message ?? e), this._redactor).slice(0, 300);
+      this._l2ByTab.set(tabId, { status: 'failed', reason });
+      this._touch();
+      if (!prev || prev.status !== 'failed') this.logger(`dev-capture L2 injection failed (degraded): ${reason}`);
+    }
+  }
+
+  async _restoreL2(tabId) {
     const s = this._session;
     if (!s || !this._l2Enabled) return;
     if (!this.api || !this.api.scripting || typeof this.api.scripting.executeScript !== 'function') return;
     try {
-      await this.api.scripting.executeScript({ target: { tabId: s.tabId }, world: 'MAIN', func: stopPageL2 });
+      await this.api.scripting.executeScript({ target: { tabId }, world: 'MAIN', func: stopPageL2 });
     } catch { /* 页面已关/已离开：旧文档随导航销毁 */ }
     try {
-      await this.api.scripting.executeScript({ target: { tabId: s.tabId }, func: cleanupDevL2Bridge });
+      await this.api.scripting.executeScript({ target: { tabId }, func: cleanupDevL2Bridge });
     } catch { /* ignore */ }
+  }
+
+  // 聚合 L2 状态：任一标签 active 即 active；否则有 failed 报 failed；全部被排除/关闭才是 disabled
+  _l2Status() {
+    if (!this._l2Enabled) return 'disabled';
+    const statuses = [...this._l2ByTab.values()].map((x) => x.status);
+    if (statuses.includes('active')) return 'active';
+    if (statuses.includes('failed')) return 'failed';
+    if (statuses.length > 0 && statuses.every((s) => s === 'disabled')) return 'disabled';
+    if (statuses.includes('pending')) return 'pending';
+    return this._session && this._session.tabs.length > 0 ? 'pending' : 'idle';
+  }
+
+  _l2Reason() {
+    for (const entry of this._l2ByTab.values()) {
+      if (entry.status === 'failed' && entry.reason) return entry.reason;
+    }
+    return null;
   }
 
   async handleL2Message(msg, sender) {
@@ -1067,10 +1285,10 @@ export class DevCapture {
     const s = this._session;
     if (!s || !this._redactor || !this._l2Enabled || msg.token !== this._token) return { ok: false };
     const tabId = sender && sender.tab ? sender.tab.id : undefined;
-    if (typeof tabId !== 'number' || tabId !== s.tabId) return { ok: false };
+    if (typeof tabId !== 'number' || !this._findTab(tabId)) return { ok: false };
     if (sender && sender.frameId !== undefined && sender.frameId !== 0) return { ok: false };
     try {
-      this._applyL2Record(msg.record);
+      this._applyL2Record(msg.record, tabId);
     } catch (e) {
       this.logger(`dev-capture L2 record failed: ${e?.message ?? e}`);
       return { ok: false };
@@ -1078,22 +1296,40 @@ export class DevCapture {
     return { ok: true };
   }
 
-  _applyL2Record(record) {
+  _describeL2Response(record, status) {
+    const raw = sanitizeL2ResponseBody(record.responseBody);
+    if (!raw) return null;
+    const shape = describeCapturedResponseBody(raw, { status, redactor: this._redactor, maxBytes: Number.POSITIVE_INFINITY });
+    if (raw.kind === 'response-text') {
+      const text = redactStructuredText(raw.text, raw.contentType, this._redactor);
+      if (shape) {
+        shape.text = text;
+        if (Number.isFinite(raw.bytes)) shape.bytes = raw.bytes;
+        return shape;
+      }
+      return { contentType: raw.contentType || null, kind: 'text', bytes: Number.isFinite(raw.bytes) ? raw.bytes : text.length, text };
+    }
+    return shape;
+  }
+
+  _applyL2Record(record, tabId) {
+    if (!this._recording) return;
     const api = L2_APIS.includes(record.api) ? record.api : null;
     if (!api) return;
+    const tab = this._findTab(tabId);
+    if (!tab) return;
     const redactor = this._redactor;
     const method = String(record.method || 'GET').trim().toUpperCase().slice(0, 16) || 'GET';
     const rawUrl = typeof record.url === 'string' ? record.url.slice(0, 8192) : '';
     let absUrl = null;
     try {
-      const u = new URL(rawUrl, this._session.origin);
+      const u = new URL(rawUrl, tab.url || tab.origin || undefined);
       if (u.protocol === 'http:' || u.protocol === 'https:' || u.protocol === 'ws:' || u.protocol === 'wss:') absUrl = u.href;
     } catch { absUrl = null; }
     if (!absUrl) return;
-    if (captureOriginOf(absUrl) !== this._session.origin) {
-      this._gaps.add(CAPTURE_GAPS.crossOrigin);
-      return;
-    }
+    if (this.isExcluded(absUrl)) return; // 排除列表命中的地址不记录
+    const origin = captureOriginOf(absUrl);
+    const sameOrigin = !!(tab.origin && origin === tab.origin);
     const url = redactUrl(absUrl, redactor);
     const urlTemplate = this._template(absUrl);
     const requestHeaders = redactHeaderRecord(record.requestHeaders, redactor);
@@ -1103,8 +1339,7 @@ export class DevCapture {
       contentType: headerContentType(requestHeaders), redactor,
     });
     const status = Number.isFinite(record.status) ? Math.round(record.status) : null;
-    const rawRespDesc = sanitizeL2ResponseBody(record.responseBody);
-    const respBody = describeCapturedResponseBody(rawRespDesc, { status, redactor });
+    const respBody = this._describeL2Response(record, status);
     let respCov;
     if (respBody) respCov = responseBodyCoverageOf(respBody);
     else if (record.coverage && typeof record.coverage.responseBody === 'string'
@@ -1140,13 +1375,13 @@ export class DevCapture {
       authHints,
       stream: api === 'websocket' || api === 'eventsource',
     };
-    // 优先合并到同 method+URL、时间窗内的网络层在途/已完成条目；重复上报直接忽略
+    // 合并到同标签、同 method+URL、时间窗内的网络层在途/已完成条目；重复上报直接忽略
     for (const entry of this._pending.values()) {
+      if (entry.tabId !== tabId) continue;
       if (entry.method !== method || entry.url !== url) continue;
       if (Math.abs((entry.startedAtMs || 0) - startedAtMs) > L2_MATCH_WINDOW_MS) continue;
       if (entry.l2) return;
       entry.l2 = l2Payload;
-      // webRequest 把 fetch/EventSource 都报成 xmlhttprequest，页面世界能区分时以页面世界为准
       if ((api === 'fetch' || api === 'eventsource') && entry.resourceType === 'xmlhttprequest') {
         entry.api = api;
         entry.resourceType = api;
@@ -1158,6 +1393,7 @@ export class DevCapture {
     for (let i = this._observations.length - 1; i >= 0; i -= 1) {
       const obs = this._observations[i];
       const t = obs.timeline;
+      if ((obs.meta.tabId ?? t.tab) !== tabId) continue;
       if (t.method !== method || t.url !== url) continue;
       if (Math.abs((obs.meta.startedAtMs || 0) - startedAtMs) > L2_MATCH_WINDOW_MS) continue;
       if (obs.meta.mergedL2 || obs.meta.pageOnly) return;
@@ -1172,7 +1408,9 @@ export class DevCapture {
       method,
       url,
       urlTemplate,
-      sameOrigin: true,
+      sameOrigin,
+      tab: tabId,
+      frame: 0,
       status,
       durationMs,
       redirects,
@@ -1192,7 +1430,7 @@ export class DevCapture {
     this._observations.push({
       timeline: obs.timeline,
       detail: obs.detail,
-      meta: { startedAtMs, mergedL2: true, pageOnly: true },
+      meta: { startedAtMs, mergedL2: true, pageOnly: true, tabId },
     });
     this._touch();
   }
@@ -1242,27 +1480,64 @@ export class DevCapture {
     }
   }
 
+  // ---- 多标签：增删改 ----
+
+  async addTab(tabId, { url = '', origin = null } = {}) {
+    const s = this._session;
+    if (!s) return false;
+    if (this._findTab(tabId)) return true;
+    s.tabs.push({ tabId, origin: origin ?? devOriginOf(url), url });
+    await this._refreshPage(tabId, 'initial');
+    await this._ensureL2(tabId);
+    await this._flush();
+    return true;
+  }
+
+  updateTab(tabId, { url, origin } = {}) {
+    const tab = this._findTab(tabId);
+    if (!tab) return;
+    if (typeof url === 'string') tab.url = url;
+    const nextOrigin = origin !== undefined ? origin : devOriginOf(tab.url);
+    tab.origin = nextOrigin ?? tab.origin;
+  }
+
+  async removeTab(tabId) {
+    const s = this._session;
+    if (!s) return;
+    const idx = s.tabs.findIndex((t) => t.tabId === tabId);
+    if (idx < 0) return;
+    if (this._l2Enabled && this._recording) await this._restoreL2(tabId);
+    s.tabs.splice(idx, 1);
+    this._l2ByTab.delete(tabId);
+    this._touch();
+  }
+
   // ---- 生命周期 ----
+
+  _sessionFrom(session) {
+    return {
+      id: session.id,
+      tabs: tabsFromSession(session),
+      startedAt: Number.isFinite(session.startedAt) ? session.startedAt : this.now(),
+      netAuthorized: session.netAuthorized === true,
+    };
+  }
 
   async start(session, { l2Enabled = true } = {}) {
     if (!session) return;
     this._resetState();
     this._stopped = false;
-    this._session = {
-      id: session.id,
-      tabId: session.tabId,
-      origin: session.origin,
-      startedAt: Number.isFinite(session.startedAt) ? session.startedAt : this.now(),
-      netAuthorized: session.netAuthorized === true,
-    };
+    this._session = this._sessionFrom(session);
     this._token = newToken();
     this._redactor = new Redactor();
     this._netAuthorized = this._session.netAuthorized;
     this._l2Enabled = l2Enabled !== false;
-    this._l2Status = this._l2Enabled ? 'pending' : 'disabled';
+    for (const tab of this._session.tabs) this._l2ByTab.set(tab.tabId, { status: this._l2Enabled ? 'pending' : 'disabled', reason: null });
     this.registerNetwork();
-    await this._refreshPage('initial');
-    await this._ensureL2();
+    for (const tab of this._session.tabs) {
+      await this._refreshPage(tab.tabId, 'initial');
+      await this._ensureL2(tab.tabId);
+    }
     await this._flush();
   }
 
@@ -1275,22 +1550,30 @@ export class DevCapture {
     }
     this._resetState();
     this._stopped = false;
-    this._session = {
-      id: session.id,
-      tabId: session.tabId,
-      origin: session.origin,
-      startedAt: Number.isFinite(session.startedAt) ? session.startedAt : this.now(),
-      netAuthorized: session.netAuthorized === true,
-    };
+    this._session = this._sessionFrom(session);
     this.registerNetwork();
     const payload = await this._readArea();
     if (payload && payload.version === DEV_CAPTURE_VERSION && payload.sessionId === session.id && typeof payload.token === 'string') {
       this._token = payload.token;
       this._l2Enabled = payload.l2Enabled !== false;
-      this._l2Status = typeof payload.l2Status === 'string' ? payload.l2Status : (this._l2Enabled ? 'pending' : 'disabled');
-      this._l2Reason = typeof payload.l2Reason === 'string' ? payload.l2Reason : null;
-      this._pages = { initial: sanitizeStoredPage(payload.pages?.initial), final: sanitizeStoredPage(payload.pages?.final) };
-      if (!this._pages.initial && this._pages.final) this._pages.initial = this._pages.final;
+      this._l2ByTab = new Map();
+      const storedL2 = payload.l2ByTab && typeof payload.l2ByTab === 'object' ? payload.l2ByTab : {};
+      for (const tab of this._session.tabs) {
+        const st = storedL2[String(tab.tabId)];
+        this._l2ByTab.set(tab.tabId, {
+          status: st && typeof st.status === 'string' ? st.status : (this._l2Enabled ? 'pending' : 'disabled'),
+          reason: st && typeof st.reason === 'string' ? st.reason : null,
+        });
+      }
+      const storedPages = payload.pages && typeof payload.pages === 'object' ? payload.pages : {};
+      this._pages = new Map();
+      for (const [key, slot] of Object.entries(storedPages)) {
+        const tabId = Number(key);
+        if (!Number.isInteger(tabId) || !slot || typeof slot !== 'object') continue;
+        const initial = sanitizeStoredPage(slot.initial);
+        const final = sanitizeStoredPage(slot.final);
+        if (initial || final) this._pages.set(tabId, { initial: initial || final, final: final || null });
+      }
       this._observations = Array.isArray(payload.observations)
         ? payload.observations.filter(isStoredObservation).map((obs) => ({
             timeline: obs.timeline,
@@ -1299,6 +1582,7 @@ export class DevCapture {
               startedAtMs: Number.isFinite(obs.meta?.startedAtMs) ? obs.meta.startedAtMs : this.now(),
               mergedL2: obs.meta?.mergedL2 === true,
               pageOnly: obs.meta?.pageOnly === true,
+              tabId: Number.isInteger(obs.meta?.tabId) ? obs.meta.tabId : (Number.isInteger(obs.timeline?.tab) ? obs.timeline.tab : null),
             },
           }))
         : [];
@@ -1316,27 +1600,40 @@ export class DevCapture {
     this._redactor = new Redactor();
     this._netAuthorized = this._session.netAuthorized;
     this._l2Enabled = this.l2EnabledDefault;
-    this._l2Status = this._l2Enabled ? 'pending' : 'disabled';
-    this._pages = { initial: null, final: null };
+    this._l2ByTab = new Map();
+    for (const tab of this._session.tabs) {
+      this._l2ByTab.set(tab.tabId, { status: this._l2Enabled ? 'pending' : 'disabled', reason: null });
+    }
+    this._pages = new Map();
     this._observations = [];
     this._gaps = new Set();
     this._seq = 0;
-    await this._refreshPage('initial');
-    await this._ensureL2();
+    for (const tab of this._session.tabs) {
+      await this._refreshPage(tab.tabId, 'initial');
+      await this._ensureL2(tab.tabId);
+    }
     await this._flush();
   }
 
-  async onTabComplete(session) {
+  async onTabComplete(session, tabId = null) {
     if (!session || !this._session || this._session.id !== session.id) return;
-    if (this._l2Enabled) await this._ensureL2();
-    await this._refreshPage('final');
+    const targets = Number.isInteger(tabId)
+      ? [tabId]
+      : (session.tabId !== undefined ? [session.tabId] : this._session.tabs.map((t) => t.tabId));
+    for (const id of targets) {
+      if (!this._findTab(id)) continue;
+      if (this._l2Enabled) await this._ensureL2(id);
+      await this._refreshPage(id, 'final');
+    }
   }
 
   async stop(reason = 'stopped') {
-    const tabId = this._session ? this._session.tabId : null;
+    const tabIds = this._session ? this._session.tabs.map((t) => t.tabId) : [];
     const had = !!this._session;
-    if (had && reason !== 'cross_origin' && reason !== 'tab_closed') {
-      await this._restoreL2();
+    if (had && reason !== 'tab_closed') {
+      for (const tabId of tabIds) {
+        try { await this._restoreL2(tabId); } catch { /* ignore */ }
+      }
     }
     if (this._flushTimer) {
       clearTimeout(this._flushTimer);
@@ -1349,7 +1646,7 @@ export class DevCapture {
     this._resetState();
     this._stopped = true;
     this._wakeChecked = true;
-    return { tabId, had };
+    return { tabIds, had };
   }
 
   // ---- 序列化 / 存储 ----
@@ -1358,6 +1655,7 @@ export class DevCapture {
     if (!this._session) return;
     this._dirty = true;
     this._revision += 1;
+    if (!this._recording) return;
     this._scheduleFlush();
   }
 
@@ -1366,7 +1664,7 @@ export class DevCapture {
   }
 
   _scheduleFlush() {
-    if (!this._session || !this.area) return;
+    if (!this._session || !this.area || !this._recording) return;
     if (this._flushTimer) return;
     const timer = setTimeout(() => {
       this._flushTimer = null;
@@ -1377,10 +1675,10 @@ export class DevCapture {
   }
 
   async _flush() {
-    if (!this._session) return;
+    if (!this._session || !this._recording) return;
     if (this._flushing) {
       await this._flushing.catch(() => {});
-      if (this._dirty && this._session) {
+      if (this._dirty && this._session && this._recording) {
         this._dirty = false;
         await this._writeArea(this._serialize());
       }
@@ -1393,23 +1691,23 @@ export class DevCapture {
     } catch { /* _writeArea 已处理 */ } finally {
       this._flushing = null;
     }
-    if (this._dirty && this._session) this._scheduleFlush();
+    if (this._dirty && this._session && this._recording) this._scheduleFlush();
   }
 
   _serialize() {
+    const pages = {};
+    for (const [tabId, slot] of this._pages.entries()) pages[String(tabId)] = slot;
+    const l2ByTab = {};
+    for (const [tabId, st] of this._l2ByTab.entries()) l2ByTab[String(tabId)] = st;
     return {
       version: DEV_CAPTURE_VERSION,
       sessionId: this._session.id,
       token: this._token,
       updatedAt: new Date(this.now()).toISOString(),
       l2Enabled: this._l2Enabled,
-      l2Status: this._l2Status,
-      l2Reason: this._l2Reason,
+      l2ByTab,
       gaps: [...this._gaps],
-      pages: {
-        initial: this._pages.initial,
-        final: this._pages.final,
-      },
+      pages,
       observations: this._observations.map((obs) => ({ timeline: obs.timeline, detail: obs.detail, meta: obs.meta })),
       seq: this._seq,
       maxTag: this._redactor ? this._redactor.maxTag : 0,
@@ -1428,7 +1726,11 @@ export class DevCapture {
       const first = !this._storageFailed;
       this._storageFailed = true;
       this._storageError = String(e?.message ?? e).slice(0, 300);
-      if (first) this.logger(`dev-capture storage write failed (kept in memory): ${this._storageError}`);
+      // 配额写满：停止记录（保留内存中已有观测供用户手动冻结），不自动冻结入队
+      this._recording = false;
+      this._stopReason = 'storage-limit';
+      this._dirty = false;
+      if (first) this.logger(`dev-capture storage write failed (recording stopped, kept in memory): ${this._storageError}`);
     }
   }
 
@@ -1456,25 +1758,29 @@ export class DevCapture {
 
   _gapsNow() {
     const gaps = new Set(this._gaps);
-    gaps.add(CAPTURE_GAPS.crossOrigin);
     if (this._netAuthorized) {
       if (!this._networkRegistered) gaps.add(CAPTURE_GAPS.networkUnavailable);
       if (this._headersFallback) gaps.add(CAPTURE_GAPS.extraHeadersFallback);
       gaps.add(CAPTURE_GAPS.serviceWorker);
-      gaps.add(CAPTURE_GAPS.responseBody);
+      gaps.add(CAPTURE_GAPS.subframeBody);
+      gaps.add(CAPTURE_GAPS.navigationBody);
     } else {
       gaps.add(CAPTURE_GAPS.networkUnauthorized);
     }
     if (this._l2Enabled) {
-      if (this._l2Status === 'failed') {
+      const l2Status = this._l2Status();
+      if (l2Status === 'failed') {
         gaps.add(CAPTURE_GAPS.l2Failed);
+        gaps.add(CAPTURE_GAPS.responseBody);
       } else {
+        if (l2Status !== 'active') gaps.add(CAPTURE_GAPS.responseBody);
         gaps.add(CAPTURE_GAPS.streams);
         gaps.add(CAPTURE_GAPS.beforeInjection);
         if (!this._netAuthorized) gaps.add(CAPTURE_GAPS.otherApis);
       }
     } else {
       gaps.add(CAPTURE_GAPS.l2Disabled);
+      gaps.add(CAPTURE_GAPS.responseBody);
     }
     if (this._storageFailed) gaps.add(CAPTURE_GAPS.storageLimit);
     return [...gaps];
@@ -1485,26 +1791,55 @@ export class DevCapture {
     if (this._netAuthorized && this._networkRegistered) {
       cov.push('request.network', 'request.headers', 'request.requestBodyShape');
     }
-    if (this._l2Enabled && this._l2Status === 'active') {
-      cov.push('request.pageWorld', 'request.responseBodyShape');
+    if (this._l2Enabled && this._l2Status() === 'active') {
+      cov.push('request.pageWorld', 'request.responseBodyShape', 'request.responseBodyText');
     }
     return cov;
   }
 
   _pageCount() {
-    const initial = this._pages.initial;
-    const final = this._pages.final;
-    return (initial ? 1 : 0) + (final ? 1 : 0) + (initial && !final ? 1 : 0);
+    let n = 0;
+    for (const slot of this._pages.values()) {
+      if (slot.initial) n += 1;
+      if (slot.final) n += 1;
+      else if (slot.initial) n += 1;
+    }
+    return n;
   }
 
-  // 生成 ObservationLog 信封与全部条目详情（供 P2.4 冻结快照/交付或测试）。
+  _metaOrigins() {
+    const origins = [];
+    const seen = new Set();
+    const push = (o) => {
+      if (!o || seen.has(o)) return;
+      seen.add(o);
+      origins.push(o);
+    };
+    if (this._session) for (const tab of this._session.tabs) push(tab.origin);
+    for (const obs of this._observations) push(captureOriginOf(obs.timeline?.url));
+    for (const slot of this._pages.values()) {
+      if (slot.initial) push(devOriginOf(slot.initial.url));
+      if (slot.final) push(devOriginOf(slot.final.url));
+    }
+    return origins;
+  }
+
+  // 生成 ObservationLog 信封与全部条目详情（供冻结快照/交付或测试）。
   // endedAt 仅冻结交付时传入（结束采集的时刻）；活跃会话拉取保持 endedAt=null。
   snapshot({ endedAt = null } = {}) {
     if (!this._session || !this._redactor) return null;
     const s = this._session;
+    const origins = this._metaOrigins();
+    const tabsMeta = s.tabs.map((t) => ({
+      tab: t.tabId,
+      origin: t.origin ?? null,
+      url: t.url ? redactUrl(t.url, this._redactor) : '',
+    }));
     const log = new ObservationLog({
       browser: this.browser,
-      origin: s.origin,
+      origin: tabsMeta[0]?.origin ?? origins[0] ?? null,
+      origins,
+      tabs: tabsMeta,
       startedAt: new Date(s.startedAt).toISOString(),
       layers: ['page', 'request'],
       coverage: this._coverageNow(),
@@ -1514,15 +1849,21 @@ export class DevCapture {
       if (!page) return;
       log.addPage({
         phase,
+        tab: Number.isInteger(page.tabId) ? page.tabId : undefined,
         url: page.url,
         title: page.title,
         readyState: page.readyState ?? null,
         visibilityState: page.visibilityState ?? null,
         html: page.html,
+        capturedAt: page.capturedAt ?? null,
       });
     };
-    addP(this._pages.initial, 'initial');
-    addP(this._pages.final || this._pages.initial, 'final');
+    for (const [tabId, slot] of this._pages.entries()) {
+      const initial = slot.initial;
+      const final = slot.final || slot.initial;
+      if (initial) addP({ ...initial, tabId }, 'initial');
+      if (final) addP({ ...final, tabId }, 'final');
+    }
     for (const obs of this._observations) log.addRequest(obs.timeline, obs.detail);
     for (const entry of this._pending.values()) {
       const obs = this._buildNetworkObservation(entry, true);
@@ -1534,16 +1875,22 @@ export class DevCapture {
 
   status() {
     const active = !!this._session;
+    const l2Status = active ? this._l2Status() : (this._l2Enabled ? 'idle' : 'disabled');
     const out = {
       active,
       l2Enabled: active ? this._l2Enabled : this.l2EnabledDefault,
-      l2Status: active ? this._l2Status : 'idle',
+      l2Status,
       requests: active ? this._observations.length + this._pending.size : 0,
       pages: active ? this._pageCount() : 0,
+      tabs: active ? this._session.tabs.length : 0,
       gaps: active ? this._gapsNow() : [],
       storageFailed: this._storageFailed,
+      recording: active ? this._recording === true : false,
+      stopped: active ? this._recording === false : false,
     };
-    if (active && this._l2Reason) out.l2Reason = this._l2Reason;
+    if (active && this._stopReason) out.stopReason = this._stopReason;
+    const reason = active ? this._l2Reason() : null;
+    if (active && reason) out.l2Reason = reason;
     if (active || this._networkRegistered || this._networkError || this._netAuthorized) {
       out.network = {
         authorized: !!this._netAuthorized,

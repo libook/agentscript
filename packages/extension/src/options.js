@@ -820,6 +820,8 @@ $('approve').addEventListener('click', async () => {
   closeApproval();
   showNotice(r.replacing ? t('install_done_update', { id: r.id }) : t('install_done_new', { id: r.id }));
   await refreshScripts();
+  // 为审批由后台打开的选项页标签：批准后自动关闭（用户手动打开的页面不受影响）
+  try { await api.runtime.sendMessage({ type: 'approval_done' }); } catch { /* 后台不可用则保持当前页 */ }
 });
 
 async function rejectApproval() {
@@ -833,6 +835,7 @@ async function rejectApproval() {
     pendingFilled = false;
   }
   closeApproval();
+  try { await api.runtime.sendMessage({ type: 'approval_done' }); } catch { /* 后台不可用则保持当前页 */ }
 }
 $('reject').addEventListener('click', rejectApproval);
 
@@ -2150,8 +2153,9 @@ $('trialClose').addEventListener('click', closeTrial);
 // ---------- 开发会话（P2.2，议题 #17 / ADR-0028）----------
 // 只读观测会话的状态面板：展示绑定标签页/剩余时间/网络观测授权，提供停止与清空。
 // 会话只能由用户在工具栏弹窗里主动开启；Agent/CLI 不能在这里或后台开启。
-let devStatus = { session: null, netAuthorized: false, netPendingReload: false, capture: null, frozen: null };
+let devStatus = { session: null, netAuthorized: false, netPendingReload: false, capture: null, frozen: [] };
 let devNoticeKey = null;
+let devExcludeLoaded = false;
 
 // 授权后需要重载扩展/重启浏览器才生效：标记存 storage.session，重载/重启会清空它。
 async function rememberDevNetPendingReload(pending) {
@@ -2172,14 +2176,25 @@ function fmtDevClock(ms) {
 
 function renderDev() {
   const session = devStatus.session;
-  const frozen = session ? null : devStatus.frozen;
+  const frozen = Array.isArray(devStatus.frozen) ? devStatus.frozen : [];
+  const frozenCount = frozen.length;
+  const tabCount = session ? (Array.isArray(session.tabs) ? session.tabs.length : 1) : 0;
   $('devState').textContent = session
-    ? t('dev_panel_active', { remaining: fmtDevClock(session.remainingMs), origin: session.origin })
-    : (frozen
-      ? t('dev_panel_frozen', { remaining: fmtDevClock(frozen.remainingMs), requests: frozen.requests })
-      : t('dev_panel_idle'));
-  $('devUrl').textContent = session ? session.url : (frozen ? (frozen.origin ?? '') : '');
-  $('devUrl').hidden = !session && !frozen;
+    ? t('dev_panel_active', { count: tabCount, remaining: fmtDevClock(session.remainingMs) })
+    : (frozenCount ? t('dev_panel_frozen', { count: frozenCount }) : t('dev_panel_idle'));
+  const tabUrls = session && Array.isArray(session.tabs)
+    ? session.tabs.map((x) => x.url || x.origin || '').filter(Boolean)
+    : [];
+  $('devUrl').textContent = tabUrls.join('\n');
+  $('devUrl').hidden = tabUrls.length === 0;
+  $('devFrozenInfo').textContent = frozen.map((f) => t('dev_frozen_item', {
+    id: f.snapshotId ?? '',
+    origin: f.origin ?? '',
+    pages: f.pages ?? 0,
+    requests: f.requests ?? 0,
+    createdAt: f.createdAt ?? '',
+  })).join('\n');
+  $('devFrozenInfo').hidden = frozenCount === 0;
   const authorized = session ? session.netAuthorized === true : devStatus.netAuthorized === true;
   const authorizedStatus = devStatus.netAuthorized === true;
   const pendingReload = authorizedStatus && devStatus.netPendingReload === true;
@@ -2191,14 +2206,14 @@ function renderDev() {
   if (session) {
     if (session.netAuthorized !== true) devGuideKey = 'net_guide_session';
     else if (pendingReload) devGuideKey = 'net_guide_session_ineffective';
-  } else if (!frozen) {
+  } else {
     if (!authorizedStatus) devGuideKey = 'net_guide_unauthorized';
     else if (pendingReload && devNoticeKey !== 'dev_net_granted_reload') devGuideKey = 'net_guide_reload';
   }
   $('devNetGuide').hidden = !devGuideKey;
   $('devNetGuide').textContent = devGuideKey ? t(devGuideKey) : '';
-  const showDevGrant = !session && !frozen && !authorizedStatus;
-  const showDevReload = !session && !frozen && authorizedStatus && pendingReload;
+  const showDevGrant = !session && !authorizedStatus;
+  const showDevReload = !session && authorizedStatus && pendingReload;
   $('devGrantNet').hidden = !showDevGrant;
   $('devReloadExt').hidden = !showDevReload;
   $('devGrantNet').disabled = !showDevGrant;
@@ -2206,26 +2221,56 @@ function renderDev() {
   $('devDone').hidden = !session;
   $('devStop').hidden = !session;
   $('devClear').hidden = !session;
-  $('devFrozenClear').hidden = !frozen;
+  $('devFrozenClear').hidden = frozenCount === 0;
   $('devDone').disabled = !session;
-  $('devFrozenClear').disabled = !frozen;
+  $('devFrozenClear').disabled = frozenCount === 0;
   $('devStop').disabled = !session;
   $('devClear').disabled = !session;
   $('devDone').setAttribute('aria-disabled', String(!session));
-  $('devFrozenClear').setAttribute('aria-disabled', String(!frozen));
+  $('devFrozenClear').setAttribute('aria-disabled', String(frozenCount === 0));
   $('devStop').setAttribute('aria-disabled', String(!session));
   $('devClear').setAttribute('aria-disabled', String(!session));
   let noteKey = devNoticeKey;
   if (session && devStatus.capture) {
-    if (devStatus.capture.storageFailed) noteKey = 'dev_capture_storage_full';
+    const storageFull = devStatus.capture.storageFailed
+      || (devStatus.capture.recording === false && devStatus.capture.stopReason === 'storage-limit');
+    if (storageFull) noteKey = 'dev_capture_storage_full';
     else if (devStatus.capture.l2Status === 'failed') noteKey = 'dev_capture_l2_failed';
   }
   $('devNote').hidden = !noteKey;
   $('devNote').textContent = noteKey ? t(noteKey) : '';
 }
 
+async function loadDevExcludes() {
+  try {
+    const got = await api.storage.local.get(['devExclude']);
+    const list = Array.isArray(got.devExclude) ? got.devExclude : [];
+    $('devExclude').value = list.map(String).join('\n');
+    devExcludeLoaded = true;
+  } catch {
+    // 读取失败时保留编辑框现状，下次切到本页再试
+  }
+}
+
+async function saveDevExcludes() {
+  const list = [...new Set($('devExclude').value
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean))];
+  try {
+    await api.storage.local.set({ devExclude: list });
+    $('devExclude').value = list.join('\n');
+    $('devExcludeNote').textContent = t('dev_exclude_saved');
+    $('devExcludeNote').hidden = false;
+  } catch {
+    devNoticeKey = 'dev_err_generic';
+  }
+  renderDev();
+}
+
 async function refreshDev() {
   if ($('panelDev').hidden) return;
+  if (!devExcludeLoaded) await loadDevExcludes();
   try {
     const res = await api.runtime.sendMessage({ type: 'dev_status' });
     if (res && res.ok) {
@@ -2235,7 +2280,7 @@ async function refreshDev() {
         netAuthorized,
         netPendingReload: netAuthorized && (res.netPendingReload === true || res.capture?.network?.registered === false),
         capture: res.capture ?? null,
-        frozen: res.frozen ?? null,
+        frozen: Array.isArray(res.frozen) ? res.frozen : [],
       };
     }
   } catch {
@@ -2248,6 +2293,12 @@ async function endDevSession(type) {
   devNoticeKey = null;
   try { await api.runtime.sendMessage({ type }); } catch { /* 状态由下一次刷新纠正 */ }
   await refreshDev();
+}
+
+// 「停止并清空」：先停止会话，再清空冻结快照队列
+async function stopAndClearDev() {
+  await endDevSession('dev_session_stop');
+  await endDevSession('dev_session_clear');
 }
 
 async function freezeDevSession() {
@@ -2283,8 +2334,10 @@ function reloadDevExtension() {
 
 $('devDone').addEventListener('click', freezeDevSession);
 $('devStop').addEventListener('click', () => endDevSession('dev_session_stop'));
-$('devClear').addEventListener('click', () => endDevSession('dev_session_clear'));
+$('devClear').addEventListener('click', stopAndClearDev);
 $('devFrozenClear').addEventListener('click', () => endDevSession('dev_session_clear'));
+$('devExcludeSave').addEventListener('click', saveDevExcludes);
+$('devExclude').addEventListener('input', () => { $('devExcludeNote').hidden = true; });
 $('devGrantNet').addEventListener('click', grantDevNet);
 $('devReloadExt').addEventListener('click', reloadDevExtension);
 

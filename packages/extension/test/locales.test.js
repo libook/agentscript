@@ -39,8 +39,11 @@ const NOT_TEXT = new Set([
   'cancel_task', 'clear_queue', 'get_cli_offer', 'clear_cli_offer',
   // 编辑器试跑（P1.4）
   'editor_trial_run', 'editor_trial_cancel',
-  // 开发会话（P2.2 / P2.4）
+  // 开发会话（P2.2 / P2.4 / ADR-0030）
   'dev_status', 'dev_session_start', 'dev_session_stop', 'dev_session_clear', 'dev_session_stop_ui', 'dev_session_l2', 'dev_session_freeze',
+  'dev_session_add_tab', 'dev_session_remove_tab', 'approval_done',
+  // 宿主→扩展通道的查询帧类型（dev-session.js 过滤掉帧类型字段）
+  'query_capture',
   // 开发会话结束原因（内部标识，不直接显示）
   'user_stopped', 'cross_origin', 'tab_closed', 'invalid_session', 'frozen_expired',
 ]);

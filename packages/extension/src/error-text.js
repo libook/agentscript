@@ -56,6 +56,7 @@ export const TEXT_KEYS = {
   RESULT_TOO_LARGE: 'err_result_too_large',
   URL_MISMATCH: 'err_url_mismatch',
   PAGE_NAVIGATED: 'err_page_navigated',
+  HOST_PERMISSION_MISSING: 'err_host_permission_missing',
   PAGE_INCOMPATIBLE: 'err_page_incompatible',
   PAGE_CLOSED: 'err_page_closed',
   INVOCATION_CANCELLED: 'err_invocation_cancelled',

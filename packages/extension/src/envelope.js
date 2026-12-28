@@ -9,7 +9,7 @@ export const SECTIONS = Object.freeze(['page', 'request', 'runtime']);
 
 const REQUEST_CATALOG_KEYS = [
   'group', 'trigger', 'method', 'url', 'urlTemplate', 'sameOrigin', 'status', 'durationMs',
-  'resourceType', 'redirects', 'authHints', 'coverage',
+  'resourceType', 'redirects', 'authHints', 'coverage', 'tab', 'frame',
 ];
 
 function byteLength(text) {
@@ -20,6 +20,8 @@ export class ObservationLog {
   constructor({
     browser = 'unknown',
     origin = null,
+    origins = null,
+    tabs = null,
     startedAt = new Date().toISOString(),
     layers = [],
     coverage = [],
@@ -34,6 +36,8 @@ export class ObservationLog {
       coverage: [...coverage],
       gaps: [...gaps],
     };
+    if (Array.isArray(origins)) this.meta.origins = [...origins];
+    if (Array.isArray(tabs)) this.meta.tabs = tabs.map((t) => ({ ...t }));
     this.catalog = { page: [], request: [], runtime: [] };
     this._details = { page: new Map(), request: new Map(), runtime: new Map() };
     this._counts = { page: 0, request: 0 };
@@ -45,20 +49,25 @@ export class ObservationLog {
     return this.envelope();
   }
 
-  addPage({ phase = 'initial', url = '', title = '', readyState = null, visibilityState = null, html = '' } = {}) {
+  addPage({ phase = 'initial', tab = null, url = '', title = '', readyState = null, visibilityState = null, html = '', capturedAt = null } = {}) {
     const id = `page:${++this._counts.page}`;
     const detail = { id, phase, url, title };
+    if (Number.isInteger(tab)) detail.tab = tab;
+    if (capturedAt) detail.capturedAt = String(capturedAt);
     if (readyState !== null) detail.readyState = readyState;
     if (visibilityState !== null) detail.visibilityState = visibilityState;
     detail.html = String(html ?? '');
-    this.catalog.page.push({
+    const item = {
       id,
       phase,
       url,
       title,
       summary: 'rendered HTML',
       bytes: byteLength(detail.html),
-    });
+    };
+    if (Number.isInteger(tab)) item.tab = tab;
+    if (capturedAt) item.capturedAt = String(capturedAt);
+    this.catalog.page.push(item);
     this._details.page.set(id, detail);
     return id;
   }
@@ -94,18 +103,21 @@ export class ObservationLog {
 
   // 给宿主/Agent 的清单（不含详情）；meta 的数组复制一份避免被后续修改影响
   envelope() {
+    const meta = {
+      browser: this.meta.browser,
+      origin: this.meta.origin,
+      startedAt: this.meta.startedAt,
+      endedAt: this.meta.endedAt,
+      layers: [...this.meta.layers],
+      coverage: [...this.meta.coverage],
+      gaps: [...this.meta.gaps],
+    };
+    if (Array.isArray(this.meta.origins)) meta.origins = [...this.meta.origins];
+    if (Array.isArray(this.meta.tabs)) meta.tabs = this.meta.tabs.map((t) => ({ ...t }));
     return {
       kind: OBSERVATION_KIND,
       version: OBSERVATION_VERSION,
-      meta: {
-        browser: this.meta.browser,
-        origin: this.meta.origin,
-        startedAt: this.meta.startedAt,
-        endedAt: this.meta.endedAt,
-        layers: [...this.meta.layers],
-        coverage: [...this.meta.coverage],
-        gaps: [...this.meta.gaps],
-      },
+      meta,
       catalog: {
         page: this.catalog.page.map((item) => ({ ...item })),
         request: this.catalog.request.map((item) => ({ ...item })),

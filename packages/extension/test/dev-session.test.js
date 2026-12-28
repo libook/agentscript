@@ -6,7 +6,7 @@ import {
   devOriginOf, normalizeDuration,
 } from '../src/dev-session.js';
 
-function makeEnv({ tabs = {}, permitted = false, now = 1_000_000 } = {}) {
+function makeEnv({ tabs = {}, permitted = false, now = 1_000_000, localData = {} } = {}) {
   const calls = { badge: [], titles: [], alarms: [], scripts: [] };
   const data = {};
   const clock = { t: now };
@@ -31,6 +31,16 @@ function makeEnv({ tabs = {}, permitted = false, now = 1_000_000 } = {}) {
     },
     permissions: {
       async contains(req) { return req?.permissions?.includes('webRequest') ? permitted : false; },
+    },
+    storage: {
+      local: {
+        async get(key) {
+          const keys = Array.isArray(key) ? key : [key];
+          const out = {};
+          for (const k of keys) if (k in localData) out[k] = localData[k];
+          return out;
+        },
+      },
     },
   };
   const area = {
@@ -169,14 +179,14 @@ test('到期：tick 与 status 都会结束会话并记录原因', async () => {
   assert.ok(env.calls.badge.some((b) => b.tabId === 7 && b.text === ''));
 });
 
-test('生命周期：同源导航继续（更新 URL 并补挂横幅），跨源导航、关页立即结束', async () => {
+test('生命周期：跨源导航继续（更新 URL/origin 并补挂横幅），其他标签不影响本会话', async () => {
   const env = makeEnv({ tabs: { 7: { id: 7, url: 'https://a.test/start' } } });
   const mgr = env.make();
   await mgr.start({ tabId: 7 });
   // SPA 同源路由：继续采集，URL 更新
   await mgr.handleTabUrl(7, 'https://a.test/app/next');
   assert.equal((await mgr.status()).session.url, 'https://a.test/app/next');
-  // 同源文档加载完成：补挂横幅
+  // 文档加载完成：补挂横幅
   const before = env.calls.scripts.filter((s) => s.func?.name === 'showDevBanner').length;
   await mgr.handleTabComplete(7, { id: 7, url: 'https://a.test/app/next' });
   assert.equal(env.calls.scripts.filter((s) => s.func?.name === 'showDevBanner').length, before + 1);
@@ -184,25 +194,46 @@ test('生命周期：同源导航继续（更新 URL 并补挂横幅），跨源
   await mgr.handleTabUrl(99, 'https://other.test/');
   await mgr.handleTabRemoved(99);
   assert.ok((await mgr.status()).session);
-  // 跨源导航：结束
+  // 跨源导航：继续采集，origin 跟随当前文档
   await mgr.handleTabUrl(7, 'https://other.test/page');
-  assert.equal((await mgr.status()).session, null);
-  assert.ok(env.logs.some((l) => l.includes('cross_origin')));
-  assert.equal(env.data[DEV_SESSION_KEY], undefined);
+  const st = await mgr.status();
+  assert.ok(st.session, '跨源导航不结束会话');
+  assert.equal(st.session.origin, 'https://other.test');
+  assert.equal(st.session.url, 'https://other.test/page');
+  assert.ok(!env.logs.some((l) => l.includes('cross_origin')));
+  assert.ok(env.data[DEV_SESSION_KEY]);
 });
 
-test('生命周期：授权标签页被关闭立即结束', async () => {
-  const env = makeEnv({ tabs: { 7: { id: 7, url: 'https://a.test/' } } });
+test('生命周期：关闭标签只移除绑定，所有标签关闭后会话仍保持到手动停止或到期', async () => {
+  const env = makeEnv({ tabs: { 7: { id: 7, url: 'https://a.test/' }, 8: { id: 8, url: 'https://b.test/x' } } });
   const mgr = env.make();
   await mgr.start({ tabId: 7 });
+  const added = await mgr.addTab(8);
+  assert.equal(added.ok, true);
+  assert.equal(added.added, true);
+  assert.equal((await mgr.status()).session.tabs.length, 2);
+
+  delete env.tabs[8];
+  await mgr.handleTabRemoved(8);
+  let st = await mgr.status();
+  assert.equal(st.session.tabs.length, 1);
+  assert.equal(st.session.tabs[0].tabId, 7);
+
   delete env.tabs[7];
   await mgr.handleTabRemoved(7);
+  st = await mgr.status();
+  assert.ok(st.session, '所有标签关闭后会话仍保持到手动停止或到期');
+  assert.equal(st.session.tabs.length, 0);
+  assert.equal(st.session.tabId, null);
+  assert.ok(env.data[DEV_SESSION_KEY], '存储里的会话仍存在（等待用户停止或到期）');
+  assert.ok(!env.logs.some((l) => l.includes('tab_closed')));
+
+  await mgr.stop('user_stopped');
   assert.equal((await mgr.status()).session, null);
-  assert.ok(env.logs.some((l) => l.includes('tab_closed')));
   assert.equal(env.data[DEV_SESSION_KEY], undefined);
 });
 
-test('SW 重启恢复：新实例从 storage.session 取回有效会话；过期/关页/跨源则丢弃', async () => {
+test('SW 重启恢复：新实例从 storage.session 取回有效会话；已关闭标签被移除、跨源保留当前 origin', async () => {
   const env = makeEnv({ tabs: { 7: { id: 7, url: 'https://a.test/x' } } });
   const mgr1 = env.make();
   const started = await mgr1.start({ tabId: 7 });
@@ -222,21 +253,85 @@ test('SW 重启恢复：新实例从 storage.session 取回有效会话；过期
   assert.equal((await m2.status()).session, null);
   assert.equal(envExp.data[DEV_SESSION_KEY], undefined);
 
-  // 标签页已不存在
+  // 标签页已不存在：只从绑定中移除，会话仍保留（直到手动停止或到期）
   const envGone = makeEnv({ tabs: { 7: { id: 7, url: 'https://a.test/x' } } });
   await envGone.make().start({ tabId: 7 });
   delete envGone.tabs[7];
   const mGone = envGone.make();
-  assert.equal((await mGone.status()).session, null);
-  assert.equal(envGone.data[DEV_SESSION_KEY], undefined);
+  const stGone = await mGone.status();
+  assert.ok(stGone.session, '绑定标签关闭不结束会话');
+  assert.deepEqual(stGone.session.tabs, []);
+  assert.ok(envGone.data[DEV_SESSION_KEY], '会话记录保留');
 
-  // 标签页已跳到别的源
+  // 标签页已跳到别的源：会话继续，origin/url 跟随当前文档
   const envMoved = makeEnv({ tabs: { 7: { id: 7, url: 'https://a.test/x' } } });
   await envMoved.make().start({ tabId: 7 });
   envMoved.tabs[7] = { id: 7, url: 'https://elsewhere.test/y' };
   const mMoved = envMoved.make();
-  assert.equal((await mMoved.status()).session, null);
-  assert.equal(envMoved.data[DEV_SESSION_KEY], undefined);
+  const stMoved = await mMoved.status();
+  assert.ok(stMoved.session);
+  assert.equal(stMoved.session.origin, 'https://elsewhere.test');
+  assert.equal(stMoved.session.tabs[0].url, 'https://elsewhere.test/y');
+  assert.ok(envMoved.data[DEV_SESSION_KEY]);
+});
+
+test('多标签：手动接入/按 opener 自动纳入/移除；非 http 或命中排除列表的地址被拒绝', async () => {
+  const env = makeEnv({
+    tabs: {
+      7: { id: 7, url: 'https://a.test/' },
+      8: { id: 8, url: 'https://b.test/x' },
+      9: { id: 9, url: 'chrome://settings' },
+      10: { id: 10, url: 'https://login.secret.example.com/auth' },
+      11: { id: 11, url: 'https://c.test/' },
+    },
+    localData: { devExclude: ['secret.example.com'] },
+  });
+  const mgr = env.make();
+  const blockedStart = await mgr.start({ tabId: 10 });
+  assert.equal(blockedStart.ok, false);
+  assert.equal(blockedStart.error.code, 'DEV_SESSION_URL');
+  assert.match(blockedStart.error.message, /exclusion/);
+
+  const started = await mgr.start({ tabId: 7 });
+  assert.equal(started.ok, true);
+  assert.equal(started.session.tabs.length, 1);
+
+  // 接入另一个源（不限同源）
+  const added = await mgr.addTab(8);
+  assert.equal(added.ok, true);
+  assert.equal(added.added, true);
+  assert.equal(added.session.tabs.length, 2);
+  assert.deepEqual(added.session.tabs.map((t) => t.origin), ['https://a.test', 'https://b.test']);
+  const dup = await mgr.addTab(8);
+  assert.equal(dup.ok, true);
+  assert.equal(dup.added, false);
+  assert.equal((await mgr.addTab(9)).error.code, 'DEV_SESSION_URL', '非 http(s) 不能接入');
+  assert.equal((await mgr.addTab(10)).error.code, 'DEV_SESSION_URL', '排除列表命中的地址不能接入');
+  assert.equal((await mgr.addTab(99)).error.code, 'DEV_SESSION_TAB');
+
+  // 已绑定标签打开的新标签自动纳入；无关标签与内部页不纳入
+  await mgr.handleTabCreated({ id: 11, openerTabId: 7, url: 'https://c.test/' });
+  assert.equal((await mgr.status()).session.tabs.length, 3);
+  await mgr.handleTabCreated({ id: 12, openerTabId: 999, url: 'https://d.test/' });
+  await mgr.handleTabCreated({ id: 13, openerTabId: 7, url: 'chrome://extensions' });
+  assert.equal((await mgr.status()).session.tabs.length, 3);
+
+  // 移除单个标签：不结束会话
+  const removed = await mgr.removeTab(8);
+  assert.equal(removed.ok, true);
+  assert.deepEqual(removed.session.tabs.map((t) => t.tabId), [7, 11]);
+  await mgr.removeTab(404);
+  assert.equal((await mgr.status()).session.tabs.length, 2);
+
+  // 刷新排除列表后生效
+  env.api.storage.local.get = async () => ({ devExclude: ['b.test'] });
+  await mgr.refreshExcludes();
+  assert.equal(mgr.isExcludedUrl('https://sub.b.test/x'), true);
+  assert.equal(mgr.isExcludedUrl('https://a.test/x'), false);
+  const reAdd = await mgr.addTab(8);
+  assert.equal(reAdd.ok, false);
+  assert.equal(reAdd.error.code, 'DEV_SESSION_URL');
+  assert.match(reAdd.error.message, /exclusions/);
 });
 
 test('storage.session 不可用时仍可用内存维持会话（SW 挂起即丢）', async () => {
