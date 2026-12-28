@@ -163,6 +163,38 @@ test('submitChrome 预查发现目标版本已提交时跳过且不上传', asyn
   }
 });
 
+test('submitChrome 提供 CHROME_ACCESS_TOKEN（WIF）时直接调用 API，优先于服务账号且不换取 token', async () => {
+  const version = '0.7.5';
+  const mock = await startMock(({ method, pathname }) => {
+    if (method === 'GET' && pathname.endsWith(':fetchStatus')) {
+      return {
+        body: { publishedItemRevisionStatus: { distributionChannels: [{ crxVersion: version }] } },
+      };
+    }
+    return undefined;
+  });
+  try {
+    const assets = makeAssets('chrome-wif', version);
+    const result = await submitChrome({
+      version,
+      zipPath: assets.chromeZip,
+      publisherId: 'pub-1',
+      itemId: CHROME_ITEM_ID,
+      accessToken: '  wif-access-token  ',
+      serviceAccount: serviceAccount(),
+      apiBase: mock.url,
+      tokenUrl: `${mock.url}/token`,
+    });
+    assert.equal(result.status, 'skipped');
+    assert.match(result.detail, /已有版本 0\.7\.5（已发布）/);
+    assert.equal(mock.requests.some((r) => r.pathname === '/token'), false);
+    assert.equal(mock.requests.length, 1);
+    assert.equal(mock.requests[0].headers.authorization, 'Bearer wif-access-token');
+  } finally {
+    await mock.close();
+  }
+});
+
 test('submitChrome 上传→轮询→提交审核并记录 warnings', async () => {
   const version = '0.7.5';
   let statusCalls = 0;
@@ -302,11 +334,23 @@ test('submitChrome 处理上传失败、轮询超时与 dry-run', async () => {
     version,
     zipPath: assets.chromeZip,
     publisherId: '',
+    accessToken: '',
     serviceAccount: '',
     dryRun: true,
   });
   assert.equal(noCreds.status, 'dry-run');
   assert.match(noCreds.detail, /跳过商店预查/);
+
+  await assert.rejects(
+    submitChrome({
+      version,
+      zipPath: assets.chromeZip,
+      publisherId: 'pub-1',
+      accessToken: '',
+      serviceAccount: '',
+    }),
+    /CHROME_ACCESS_TOKEN/
+  );
 });
 
 test('submitFirefox 预查发现目标版本时跳过且不上传', async () => {
@@ -564,6 +608,45 @@ test('runStoreSubmit 两家都尝试、汇总失败与成功，且输出不含�
     for (const secret of ['secret-token-123', 'amo-secret-value', 'PRIVATE KEY']) {
       assert.equal(combined.includes(secret), false, `输出不应包含 ${secret}`);
     }
+  } finally {
+    await mock.close();
+  }
+});
+
+test('runStoreSubmit 通过 CHROME_ACCESS_TOKEN 提交，日志与 summary 不含 token', async () => {
+  const version = repoVersion;
+  const mock = await startMock(({ method, pathname }) => {
+    if (method === 'GET' && pathname.endsWith(':fetchStatus')) return { body: {} };
+    if (method === 'POST' && pathname.endsWith(':upload')) return { body: { uploadState: 'SUCCEEDED' } };
+    if (method === 'POST' && pathname.endsWith(':publish')) {
+      return { body: { state: 'PENDING_REVIEW' } };
+    }
+    return undefined;
+  });
+  try {
+    const assets = makeAssets('run-wif', version);
+    const logs = [];
+    const outcome = await runStoreSubmit({
+      version,
+      tag: `v${version}`,
+      dir: assets.dir,
+      store: 'chrome',
+      env: {
+        CHROME_PUBLISHER_ID: 'pub-1',
+        CHROME_ACCESS_TOKEN: 'wif-access-token-xyz',
+        CHROME_API_BASE: mock.url,
+        GOOGLE_TOKEN_URL: `${mock.url}/token`,
+      },
+      log: (m) => logs.push(m),
+    });
+    assert.equal(outcome.ok, true);
+    assert.equal(outcome.results[0].status, 'submitted');
+    assert.equal(mock.requests.some((r) => r.pathname === '/token'), false);
+    for (const r of mock.requests) {
+      assert.equal(r.headers.authorization, 'Bearer wif-access-token-xyz');
+    }
+    const summary = formatSummary(outcome.results, { version, tag: `v${version}` });
+    assert.equal(`${logs.join('\n')}\n${summary}`.includes('wif-access-token-xyz'), false);
   } finally {
     await mock.close();
   }

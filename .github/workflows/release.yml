@@ -314,6 +314,7 @@ jobs:
     environment: store-publish
     permissions:
       contents: read
+      id-token: write
     concurrency:
       group: ${{ github.repository }}-publish-stores
       cancel-in-progress: false
@@ -343,11 +344,23 @@ jobs:
             --pattern "SHA256SUMS"
           ls -l dist/release
 
+      - name: Authenticate to Google Cloud (Workload Identity Federation)
+        id: gcp-auth
+        if: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER != '' && vars.GCP_SERVICE_ACCOUNT != '' }}
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/chromewebstore
+          create_credentials_file: false
+
       - name: Submit to extension stores
         shell: bash
         env:
-          CHROME_SERVICE_ACCOUNT_JSON: ${{ secrets.CHROME_SERVICE_ACCOUNT_JSON }}
+          CHROME_ACCESS_TOKEN: ${{ steps.gcp-auth.outputs.access_token }}
           CHROME_PUBLISHER_ID: ${{ vars.CHROME_PUBLISHER_ID }}
+          CHROME_SERVICE_ACCOUNT_JSON: ${{ secrets.CHROME_SERVICE_ACCOUNT_JSON }}
           AMO_API_KEY: ${{ secrets.AMO_API_KEY }}
           AMO_API_SECRET: ${{ secrets.AMO_API_SECRET }}
         run: node scripts/store-submit.mjs --version "$VERSION" --tag "$TAG" --dir dist/release --store both

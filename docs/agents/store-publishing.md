@@ -4,15 +4,48 @@
 
 ## 一次性配置
 
-### 1. Chrome Web Store 服务账号
+### 1. Chrome Web Store 服务账号（Workload Identity Federation）
 
-1. 打开 Google Cloud Console，新建或选择项目，搜索并启用 **Chrome Web Store API**。
-2. 创建服务账号（不需要授予任何 IAM 角色）：IAM 和管理 → 服务账号 → 创建服务账号。
-3. 为该服务账号创建 JSON key：进入服务账号 → 密钥 → 添加密钥 → 创建新密钥 → JSON，下载文件。
-4. 打开 Chrome Web Store 开发者后台 → **Account** 页 → 把服务账号邮箱（`xxx@项目.iam.gserviceaccount.com`）加为 API 访问者。
-5. 在开发者后台 **Publisher → Settings** 复制 **Publisher ID**。
+Chrome 认证采用 GitHub Actions OIDC + Google Cloud **Workload Identity Federation（WIF）**：每次运行时工作流用仓库的 OIDC token 换取服务账号的短期 access token（scope 仅 `chromewebstore`，有效期 1 小时），仓库与 GCP 都不保存长期私钥。服务账号 JSON key 只作为备选方案保留（见本节末尾）。
 
-> 服务账号 key 只能存进 GitHub Environment secret，不要提交进仓库或发到 Issue/PR。Google 会自动吊销在公开仓库中检测到的服务账号 key。key 泄露或轮换时：在同一服务账号下新建 JSON key、更新 secret，旧 key 在 GCP 删除即可（服务账号本身不需重新授权）。
+1. 打开 Google Cloud Console，新建或选择项目，搜索并启用 **Chrome Web Store API**；同时确认已启用 **IAM Service Account Credentials API**（`iamcredentials.googleapis.com`）与 **Security Token Service API**（`sts.googleapis.com`），WIF 换取 token 需要它们。
+2. 创建服务账号（不需要授予项目级 IAM 角色）：IAM 和管理 → 服务账号 → 创建服务账号，记下邮箱（`xxx@项目.iam.gserviceaccount.com`）。
+3. 创建 Workload Identity Pool 与 OIDC Provider（控制台：IAM 和管理 → Workload Identity 联合 → 新建池 / 新建提供方；或用下方 gcloud 命令）：
+
+   ```bash
+   # 项目编号（不是项目 ID）：后面拼 provider 资源名与 principalSet 都要用
+   gcloud projects describe PROJECT_ID --format='value(projectNumber)'
+
+   gcloud iam workload-identity-pools create github-actions \
+     --project=PROJECT_ID --location=global --display-name="GitHub Actions"
+
+   gcloud iam workload-identity-pools providers create-oidc github \
+     --project=PROJECT_ID --location=global \
+     --workload-identity-pool=github-actions \
+     --display-name="GitHub Actions" \
+     --issuer-uri="https://token.actions.githubusercontent.com/" \
+     --attribute-mapping="google.subject=assertion.sub,attribute.repository_id=assertion.repository_id,attribute.repository_owner_id=assertion.repository_owner_id,attribute.environment=assertion.environment" \
+     --attribute-condition="assertion.repository_id=='1500119406' && assertion.environment=='store-publish'"
+   ```
+
+   - Issuer 必须是 `https://token.actions.githubusercontent.com/`（带结尾斜杠）；audience 保持默认（provider 完整资源名，`google-github-actions/auth` 会自动带上）。
+   - Attribute condition 把换取 token 限定到**本仓库**（不可变数字 ID `1500119406`，可用 `gh api repos/libook/agentscript --jq .id` 核对）且运行在 **`store-publish` 环境**（即人工审批通过之后）。条件不匹配时 STS 会拒绝换取 token。
+4. 允许该池中本仓库的 GitHub Actions 冒充服务账号：
+
+   ```bash
+   gcloud iam service-accounts add-iam-policy-binding "SA_EMAIL" \
+     --project=PROJECT_ID \
+     --role="roles/iam.workloadIdentityUser" \
+     --member="principalSet://iam.googleapis.com/projects/PROJECT_NUMBER/locations/global/workloadIdentityPools/github-actions/attribute.repository_id/1500119406"
+   ```
+
+   `PROJECT_NUMBER` 是上一步查到的项目编号；`principalSet` 中的仓库 ID 与 provider 的 attribute condition 共同生效。
+5. 打开 Chrome Web Store 开发者后台 → **Account** 页 → 把服务账号邮箱加为 API 访问者（无论用 WIF 还是 JSON key，后台都按服务账号邮箱授权）。
+6. 在开发者后台 **Publisher → Settings** 复制 **Publisher ID**。
+
+> 服务账号本身没有长期凭据；需要撤销时在开发者后台移除服务账号，或在 GCP 删除 provider / IAM 绑定即可。
+
+**备选：服务账号 JSON key**。不方便配置 WIF 时，仍可在服务账号 → 密钥 → 添加密钥 → 创建新密钥 → JSON 下载 key（只在点「创建」时自动下载一次，之后控制台没有下载入口；未保存只能删除重建，或用 `gcloud iam service-accounts keys create` 生成），把全文存进 Environment secret `CHROME_SERVICE_ACCOUNT_JSON`，并**不要**设置 `GCP_WORKLOAD_IDENTITY_PROVIDER` / `GCP_SERVICE_ACCOUNT` 两个变量。此时工作流跳过 WIF 步骤，脚本用 key 自签 JWT 换 token。JSON key 是长期凭据，Google 建议避免下载服务账号密钥，且会自动吊销出现在公开仓库里的 key；泄露时在同一服务账号下删除该 key 并更新 secret（服务账号本身不需重新授权）。
 
 ### 2. Firefox Add-ons API 凭据
 
@@ -25,11 +58,15 @@
 - **Required reviewers**：添加你自己的 GitHub 账号。**不要**勾选 "Prevent self-review"（个人仓库只有你一个审批人，勾了之后没人能批准自己的运行）。
 - **Deployment branches and tags**：保持默认 All branches。若收紧，必须同时允许 `master` 与 `v*`——手动 `workflow_dispatch` 运行的 ref 是 `master`，只允许 tag 会把手动触发挡掉。
 - **Environment secrets**：
-  - `CHROME_SERVICE_ACCOUNT_JSON`：服务账号 JSON key 文件全文（整份 JSON，保留 `private_key` 中的换行）。
   - `AMO_API_KEY`：AMO API key（JWT issuer）。
   - `AMO_API_SECRET`：AMO API secret。
+  - `CHROME_SERVICE_ACCOUNT_JSON`（**仅备选**）：不使用 WIF 时才需要，服务账号 JSON key 文件全文（整份 JSON，保留 `private_key` 中的换行）。
 - **Environment variables**：
   - `CHROME_PUBLISHER_ID`：Chrome 开发者后台的 Publisher ID。
+  - `GCP_WORKLOAD_IDENTITY_PROVIDER`：provider 完整资源名 `projects/项目编号/locations/global/workloadIdentityPools/github-actions/providers/github`（注意是项目**编号**）。
+  - `GCP_SERVICE_ACCOUNT`：服务账号邮箱（`xxx@项目.iam.gserviceaccount.com`）。
+
+> 两个 `GCP_*` 变量都设置时工作流才执行 `google-github-actions/auth` 的 WIF 步骤，并把换到的 access token 传给提交脚本（`CHROME_ACCESS_TOKEN`）；即使环境里还留着旧的 `CHROME_SERVICE_ACCOUNT_JSON` secret 也会优先用 access token。想回退到 JSON key：删除这两个变量并设置 `CHROME_SERVICE_ACCOUNT_JSON` secret 即可，不需要改工作流。
 
 公开常量（Chrome item id `hmaolijboalhgmjojebajfmgehmnlllj`、AMO add-on `agentscript`）是脚本默认值，无需配置；需要时可用同名环境变量 `CHROME_ITEM_ID` / `AMO_ADDON_ID` 覆盖。
 
@@ -38,7 +75,7 @@
 1. 按 `docs/agents/releasing.md` 的检查清单同步版本、跑测试、重建扩展、提交并打 tag：`git push origin master vX.Y.Z`。
 2. Release 工作流构建并发布 GitHub Release 后，`publish-stores` job 停在 **Waiting for review**（尚未执行任何步骤，也拿不到 secrets）。
 3. 在 Actions 运行页点 **Review deployments** → 选 `store-publish` → **Approve and deploy**（或 Reject，不提交任何内容）。
-4. job 自动执行：下载 Release 的扩展 zip/xpi 与 `SHA256SUMS` → 核对 SHA-256 → 预查两商店 → 上传并提交审核 → 把结果、警告与审核入口写入 job summary。
+4. job 自动执行：下载 Release 的扩展 zip/xpi 与 `SHA256SUMS` → 用 OIDC 经 WIF 换取 Chrome 短期 access token → 核对 SHA-256 → 预查两商店 → 上传并提交审核 → 把结果、警告与审核入口写入 job summary。
 
 工作流只确认「已提交审核」；审核时长与结果由两商店异步决定（AMO 附源码包会进入管理员评审），驳回或需要修改时按商店后台提示处理。
 
@@ -58,7 +95,7 @@ node scripts/store-submit.mjs --version X.Y.Z --tag vX.Y.Z --dir dist/release --
 node scripts/store-submit.mjs --version X.Y.Z --tag vX.Y.Z --dir dist/release --store chrome --dry-run
 ```
 
-本地真提交需要把凭据放进环境变量（`CHROME_PUBLISHER_ID`、`CHROME_SERVICE_ACCOUNT_JSON`、`AMO_API_KEY`、`AMO_API_SECRET`）并去掉 `--dry-run`；不推荐绕过 Environment 审批在本地提交。
+本地真提交需要把凭据放进环境变量（`CHROME_PUBLISHER_ID`、`CHROME_ACCESS_TOKEN` 或 `CHROME_SERVICE_ACCOUNT_JSON`、`AMO_API_KEY`、`AMO_API_SECRET`）并去掉 `--dry-run`；不推荐绕过 Environment 审批在本地提交。
 
 ## 人工回退上传
 
@@ -76,7 +113,12 @@ node scripts/store-submit.mjs --version X.Y.Z --tag vX.Y.Z --dir dist/release --
 ## 排障
 
 - **审批一直卡在 Waiting for review**：审批人是自己，需在 Actions 运行页点 Review deployments；检查 Environment 是否误开了 Prevent self-review；等待审批默认 30 天超时。
-- **Chrome 401/403**：服务账号邮箱未加到开发者后台 Account 页、Chrome Web Store API 未启用、`CHROME_PUBLISHER_ID` 填错，或 key 被吊销（重新生成 key 并更新 `CHROME_SERVICE_ACCOUNT_JSON`）。
+- **Chrome 401/403**：服务账号邮箱未加到开发者后台 Account 页、Chrome Web Store API 未启用、`CHROME_PUBLISHER_ID` 填错，或（JSON key 备选）key 被吊销（重新生成 key 并更新 `CHROME_SERVICE_ACCOUNT_JSON`）。
+- **WIF 认证步骤失败（`Authenticate to Google Cloud`）**：
+  - `Permission 'iam.serviceAccounts.getAccessToken' denied` / `Unable to acquire impersonated credentials`：服务账号上缺少 `roles/iam.workloadIdentityUser` 绑定，或 `principalSet` 里的项目编号 / 仓库 ID / 池名写错。
+  - `invalid_grant` / `The given credential is rejected by the attribute condition`：provider 的 attribute condition 与本次运行不符——检查环境名是否为 `store-publish`、条件里的仓库 ID 是否为 `1500119406`、issuer 是否带结尾斜杠。
+  - `Unable to get OIDC token` / `id-token` 相关报错：job 的 `permissions` 缺 `id-token: write`（或仓库/组织策略禁用了 OIDC）。
+  - 认证步骤被跳过、提交脚本报缺少凭据：`GCP_WORKLOAD_IDENTITY_PROVIDER` 与 `GCP_SERVICE_ACCOUNT` 没有同时设置，或没配在 `store-publish` Environment 里。
 - **Chrome 版本冲突**：目标版本已上传过草稿且未提交（预查只看已提交/已发布），在开发者后台提交该草稿或提升版本号；已提交/已发布的版本会被预查跳过。
 - **Chrome 警告**：查看 job summary 的「警告」小节；`blockOnWarnings: false` 不阻塞提交，警告可在后台处理后由审核流程判断。
 - **AMO 401/403**：`AMO_API_KEY` / `AMO_API_SECRET` 错误或已失效，在 AMO API key 页重新生成并更新 secrets。

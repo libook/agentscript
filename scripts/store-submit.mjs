@@ -5,6 +5,8 @@
 //   - agentscript-extension-firefox-X.Y.Z.xpi
 //   - SHA256SUMS（上传前核对）
 //
+// Chrome 认证优先用 CHROME_ACCESS_TOKEN（工作流经 Workload Identity Federation 换取的
+// 短期 access token），也可回退到 CHROME_SERVICE_ACCOUNT_JSON（服务账号 JSON key）。
 // 两家商店都先做只读预查：目标版本已在审核中或已发布则跳过（部分失败重跑安全）。
 // 凭据只从环境变量读取，日志与 job summary 不输出 token、私钥或 Authorization。
 //
@@ -160,6 +162,7 @@ export async function submitChrome({
   zipPath,
   publisherId = process.env.CHROME_PUBLISHER_ID,
   itemId = process.env.CHROME_ITEM_ID || CHROME_ITEM_ID,
+  accessToken = process.env.CHROME_ACCESS_TOKEN,
   serviceAccount = process.env.CHROME_SERVICE_ACCOUNT_JSON,
   apiBase = process.env.CHROME_API_BASE || DEFAULTS.chromeApiBase,
   uploadBase = process.env.CHROME_UPLOAD_BASE || apiBase,
@@ -170,17 +173,23 @@ export async function submitChrome({
   pollIntervalMs = DEFAULTS.pollIntervalMs,
   uploadTimeoutMs = DEFAULTS.chromeUploadTimeoutMs,
 } = {}) {
-  if (!publisherId || !serviceAccount) {
+  const providedToken = typeof accessToken === 'string' ? accessToken.trim() : '';
+  if (!publisherId || (!providedToken && !serviceAccount)) {
     if (dryRun) {
       return {
         store: 'chrome',
         status: 'dry-run',
-        detail: '未设置 CHROME_PUBLISHER_ID / CHROME_SERVICE_ACCOUNT_JSON，跳过商店预查',
+        detail:
+          '未设置 CHROME_PUBLISHER_ID 与 Chrome 凭据（CHROME_ACCESS_TOKEN / CHROME_SERVICE_ACCOUNT_JSON），跳过商店预查',
       };
     }
-    throw new Error('缺少 CHROME_PUBLISHER_ID 或 CHROME_SERVICE_ACCOUNT_JSON（GitHub Environment variable/secret）');
+    throw new Error(
+      '缺少 CHROME_PUBLISHER_ID 或 Chrome 凭据（CHROME_ACCESS_TOKEN 或 CHROME_SERVICE_ACCOUNT_JSON，来自 GitHub Environment variable/secret）'
+    );
   }
-  const token = await getChromeAccessToken({ serviceAccount, tokenUrl, fetchImpl });
+  const token = providedToken
+    ? providedToken
+    : await getChromeAccessToken({ serviceAccount, tokenUrl, fetchImpl });
   const base = `${apiBase}/v2/publishers/${encodeURIComponent(publisherId)}/items/${encodeURIComponent(itemId)}`;
   const status = await chromeJson(fetchImpl, `${base}:fetchStatus`, { token });
   const hit = chromeVersionsIn(status).find((item) => item.version === version);
@@ -544,6 +553,7 @@ export async function runStoreSubmit({
             zipPath: chromeZip,
             publisherId: env.CHROME_PUBLISHER_ID,
             itemId: env.CHROME_ITEM_ID || CHROME_ITEM_ID,
+            accessToken: env.CHROME_ACCESS_TOKEN,
             serviceAccount: env.CHROME_SERVICE_ACCOUNT_JSON,
             apiBase: env.CHROME_API_BASE || DEFAULTS.chromeApiBase,
             uploadBase: env.CHROME_UPLOAD_BASE || env.CHROME_API_BASE || DEFAULTS.chromeApiBase,
