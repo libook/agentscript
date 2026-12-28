@@ -31,7 +31,67 @@ function Write-NotInstalled([string]$message) {
   exit 2
 }
 
+# Windows PowerShell 5.1（以及旧版 PowerShell 7）把原生程序参数原样拼接、不转义内嵌双引号，
+# 传 `--params '{"a":1}'` 这类 JSON 时双引号会丢失。旧式参数模式下改用 .NET Process 并
+# 自己按 Windows 命令行规则构造 Arguments；新版 PowerShell（Standard/Windows 模式）原样转发即可。
+function ConvertTo-Win32Argument([string]$value) {
+  if ($null -eq $value) { $value = '' }
+  if ($value.Length -gt 0 -and $value -notmatch '[\s"]') { return $value }
+  $sb = New-Object System.Text.StringBuilder
+  [void]$sb.Append('"')
+  $bs = 0
+  foreach ($ch in $value.ToCharArray()) {
+    if ($ch -eq "\") {
+      $bs += 1
+      continue
+    }
+    if ($ch -eq '"') {
+      [void]$sb.Append('\' * (2 * $bs + 1))
+      [void]$sb.Append('"')
+      $bs = 0
+      continue
+    }
+    if ($bs -gt 0) {
+      [void]$sb.Append('\' * $bs)
+      $bs = 0
+    }
+    [void]$sb.Append($ch)
+  }
+  if ($bs -gt 0) { [void]$sb.Append('\' * (2 * $bs)) }
+  [void]$sb.Append('"')
+  return $sb.ToString()
+}
+
+function Get-LegacyNativeArgumentMode {
+  $ver = $PSVersionTable.PSVersion
+  if ($ver.Major -lt 7) { return $true }
+  if ($ver.Major -eq 7 -and $ver.Minor -lt 3) { return $true }
+  $pref = Get-Variable -Name PSNativeCommandArgumentPassing -ErrorAction SilentlyContinue
+  if ($null -ne $pref -and $pref.Value -eq 'Legacy') { return $true }
+  return $false
+}
+
 function Invoke-Host([string]$bin) {
+  if (Get-LegacyNativeArgumentMode) {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $bin
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+    $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+    $psi.Arguments = (@($scriptArgs | ForEach-Object { ConvertTo-Win32Argument ([string]$_) }) -join ' ')
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    # 读回后经 PowerShell 管道输出（可被 `$out = & agentscript.ps1 ...` 捕获）。
+    $outTask = $proc.StandardOutput.ReadToEndAsync()
+    $errTask = $proc.StandardError.ReadToEndAsync()
+    $proc.WaitForExit()
+    $stdout = $outTask.GetAwaiter().GetResult()
+    $stderr = $errTask.GetAwaiter().GetResult()
+    if ($stdout.Length -gt 0) { Write-Output ($stdout.TrimEnd("`r", "`n")) }
+    if ($stderr.Length -gt 0) { [Console]::Error.Write($stderr) }
+    exit $proc.ExitCode
+  }
   & $bin @scriptArgs
   if ($null -ne $LASTEXITCODE) {
     exit $LASTEXITCODE
