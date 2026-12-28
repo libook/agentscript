@@ -99,6 +99,16 @@ Chrome 认证采用 GitHub Actions OIDC + Google Cloud **Workload Identity Feder
 
 工作流只确认「已提交审核」；审核时长与结果由两商店异步决定（AMO 附源码包会进入管理员评审），驳回或需要修改时按商店后台提示处理。
 
+## 验证配置（只读）
+
+配置完成后、正式发版前，可在 Actions 页手动运行 **Store Check** 工作流（`.github/workflows/store-check.yml`，仅 `workflow_dispatch`，同样使用 `store-publish` Environment，需批准）：
+
+1. 取当前分支 `package.json` 版本对应的 tag（要求该 tag 的 GitHub Release 已存在，否则步骤失败并提示）。
+2. 下载该 Release 的扩展 zip/xpi 与 `SHA256SUMS`。
+3. 走与 `publish-stores` 相同的 WIF 认证（未配置 WIF 变量时回退 JSON key），执行 `node scripts/store-submit.mjs --version ... --tag ... --dir dist/release --store both --dry-run`。
+
+它只做本地校验与两商店只读预查（不上传、不提交）：结果表出现两行 `skipped`（该版本已在商店）或 `dry-run`（该版本尚未提交）即说明 WIF 换取 token、Chrome `fetchStatus` 权限与 AMO API key 都正常；任一失败则 job 失败并显示具体原因。`workflow_dispatch` 工作流只在默认分支上可见，需先把包含它的提交合并到默认分支。
+
 ## 预查、跳过与重跑
 
 - 每个商店提交前先只读预查：Chrome 看 `fetchStatus` 已发布/已提交的 `crxVersion`，AMO 看版本列表；目标版本已在审核中或已发布则记为 `skipped`（job 成功）。
@@ -149,6 +159,7 @@ node scripts/store-submit.mjs --version X.Y.Z --tag vX.Y.Z --dir dist/release --
 ## 相关文件
 
 - `.github/workflows/release.yml`：`publish-stores` job。
+- `.github/workflows/store-check.yml`：只读验证凭据与商店预查（`workflow_dispatch`）。
 - `scripts/store-submit.mjs`：提交脚本；`scripts/store-submit.test.mjs`：mock HTTP 单测。
 - `AMO-SOURCE.md`：随源码包提交给 AMO 评审的构建说明。
 - `docs/adr/0029-store-submission-automation.md`：决定与取舍记录。
