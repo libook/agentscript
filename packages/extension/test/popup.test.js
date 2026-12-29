@@ -109,3 +109,54 @@ test('只用 textContent 渲染页面 URL/状态等不可信数据，禁用 inne
   assert.ok(!/(?<![.\w])confirm\(/.test(js), '不得使用浏览器 confirm()');
   assert.match(js, /textContent/, '渲染必须走 textContent');
 });
+
+// ADR-0031：弹窗默认是通用状态与入口，开发会话折叠在底部。
+test('弹窗默认展示宿主连接状态、当前页匹配脚本与「打开选项页」，内容顺序固定', () => {
+  for (const id of ['popupVersion', 'popupStatusArea', 'popupStatusText', 'popupStatusMeta', 'popupPageScripts', 'popupPageEmpty', 'popupPageDisabled', 'popupOpenOptions']) {
+    assert.ok(htmlIds.has(id), `popup.html 缺少 #${id}`);
+  }
+  const idxStatus = html.indexOf('id="popupStatusArea"');
+  const idxPage = html.indexOf('id="popupPageScripts"');
+  const idxOptions = html.indexOf('id="popupOpenOptions"');
+  const idxDev = html.indexOf('id="popupDevToggle"');
+  assert.ok(idxStatus > 0 && idxStatus < idxPage && idxPage < idxOptions && idxOptions < idxDev, '顺序应为：状态 → 当前页脚本 → 打开选项页 → 开发会话');
+  assert.match(html, /id="popupOpenOptions"[^>]*class="[^"]*primary[^"]*"[^>]*data-i18n="popup_open_options"/, '「打开选项页」是主按钮');
+  assert.match(html, /data-i18n="popup_title"/, '标题走本地化');
+  assert.match(js, /type: 'status'/, '弹窗要读取宿主连接状态');
+  assert.match(js, /status_meta_online/, '在线时展示执行器与在途数');
+  assert.match(js, /renderStatus\(\)/, '要渲染宿主连接状态');
+  assert.match(js, /data-tone|dataset\.tone/, '状态圆点按状态 tone 着色');
+  assert.match(js, /\(\) => api\.runtime\.openOptionsPage\(\)|openOptionsPage\(\)/, '打开选项页按钮调用 openOptionsPage');
+});
+
+test('当前页脚本概览只读：匹配 http(s) 页面的已启用脚本，最多 5 个并提示禁用数', () => {
+  assert.match(js, /matchPageScripts\(scripts, activeTab\.url/, '按当前标签页 URL 匹配脚本');
+  assert.match(js, /POPUP_MATCH_LIMIT/, '最多展示固定条数');
+  assert.match(js, /popup_page_more/, '超出部分提示还有 N 个');
+  assert.match(js, /popup_page_disabled/, '匹配但已禁用的脚本要注明数量');
+  assert.match(js, /popup_page_none_enabled/, '只有禁用脚本匹配时不能误报没有匹配');
+  assert.match(js, /popup_page_unsupported/, '非 http(s) 页面说明不适用');
+  assert.match(js, /popup_page_empty/, '没有任何匹配时说明当前页没有匹配脚本');
+  assert.match(js, /storage\.get\(\['scripts'\]\)/, '从本地脚本库只读读取已安装脚本');
+  assert.ok(!/setEnabled|removeScript/.test(js), '弹窗不提供脚本启用/禁用或删除操作');
+});
+
+test('弹窗打开时仅在 idle/offline_wait/host_stopped 触发一次立即重连', () => {
+  assert.match(js, /shouldAutoReconnect\(hostStatus\.state\)/, '复用自动重连状态判定');
+  assert.match(js, /initialStatusFetched/, '只对首次状态读取触发，不能随轮询反复重连');
+  assert.match(js, /type: 'reconnect'/, '立即连接走与选项页相同的 reconnect 消息');
+  assert.ok(!/type: 'reconnect'/.test(js.slice(js.indexOf('function startSession'))), '会话操作里不得触发重连');
+});
+
+test('开发会话折叠区：空闲默认折叠可手动展开；活跃或冻结队列非空时保持展开且不可折叠', () => {
+  assert.match(html, /id="popupDevToggle"[^>]*aria-expanded="false"[^>]*aria-controls="popupDevPanel"/, '折叠按钮初始收起');
+  assert.match(html, /id="popupDevPanel"[^>]*hidden/, '开发会话面板初始隐藏');
+  assert.match(js, /devSectionView\(\{ session, frozenCount, manualOpen: devManualOpen \}\)/, '展开规则由纯逻辑决定');
+  assert.match(js, /toggle\.setAttribute\('aria-expanded', String\(dev\.expanded\)\)/, '同步 aria-expanded');
+  assert.match(js, /if \(dev\.mustExpand\) toggle\.setAttribute\('aria-disabled', 'true'\)/, '强制展开时不可折叠');
+  assert.match(js, /\$\('popupDevChevron'\)\.hidden = dev\.mustExpand/, '强制展开时隐藏折叠箭头');
+  assert.match(js, /\$\('popupDevToggle'\)\.addEventListener\('click', toggleDevSection\)/, '折叠按钮绑定点击处理器');
+  assert.match(js, /function toggleDevSection\(\)[\s\S]*?if \(dev\.mustExpand\) return;[\s\S]*?devManualOpen = !devManualOpen;/, '强制展开时点击不折叠，空闲时本次打开内可切换');
+  assert.match(js, /devManualOpen = false/, '手动展开不持久化，每次打开重新开始');
+  assert.match(js, /\$\('popupDevSummary'\)\.textContent = devSummaryText\(session, frozenCount\)/, '折叠区标题行显示会话/冻结摘要');
+});

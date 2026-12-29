@@ -21,6 +21,11 @@
 
 ### 新增
 
+- **工具栏弹窗重新设计为通用状态与入口（ADR-0031）**：点击扩展图标不再默认展开完整开发会话面板，改为面向日常使用的状态概览与入口。
+  - **默认内容**：标题与版本号 → 宿主连接状态（在线时附执行器与在途调用数，与选项页状态区同义）→ 当前页面只读脚本概览（按 `@match`/`@excludes` 匹配当前标签页，列出已启用脚本名最多 5 个，超出显示「还有 N 个」，另注明匹配但已禁用的数量；非 `http(s)` 页面显示不适用）→ 主按钮「打开选项页」；不复刻安装、配对、重新连接按钮与日志摘要。
+  - **打开时自动重连**：弹窗首次读取到状态为 `idle` / `offline_wait` / `host_stopped` 时立即触发一次与选项页相同的 `reconnect` 动作（不等待结果，随轮询更新）；`connecting`、`needs_pairing`、`rejected`、`incompatible`、`background_unavailable` 不触发，且每次打开只尝试一次。
+  - **开发会话折叠区**：保留现有全部控制（以当前标签页开始、时长、L2、已绑定标签列表、接入/移除标签、授权与重载、停止、完成并交给 Agent、清除全部冻结快照），位于弹窗底部；空闲时默认折叠且手动展开不跨打开记忆，会话进行中或冻结快照队列非空时保持展开且不可折叠（`aria-disabled` + 隐藏箭头），本次手动展开后回到空闲仍保持展开到关闭。选项页「开发会话」标签保持不变，仍不提供开启入口。
+  - **实现与测试**：新增纯逻辑模块 `packages/extension/src/popup-model.js`（`matchPageScripts`/`shouldAutoReconnect`/`devSectionView`/`POPUP_MATCH_LIMIT`）与 `test/popup-model.test.js`；弹窗只读 `storage.local` 的 `scripts`（不引入 ScriptStore/acorn，弹窗包保持约 13 KB）；`popup.test.js` 补充状态/脚本概览/自动重连/折叠规则护栏；扩展 369 项测试通过。`GLOSSARY.md`（工具栏弹窗）、`docs/adr/0031-toolbar-popup-status-entry.md`、`docs/user-guide.md`、`README*.md`、`docs/agents/store-listings.md` 同步。
 - **开发会话多标签、文本响应与冻结快照队列（ADR-0030）**：落实反馈中经确认的新特性，扩展、宿主、CLI、skill 与文档同步。
   - **多标签观测（不限同源）**：会话可绑定多个标签页（从当前标签页开始；已绑定标签打开的新 `http(s)` 标签自动纳入，弹窗/横幅可手动「接入此标签页」/「移除此标签」），每个绑定标签有独立页顶横幅（显示 origin 与移除/停止）；标签页关闭或离开不结束会话，全部关闭后保持到手动停止或到期；`meta.origins`/`meta.tabs` 记录观测面。
   - **排除列表**：选项页「开发会话」面板新增排除列表（`storage.local.devExclude`，默认空，每行一个域名/URL 模式），命中的地址不记录请求、响应与页面快照；新增 `exclude.js` 匹配函数（host/子域、`*.`、`*` 通配、完整 URL，大小写不敏感）并经 `storage.onChanged` 同步到采集层。

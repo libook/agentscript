@@ -7,11 +7,23 @@
   :root { color-scheme: light dark; --fg: #1f2328; --muted: #6b7280; --bg: #ffffff; --surface: #f3f4f6; --border: #d1d5db; --accent: #2563eb; --accent-fg: #ffffff; --danger: #b91c1c; --warn: #92400e; --ok: #166534; }
   @media (prefers-color-scheme: dark) { :root { --fg: #e5e7eb; --muted: #9ca3af; --bg: #111827; --surface: #1f2937; --border: #374151; --accent: #3b82f6; --accent-fg: #ffffff; --danger: #f87171; --warn: #fbbf24; --ok: #34d399; } }
   * { box-sizing: border-box; }
-  body { margin: 0; padding: 14px; width: 22rem; font: 13px/1.5 system-ui, sans-serif; background: var(--bg); color: var(--fg); }
+  body { margin: 0; padding: 14px; width: 23rem; font: 13px/1.5 system-ui, sans-serif; background: var(--bg); color: var(--fg); }
+  .top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
   h1 { margin: 0; font-size: 14px; }
+  .version { color: var(--muted); font-size: 11px; }
+  h2 { margin: 0 0 6px; font-size: 12px; font-weight: 600; color: var(--muted); }
   .muted { color: var(--muted); }
-  .url { margin: 10px 0 6px; padding: 6px 8px; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; font: 12px/1.4 ui-monospace, monospace; overflow-wrap: anywhere; }
-  .state { margin: 8px 0 4px; font-weight: 600; }
+  .status { display: flex; align-items: center; gap: 8px; margin-top: 10px; padding: 8px 10px; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; }
+  .status .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
+  .status[data-tone=ok] .dot { background: var(--ok); }
+  .status[data-tone=warn] .dot { background: var(--warn); }
+  .status[data-tone=danger] .dot { background: var(--danger); }
+  .status-text { display: grid; min-width: 0; flex: 1; }
+  .status-main { font-weight: 600; }
+  .block { margin-top: 12px; }
+  .page-scripts { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+  .page-scripts li { padding: 4px 8px; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; font: 12px/1.4 ui-monospace, monospace; overflow-wrap: anywhere; }
+  .page-scripts li.more { color: var(--muted); background: transparent; border-style: dashed; font-family: inherit; }
   .net { margin: 0 0 8px; font-size: 12px; }
   .net.on { color: var(--ok); }
   .net.off { color: var(--warn); }
@@ -25,53 +37,86 @@
   select { flex: 1; padding: 4px 6px; font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--border); border-radius: 6px; }
   button { padding: 6px 12px; font: inherit; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--fg); cursor: pointer; }
   button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); flex: 1; }
+  button.primary.wide { display: block; width: 100%; margin-top: 12px; padding: 8px 12px; font-weight: 600; }
   #popupNetActions button { flex: 1; }
   button.danger { background: var(--danger); border-color: var(--danger); color: #ffffff; flex: 1; }
   button:disabled { opacity: .55; cursor: not-allowed; }
   .hint { margin: 10px 0 0; font-size: 11px; color: var(--muted); }
-  .foot { margin-top: 12px; display: flex; justify-content: flex-end; }
   .tabs-title { margin: 8px 0 4px; font-size: 12px; color: var(--muted); }
   .tabs-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
   .tabs-list li { display: flex; align-items: center; gap: 6px; padding: 4px 6px; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; }
   .tabs-list .tab-url { flex: 1; min-width: 0; font: 11px/1.4 ui-monospace, monospace; overflow-wrap: anywhere; }
   .tabs-list button { padding: 2px 8px; font-size: 11px; }
+  .dev { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--border); }
+  .dev-toggle { width: 100%; display: flex; align-items: center; gap: 8px; padding: 4px 0; border: 0; background: transparent; color: var(--fg); text-align: left; cursor: pointer; }
+  .dev-toggle[aria-disabled=true] { cursor: default; }
+  .dev-title { font-weight: 600; flex: none; }
+  .dev-summary { flex: 1; min-width: 0; color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; }
+  .chevron { flex: none; width: 6px; height: 6px; border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted); transform: rotate(-45deg); transition: transform .12s; }
+  .dev-toggle[aria-expanded=true] .chevron { transform: rotate(45deg); }
+  .dev-panel { margin-top: 8px; }
 </style>
 </head>
 <body>
-  <h1 data-i18n="popup_title"></h1>
-  <div id="popupUrl" class="url"></div>
-  <div id="popupState" class="state"></div>
-  <div id="popupTabsBlock" hidden>
-    <p id="popupTabsTitle" class="tabs-title"></p>
-    <ul id="popupTabsList" class="tabs-list"></ul>
-  </div>
-  <div id="popupAddTabRow" class="row" hidden>
-    <button id="popupAddTab" data-i18n="popup_add_tab"></button>
-  </div>
-  <div id="popupNet" class="net"></div>
-  <p id="popupNetGuide" class="hint net-guide" hidden></p>
-  <div id="popupNetActions" class="row" hidden>
-    <button id="popupGrantNet" data-i18n="net_grant"></button>
-    <button id="popupReloadExt" data-i18n="net_reload"></button>
-  </div>
-  <div id="popupNotice" class="notice" hidden></div>
-  <div id="popupDurationRow" class="row">
-    <label for="popupDuration" data-i18n="popup_duration"></label>
-    <select id="popupDuration"></select>
-  </div>
-  <div id="popupL2Row" class="row">
-    <label class="check"><input type="checkbox" id="popupL2" checked> <span data-i18n="popup_l2"></span></label>
-  </div>
-  <div class="row">
-    <button id="popupStart" class="primary" data-i18n="popup_start"></button>
-    <button id="popupStop" class="danger" data-i18n="popup_stop" hidden></button>
-    <button id="popupDone" class="primary" data-i18n="popup_done" hidden></button>
-    <button id="popupFrozenClear" class="danger" data-i18n="popup_frozen_clear" hidden></button>
-  </div>
-  <p class="hint" data-i18n="popup_hint"></p>
-  <div class="foot">
-    <button id="popupOpenOptions" data-i18n="popup_open_options"></button>
-  </div>
+  <header class="top">
+    <h1 data-i18n="popup_title"></h1>
+    <span id="popupVersion" class="version"></span>
+  </header>
+
+  <section id="popupStatusArea" class="status" data-tone="idle" aria-live="polite">
+    <span class="dot" aria-hidden="true"></span>
+    <div class="status-text">
+      <span id="popupStatusText" class="status-main"></span>
+      <span id="popupStatusMeta" class="muted"></span>
+    </div>
+  </section>
+
+  <section class="block">
+    <h2 data-i18n="popup_page_title"></h2>
+    <ul id="popupPageScripts" class="page-scripts"></ul>
+    <p id="popupPageEmpty" class="hint" hidden></p>
+    <p id="popupPageDisabled" class="hint" hidden></p>
+  </section>
+
+  <button id="popupOpenOptions" class="primary wide" data-i18n="popup_open_options"></button>
+
+  <section class="dev">
+    <button id="popupDevToggle" type="button" class="dev-toggle" aria-expanded="false" aria-controls="popupDevPanel">
+      <span class="dev-title" data-i18n="popup_dev_section"></span>
+      <span id="popupDevSummary" class="dev-summary"></span>
+      <span id="popupDevChevron" class="chevron" aria-hidden="true"></span>
+    </button>
+    <div id="popupDevPanel" class="dev-panel" hidden>
+      <div id="popupTabsBlock" hidden>
+        <p id="popupTabsTitle" class="tabs-title"></p>
+        <ul id="popupTabsList" class="tabs-list"></ul>
+      </div>
+      <div id="popupAddTabRow" class="row" hidden>
+        <button id="popupAddTab" data-i18n="popup_add_tab"></button>
+      </div>
+      <div id="popupNet" class="net"></div>
+      <p id="popupNetGuide" class="hint net-guide" hidden></p>
+      <div id="popupNetActions" class="row" hidden>
+        <button id="popupGrantNet" data-i18n="net_grant"></button>
+        <button id="popupReloadExt" data-i18n="net_reload"></button>
+      </div>
+      <div id="popupNotice" class="notice" hidden></div>
+      <div id="popupDurationRow" class="row">
+        <label for="popupDuration" data-i18n="popup_duration"></label>
+        <select id="popupDuration"></select>
+      </div>
+      <div id="popupL2Row" class="row">
+        <label class="check"><input type="checkbox" id="popupL2" checked> <span data-i18n="popup_l2"></span></label>
+      </div>
+      <div class="row">
+        <button id="popupStart" class="primary" data-i18n="popup_start"></button>
+        <button id="popupStop" class="danger" data-i18n="popup_stop" hidden></button>
+        <button id="popupDone" class="primary" data-i18n="popup_done" hidden></button>
+        <button id="popupFrozenClear" class="danger" data-i18n="popup_frozen_clear" hidden></button>
+      </div>
+      <p class="hint" data-i18n="popup_hint"></p>
+    </div>
+  </section>
   <script src="popup.js"></script>
 </body>
 </html>

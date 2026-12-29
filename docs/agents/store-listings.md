@@ -65,7 +65,7 @@ agentscript pair
 在装有本扩展的浏览器中打开命令输出的链接（5 分钟内有效），点击「确认连接」。不需要注册账号；配对凭据只保存在本机。也可以点击扩展状态区里的复制按钮，获取带完整路径的配对命令。
 
 第 4 步：添加并批准脚本
-点击工具栏的 AgentScript 图标打开选项页，选择本地 .agent.js 文件、粘贴源码，或从脚本 URL 导入。批准卡片会展示脚本可访问的站点、排除的站点、允许的 HTTP 方法与完整代码；覆盖已有脚本时还会显示逐行差异。只有你确认后脚本才会生效，之后也可以随时停用或删除。
+点击工具栏的 AgentScript 图标打开弹窗，点「打开选项页」，选择本地 .agent.js 文件、粘贴源码，或从脚本 URL 导入。批准卡片会展示脚本可访问的站点、排除的站点、允许的 HTTP 方法与完整代码；覆盖已有脚本时还会显示逐行差异。只有你确认后脚本才会生效，之后也可以随时停用或删除。
 
 第 5 步：让 Agent 调用
 把需求交给已安装 AgentScript skill 的 Agent，或使用 CLI：
@@ -135,7 +135,7 @@ agentscript pair
 Open the printed link (valid for 5 minutes) in the browser with this extension and click "Confirm connection". No account is required; pairing credentials stay on your machine. You can also click the copy button in the extension status area to copy the full-path pairing command.
 
 Step 4 — Add and approve scripts
-Click the AgentScript toolbar icon to open the options page. Add local .agent.js files, paste source, or import from a script URL. The approval card shows the sites, excluded sites, allowed HTTP methods and full code; when updating an existing script it also shows a line-by-line diff. A script takes effect only after you confirm, and you can disable or delete it at any time.
+Click the AgentScript toolbar icon to open the popup, then click "Open options". Add local .agent.js files, paste source, or import from a script URL. The approval card shows the sites, excluded sites, allowed HTTP methods and full code; when updating an existing script it also shows a line-by-line diff. A script takes effect only after you confirm, and you can disable or delete it at any time.
 
 Step 5 — Let your agent call capabilities
 Ask an agent with the AgentScript skill installed, or use the CLI:

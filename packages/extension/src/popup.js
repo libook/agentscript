@@ -1,19 +1,32 @@
-// 工具栏弹窗（P2.2，议题 #17 / ADR-0028 修订：ADR-0030）：展示当前页、开发会话状态
-// （可绑定多个标签页、不限同源）、时长与开始/停止/冻结，并在用户手势内申请
-// `webRequest` 可选权限；未授权时仍可开启仅 DOM 观测的会话。
-// 冻结快照是队列（无 TTL，只能全部清除）。只有用户可以在这里开启会话；Agent/CLI 不能触发本弹窗。
+// 工具栏弹窗（ADR-0031）：通用状态与入口——宿主连接状态、当前页匹配脚本概览、
+// 「打开选项页」；开发会话折叠在底部，仅在会话进行中或冻结队列非空时保持展开且不可折叠。
+// 弹窗打开时若宿主未连接（idle/offline_wait/host_stopped）会立即触发一次连接尝试。
+// webRequest 可选权限只在用户手势里申请；只有用户可以开启开发会话，Agent/CLI 不能触发本弹窗。
 import { I18n } from './i18n.js';
 import { DURATION_CHOICES_MS, DEFAULT_DURATION_MS, DEV_NET_PENDING_KEY } from './dev-session.js';
+import {
+  POPUP_MATCH_LIMIT, isWebUrl, matchPageScripts, shouldAutoReconnect, devSectionView,
+} from './popup-model.js';
 
 const api = globalThis.browser ?? globalThis.chrome;
+const storage = {
+  async get(keys) { return api.storage.local.get(keys); },
+  async set(obj) { return api.storage.local.set(obj); },
+  async remove(keys) { return api.storage.local.remove(keys); },
+};
 const $ = (id) => document.getElementById(id);
 let i18n;
 const t = (key, subs) => i18n.t(key, subs);
 let status = { session: null, netAuthorized: false, netPendingReload: false, capture: null, frozen: [] };
+let hostStatus = { state: 'idle' };
+let initialStatusFetched = false;
+let scripts = [];
+let scriptsLoadFailed = false;
 let activeTab = null;
 let durationMs = DEFAULT_DURATION_MS;
 let noticeKey = null;
 let busy = false;
+let devManualOpen = false;
 let pollTimer = null;
 
 const ERR_KEYS = {
@@ -26,10 +39,6 @@ async function loadMessages(lang) {
   const res = await fetch(api.runtime.getURL(`_locales/${lang}/messages.json`));
   if (!res.ok) throw new Error(`locale ${lang}: ${res.status}`);
   return res.json();
-}
-
-function isWebUrl(url) {
-  return typeof url === 'string' && /^https?:\/\//i.test(url);
 }
 
 // 授权后需要重载扩展/重启浏览器才生效：标记存 storage.session，重载/重启会清空它。
@@ -75,6 +84,71 @@ function applyStaticText() {
   sel.value = String(durationMs);
 }
 
+function statusTone(state) {
+  if (state === 'online') return 'ok';
+  if (state === 'rejected' || state === 'incompatible' || state === 'background_unavailable') return 'danger';
+  return 'warn';
+}
+
+function renderStatus() {
+  const s = hostStatus && typeof hostStatus === 'object' ? hostStatus : { state: 'idle' };
+  const state = typeof s.state === 'string' ? s.state : 'idle';
+  $('popupStatusArea').dataset.tone = statusTone(state);
+  $('popupStatusText').textContent = i18n.has(`status_${state}`) ? t(`status_${state}`) : state;
+  $('popupStatusMeta').textContent = state === 'online'
+    ? t('status_meta_online', { executor: s.executor ?? '—', running: s.queue?.length ?? 0 })
+    : '';
+}
+
+function renderPageScripts() {
+  const list = $('popupPageScripts');
+  list.textContent = '';
+  const empty = $('popupPageEmpty');
+  const disabled = $('popupPageDisabled');
+  empty.hidden = true;
+  disabled.hidden = true;
+  if (scriptsLoadFailed) {
+    empty.textContent = t('popup_page_load_failed');
+    empty.hidden = false;
+    return;
+  }
+  if (!activeTab) {
+    empty.textContent = t('popup_no_tab');
+    empty.hidden = false;
+    return;
+  }
+  const match = matchPageScripts(scripts, activeTab.url ?? '');
+  if (!match.applicable) {
+    empty.textContent = t('popup_page_unsupported');
+    empty.hidden = false;
+    return;
+  }
+  const shown = match.enabled.slice(0, POPUP_MATCH_LIMIT);
+  for (const script of shown) {
+    const li = document.createElement('li');
+    li.textContent = script.name;
+    list.appendChild(li);
+  }
+  const rest = match.enabled.length - shown.length;
+  if (rest > 0) {
+    const li = document.createElement('li');
+    li.className = 'more';
+    li.textContent = t('popup_page_more', { count: rest });
+    list.appendChild(li);
+  }
+  if (match.enabled.length === 0 && match.disabledCount === 0) {
+    empty.textContent = t('popup_page_empty');
+    empty.hidden = false;
+  } else if (match.enabled.length === 0) {
+    empty.textContent = t('popup_page_none_enabled');
+    empty.hidden = false;
+  }
+  if (match.disabledCount > 0) {
+    disabled.textContent = t('popup_page_disabled', { count: match.disabledCount });
+    disabled.hidden = false;
+  }
+}
+
 function renderTabs(session) {
   const block = $('popupTabsBlock');
   const list = $('popupTabsList');
@@ -98,25 +172,38 @@ function renderTabs(session) {
   }
 }
 
+function devSummaryText(session, frozenCount) {
+  if (session) {
+    return t('popup_state_active', {
+      count: Array.isArray(session.tabs) ? session.tabs.length : 1,
+      remaining: fmtRemaining(session.remainingMs),
+    });
+  }
+  if (frozenCount) return t('popup_frozen_state', { count: frozenCount });
+  return t('popup_state_idle');
+}
+
 function render() {
+  renderStatus();
+  renderPageScripts();
+
   const session = status.session;
   const frozen = Array.isArray(status.frozen) ? status.frozen : [];
   const frozenCount = frozen.length;
-  const tabUrl = activeTab?.url ?? '';
-  $('popupUrl').textContent = session
-    ? (session.url || tabUrl)
-    : (tabUrl || (frozenCount ? (frozen[frozenCount - 1].origin ?? '') : t('popup_no_tab')));
-  $('popupState').textContent = session
-    ? t('popup_state_active', {
-      count: Array.isArray(session.tabs) ? session.tabs.length : 1,
-      remaining: fmtRemaining(session.remainingMs),
-    })
-    : (frozenCount ? t('popup_frozen_state', { count: frozenCount }) : t('popup_state_idle'));
-  renderTabs(session);
 
+  const dev = devSectionView({ session, frozenCount, manualOpen: devManualOpen });
+  $('popupDevPanel').hidden = !dev.expanded;
+  const toggle = $('popupDevToggle');
+  toggle.setAttribute('aria-expanded', String(dev.expanded));
+  if (dev.mustExpand) toggle.setAttribute('aria-disabled', 'true');
+  else toggle.removeAttribute('aria-disabled');
+  $('popupDevChevron').hidden = dev.mustExpand;
+  $('popupDevSummary').textContent = devSummaryText(session, frozenCount);
+
+  renderTabs(session);
   const boundIds = new Set((session?.tabs ?? []).map((x) => x.tabId));
   const canAdd = !!session && !!activeTab && typeof activeTab.id === 'number'
-    && isWebUrl(tabUrl) && !boundIds.has(activeTab.id);
+    && isWebUrl(activeTab.url ?? '') && !boundIds.has(activeTab.id);
   $('popupAddTabRow').hidden = !canAdd;
   $('popupAddTab').disabled = busy;
 
@@ -180,7 +267,7 @@ function render() {
   $('popupStop').hidden = !session;
   $('popupDone').hidden = !session;
   $('popupFrozenClear').hidden = frozenCount === 0;
-  $('popupStart').disabled = busy || !activeTab || !isWebUrl(tabUrl);
+  $('popupStart').disabled = busy || !activeTab || !isWebUrl(activeTab.url ?? '');
   $('popupStop').disabled = busy;
   $('popupDone').disabled = busy;
   $('popupFrozenClear').disabled = busy;
@@ -190,13 +277,34 @@ function render() {
   $('popupReloadExt').disabled = busy;
 }
 
-async function refresh() {
+function toggleDevSection() {
+  const session = status.session;
+  const frozenCount = Array.isArray(status.frozen) ? status.frozen.length : 0;
+  const dev = devSectionView({ session, frozenCount, manualOpen: devManualOpen });
+  if (dev.mustExpand) return;
+  devManualOpen = !devManualOpen;
+  render();
+}
+
+async function fetchHostStatus() {
+  let next;
   try {
-    const [tab] = await api.tabs.query({ active: true, currentWindow: true });
-    activeTab = tab ?? null;
+    next = await api.runtime.sendMessage({ type: 'status' });
   } catch {
-    activeTab = null;
+    next = { state: 'background_unavailable' };
   }
+  hostStatus = next && typeof next === 'object' && typeof next.state === 'string'
+    ? next
+    : { state: 'background_unavailable' };
+  const first = !initialStatusFetched;
+  initialStatusFetched = true;
+  // 弹窗打开时宿主未连接（不包含连接中/需要配对/版本不兼容/后台不可用）立即触发一次连接尝试。
+  if (first && shouldAutoReconnect(hostStatus.state)) {
+    try { await api.runtime.sendMessage({ type: 'reconnect' }); } catch { /* 后台不可用则保持当前状态 */ }
+  }
+}
+
+async function refreshDevStatus() {
   try {
     const res = await api.runtime.sendMessage({ type: 'dev_status' });
     if (res && res.ok) {
@@ -212,6 +320,16 @@ async function refresh() {
   } catch {
     // 后台暂不可用：保留上次状态；按钮会按 activeTab 与 busy 判定可用性
   }
+}
+
+async function refresh() {
+  try {
+    const [tab] = await api.tabs.query({ active: true, currentWindow: true });
+    activeTab = tab ?? null;
+  } catch {
+    activeTab = null;
+  }
+  await Promise.all([fetchHostStatus(), refreshDevStatus()]);
   render();
 }
 
@@ -357,15 +475,25 @@ async function clearFrozen() {
 }
 
 async function init() {
-  const prefs = await api.storage.local.get(['uiLang', 'devL2']);
+  const prefs = await storage.get(['uiLang', 'devL2']);
   i18n = await I18n.create({
     load: loadMessages,
     pref: prefs.uiLang ?? 'auto',
     uiLanguage: api.i18n?.getUILanguage?.() ?? navigator.language,
   });
   $('popupL2').checked = prefs.devL2 !== false;
+  $('popupVersion').textContent = `v${api.runtime.getManifest?.().version ?? '—'}`;
   applyStaticText();
   i18n.onChange(() => { applyStaticText(); render(); });
+  try {
+    const data = await storage.get(['scripts']);
+    const stored = data?.scripts && typeof data.scripts === 'object' ? data.scripts : {};
+    // 只读快照：与 ScriptStore.list 一样忽略旧格式（无 id）记录，但不在弹窗里改写存储
+    scripts = Object.values(stored).filter((s) => s && typeof s === 'object' && s.id);
+  } catch {
+    scripts = [];
+    scriptsLoadFailed = true;
+  }
   $('popupDuration').addEventListener('change', () => {
     const n = Number($('popupDuration').value);
     if (DURATION_CHOICES_MS.includes(n)) durationMs = n;
@@ -380,6 +508,7 @@ async function init() {
   $('popupFrozenClear').addEventListener('click', clearFrozen);
   $('popupGrantNet').addEventListener('click', grantNetwork);
   $('popupReloadExt').addEventListener('click', reloadExtension);
+  $('popupDevToggle').addEventListener('click', toggleDevSection);
   $('popupOpenOptions').addEventListener('click', async () => {
     await api.runtime.openOptionsPage();
     window.close();
