@@ -201,6 +201,19 @@ function render() {
   $('popupDevSummary').textContent = devSummaryText(session, frozenCount);
 
   renderTabs(session);
+  const capStats = session ? (status.capture ?? null) : null;
+  const statsEl = $('popupStats');
+  if (session && capStats) {
+    statsEl.textContent = t('popup_stats', {
+      requests: capStats.requests ?? 0,
+      business: capStats.businessRequests ?? 0,
+      pages: capStats.pages ?? 0,
+    });
+    statsEl.hidden = false;
+  } else {
+    statsEl.hidden = true;
+    statsEl.textContent = '';
+  }
   const boundIds = new Set((session?.tabs ?? []).map((x) => x.tabId));
   const canAdd = !!session && !!activeTab && typeof activeTab.id === 'number'
     && isWebUrl(activeTab.url ?? '') && !boundIds.has(activeTab.id);
@@ -267,7 +280,7 @@ function render() {
   $('popupStop').hidden = !session;
   $('popupDone').hidden = !session;
   $('popupFrozenClear').hidden = frozenCount === 0;
-  $('popupStart').disabled = busy || !activeTab || !isWebUrl(activeTab.url ?? '');
+  $('popupStart').disabled = busy || !activeTab;
   $('popupStop').disabled = busy;
   $('popupDone').disabled = busy;
   $('popupFrozenClear').disabled = busy;

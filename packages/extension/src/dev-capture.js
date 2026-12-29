@@ -1216,6 +1216,7 @@ export class DevCapture {
       return;
     }
     if (!this._recording) return;
+    if (!tab.origin && !devOriginOf(tab.url)) return; // 非 http(s) 页面暂不注入，等导航后再试（ADR-0032）
     if (tab.origin && this.isExcluded(tab.url)) {
       this._l2ByTab.set(tabId, { status: 'disabled', reason: null });
       return;
@@ -1535,6 +1536,7 @@ export class DevCapture {
     for (const tab of this._session.tabs) this._l2ByTab.set(tab.tabId, { status: this._l2Enabled ? 'pending' : 'disabled', reason: null });
     this.registerNetwork();
     for (const tab of this._session.tabs) {
+      if (!tab.origin && !devOriginOf(tab.url)) continue; // 非 http(s) 标签页等待导航后再采集（ADR-0032）
       await this._refreshPage(tab.tabId, 'initial');
       await this._ensureL2(tab.tabId);
     }
@@ -1609,6 +1611,7 @@ export class DevCapture {
     this._gaps = new Set();
     this._seq = 0;
     for (const tab of this._session.tabs) {
+      if (!tab.origin && !devOriginOf(tab.url)) continue; // 非 http(s) 标签页等待导航后再采集（ADR-0032）
       await this._refreshPage(tab.tabId, 'initial');
       await this._ensureL2(tab.tabId);
     }
@@ -1621,7 +1624,8 @@ export class DevCapture {
       ? [tabId]
       : (session.tabId !== undefined ? [session.tabId] : this._session.tabs.map((t) => t.tabId));
     for (const id of targets) {
-      if (!this._findTab(id)) continue;
+      const tab = this._findTab(id);
+      if (!tab || (!tab.origin && !devOriginOf(tab.url))) continue; // 非 http(s) 页面不采集（ADR-0032）
       if (this._l2Enabled) await this._ensureL2(id);
       await this._refreshPage(id, 'final');
     }
@@ -1807,6 +1811,19 @@ export class DevCapture {
     return n;
   }
 
+  // 业务请求计数（xhr/fetch，不含静态资源与 WebSocket/EventSource）；未完成请求同样计入
+  _businessRequestCount() {
+    let n = 0;
+    for (const obs of this._observations) {
+      const t = String(obs?.timeline?.resourceType ?? '').toLowerCase();
+      if (t === 'xhr' || t === 'fetch' || t === 'xmlhttprequest') n += 1;
+    }
+    for (const entry of this._pending.values()) {
+      if (entry.api === 'xhr' || entry.api === 'fetch') n += 1;
+    }
+    return n;
+  }
+
   _metaOrigins() {
     const origins = [];
     const seen = new Set();
@@ -1881,6 +1898,7 @@ export class DevCapture {
       l2Enabled: active ? this._l2Enabled : this.l2EnabledDefault,
       l2Status,
       requests: active ? this._observations.length + this._pending.size : 0,
+      businessRequests: active ? this._businessRequestCount() : 0,
       pages: active ? this._pageCount() : 0,
       tabs: active ? this._session.tabs.length : 0,
       gaps: active ? this._gapsNow() : [],

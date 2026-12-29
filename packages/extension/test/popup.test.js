@@ -58,6 +58,12 @@ test('开始/停止走开发会话消息，且不直接操作页面或引擎', (
   assert.ok(!/chrome\.tabs\.(reload|update|remove)|\.executeScript/.test(js), '弹窗不得自行驱动标签页/注入');
 });
 
+test('开发会话统计行与空标签页开始（ADR-0032）', () => {
+  assert.match(html, /id="popupStats"/, '弹窗要有统计行元素');
+  assert.match(js, /popup_stats/, '统计行走 i18n 文案');
+  assert.match(js, /\$\('popupStart'\)\.disabled = busy \|\| !activeTab;/, '非 http(s) 标签页也允许开始（等待导航）');
+});
+
 test('L2 开关默认开启、只持久化偏好并随开始消息发送', () => {
   assert.match(html, /id="popupL2"[^>]*checked/, 'L2 默认开启');
   assert.match(js, /prefs\.devL2 !== false/, '未设置时默认开启');

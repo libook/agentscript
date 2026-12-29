@@ -790,6 +790,42 @@ test('多标签与排除列表：addTab/removeTab 采集新标签请求与页面
   await cap.stop();
 });
 
+test('空标签页开始：非 http(s) 标签页跳过页面快照与 L2，导航加载完成后再采集（ADR-0032）', async () => {
+  const env = makeEnv();
+  const cap = env.make();
+  await cap.start(session({
+    origin: null,
+    url: 'chrome://newtab',
+    tabs: [{ tabId: 7, origin: null, url: 'chrome://newtab' }],
+  }));
+  assert.equal(env.pageSnapshotCalls, 0, '非 http(s) 标签页开始时不抓页面快照');
+  assert.ok(!env.scripts.some((s) => s.func?.name === 'installPageL2'), '非 http(s) 标签页开始时不注入 L2');
+  assert.equal(cap.status().pages, 0);
+
+  // 导航到 http(s)：webRequest 照常捕获；加载完成后补抓页面并注入 L2
+  env.emit('onBeforeRequest', { requestId: 'n1', tabId: 7, url: 'https://app.test/', method: 'GET', type: 'main_frame', timeStamp: 1200 });
+  cap.updateTab(7, { url: 'https://app.test/', origin: 'https://app.test' });
+  await cap.onTabComplete(session({ origin: 'https://app.test', url: 'https://app.test/', tabs: [{ tabId: 7, origin: 'https://app.test', url: 'https://app.test/' }] }), 7);
+  assert.ok(env.scripts.some((s) => s.func?.name === 'installPageL2'), '进入 http(s) 后补注入 L2');
+  assert.ok(cap.status().pages >= 1, '进入 http(s) 后有页面快照');
+  await cap.stop();
+});
+
+test('业务请求计数：只计 xhr/fetch，静态资源与 WebSocket/EventSource 不计，未完成请求计入', async () => {
+  const env = makeEnv();
+  const cap = env.make();
+  await cap.start(session());
+  env.emit('onBeforeRequest', { requestId: 'c1', tabId: 7, url: 'https://app.test/api/a', method: 'GET', type: 'fetch', timeStamp: 1000 });
+  env.emit('onCompleted', { requestId: 'c1', tabId: 7, url: 'https://app.test/api/a', method: 'GET', type: 'fetch', statusCode: 200, timeStamp: 1010 });
+  env.emit('onBeforeRequest', { requestId: 'c2', tabId: 7, url: 'https://app.test/api/b', method: 'POST', type: 'xmlhttprequest', timeStamp: 1020 });
+  env.emit('onBeforeRequest', { requestId: 'c3', tabId: 7, url: 'https://app.test/app.js', method: 'GET', type: 'script', timeStamp: 1030 });
+  env.emit('onCompleted', { requestId: 'c3', tabId: 7, url: 'https://app.test/app.js', method: 'GET', type: 'script', statusCode: 200, timeStamp: 1040 });
+  env.emit('onBeforeRequest', { requestId: 'c4', tabId: 7, url: 'wss://app.test/socket', method: 'GET', type: 'websocket', timeStamp: 1050 });
+  assert.equal(cap.status().requests, 4);
+  assert.equal(cap.status().businessRequests, 2, '已完成的 fetch + 进行中的 xhr；script 与 websocket 不计');
+  await cap.stop();
+});
+
 test('SW 重启恢复：从缓冲恢复页面/观测/token，Redactor 从既有最大标签继续编号不撞号', async () => {
   const env1 = makeEnv();
   const cap1 = env1.make();

@@ -293,7 +293,7 @@ export class DevSessionManager {
   publicState() {
     if (!this.session) return null;
     const s = this.session;
-    return {
+    const out = {
       id: s.id,
       tabId: s.tabId ?? null,
       origin: s.origin ?? null,
@@ -305,6 +305,15 @@ export class DevSessionManager {
       remainingMs: Math.max(0, s.expiresAt - this.now()),
       netAuthorized: s.netAuthorized === true,
     };
+    const cap = this.capture && typeof this.capture.status === 'function' ? this.capture.status() : null;
+    if (cap) {
+      out.requests = cap.requests ?? 0;
+      out.businessRequests = cap.businessRequests ?? 0;
+      out.pages = cap.pages ?? 0;
+      out.recording = cap.recording === true;
+      out.l2Status = cap.l2Status ?? null;
+    }
+    return out;
   }
 
   async status() {
@@ -362,20 +371,21 @@ export class DevSessionManager {
     const tab = typeof tabId === 'number' ? await this.tabOf(tabId) : null;
     if (!tab) return { ok: false, error: { code: 'DEV_SESSION_TAB', message: 'the target tab is not available' } };
     const origin = devOriginOf(tab.url);
-    if (!origin) return { ok: false, error: { code: 'DEV_SESSION_URL', message: 'dev sessions only run on http(s) pages' } };
-    if (this.isExcludedUrl(tab.url)) {
+    // 任意非 http(s) 标签页（空标签页、内部页等）也可开始并等待导航（ADR-0032）；
+    // 只有命中排除列表的 http(s) 页面拒绝开启。
+    if (origin && this.isExcludedUrl(tab.url)) {
       return { ok: false, error: { code: 'DEV_SESSION_URL', message: 'the target page is in the observation exclusions' } };
     }
     const now = this.now();
     const duration = normalizeDuration(durationMs);
     this.endedReason = null;
-    const tabs = [{ tabId, origin, url: tab.url, addedAt: now }];
+    const tabs = [{ tabId, origin: origin ?? null, url: tab.url ?? '', addedAt: now }];
     this.session = {
       id: newDevSessionId(),
       tabs,
       tabId,
-      origin,
-      url: tab.url,
+      origin: origin ?? null,
+      url: tab.url ?? '',
       startedAt: now,
       expiresAt: now + duration,
       durationMs: duration,
@@ -892,6 +902,7 @@ export class DevSessionManager {
       ? [{ tabId, origin }]
       : this.session.tabs.map((t) => ({ tabId: t.tabId, origin: t.origin }));
     for (const target of targets) {
+      if (!target.origin) continue; // 非 http(s) 页面无法注入横幅，进入网页后由 onTabComplete 补挂（ADR-0032）
       try {
         await this.api.scripting.executeScript({
           target: { tabId: target.tabId },

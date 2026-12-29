@@ -21,6 +21,12 @@
 
 ### 新增
 
+- **开发会话支持空标签页开始、`capture list` 执行器详情与弹窗统计（ADR-0032，skill 1.15.0）**：按脚本编写反馈（2026-12-29）落地。
+  - **空标签页开始（ADR-0032）**：开发会话不再要求当前是 `http(s)` 标签页——可在空标签页 / `chrome://` 等非 `http(s)` 标签页直接点「开始」（弹窗开始按钮不再按 `isWebUrl` 禁用），标签以 `origin:null` 绑定并等待导航；进入目标网页后经 `tabs.onUpdated`/`onCompleted` 自动补齐 origin、注入页顶横幅与 L2、补抓页面快照。仍拒绝在命中排除列表的 `http(s)` 页面开始；会话内到达被排除页面也不采集。
+  - **`capture list` 执行器详情与空态提示**：`list` 结果的 `active`、`snapshots[]` 与 `--full` 条目都带 `executor`（`chrome`/`firefox`），新增顶层 `executors[]`（每执行器 `name/active/count/storageFailed/error`，离线/查询失败也给出错误条目）与 `storageFailed` 聚合；空态（无活跃会话且无快照）带 `hint`，说明来源执行器、部分失败情况与「Agent/CLI 不能开启、冻结或延长会话，请让用户在弹窗操作」。
+  - **活跃会话统计**：`capture list` 的 `active` 新增 `requests`/`businessRequests`（仅 XHR/Fetch）/`pages`/`recording`/`l2Status`；弹窗与选项页「开发会话」面板新增统计行「已采 N 条请求（XHR/Fetch M）· K 个页面快照」。
+  - **skill 与文档（1.15.0）**：`SKILL.md` 原则 13 与入口表更新双路径开始说明；`references/script.md` 采集章节重写为「覆盖清单 → 两条开始路径 → 授权 → 按清单走完 → 冻结 → 核对覆盖」并补 `executors`/`executor`/`hint` 与「两个 `truncated`」澄清；`references/call.md` 快照队列字段同步；`references/migrate-userscript.md` 补迁移前采集引导；`docs/user-guide.md`、`README*.md`、`GLOSSARY.md` 同步。
+  - **测试**：扩展 `dev-session.test.js`（空标签页开始/导航后采集）、`dev-capture.test.js`（空标签页守卫、业务请求计数）、`popup.test.js`（统计行与空标签页开始护栏）；宿主 `daemon.rs` 测试新增 `capture_list_merges_with_executor_details_and_empty_hint`（多执行器合并排序、部分失败、空态 hint、`--full`），`cli.rs` 断言扩展。
 - **skill 脚本开发流程接入浏览器扩展「开发会话」引导（skill 1.14.0）**：让写脚本时能顺畅地用开发会话做数据采集，再由 Agent 读取分析。
   - **`references/script.md`**：新增「用开发会话采集页面与网络数据」章节——何时用（登录态页面、SPA 空骨架、需确认真实异步接口/请求方法/响应结构、多步操作观测，以及 `run --debug` 只覆盖脚本自身请求的边界）、如何引导用户（工具栏弹窗展开「开发会话」→ 选时长「开始开发会话」→ 按需授权 `webRequest` 并重载扩展生效、按需关闭 L2、多标签「接入当前标签页」、用「观测排除列表」保护敏感页面、写操作先确认、完成后在弹窗/选项页点「完成并交给 Agent」冻结或保持会话让 Agent `capture wait`）、Agent 如何用 `capture list`/`capture`/`capture show`（`--snapshot`/`--section`/`--id`/`--type`/`--same-origin`/`--filter`/`--limit`）/`capture wait`/`capture clear` 与 `--out` 按需选读并把观测结果映射到选择器、`@methods`、`@schema` 与解析逻辑，以及只读边界、不可信数据规则和 `DEV_SESSION_REQUIRED`/`DEV_SESSION_ENDED`/`WAIT_TIMEOUT` 处置。流程第 3 步与 `run --debug` 小节同步交叉引用（登录后页面/真实接口优先引导开发会话；页面自身请求与安装前调研用开发会话）。
   - **`references/migrate-userscript.md`**：迁移步骤前补充先引导用户用开发会话采集原脚本实际依赖的页面与接口，再迁移。

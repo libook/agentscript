@@ -1659,6 +1659,124 @@ async fn capture_show_wait_clear_fans_out_and_prioritizes_errors() {
 }
 
 #[tokio::test]
+async fn capture_list_merges_with_executor_details_and_empty_hint() {
+    let daemon = start_daemon().await;
+    let chrome = paired_default(&daemon).await;
+    let firefox = paired_executor(
+        &daemon,
+        PairedOptions { name: "firefox".into(), browser: "firefox".into(), ..Default::default() },
+    )
+    .await;
+
+    // 1) 有数据：active/snapshots 带 executor；executors 列出各执行器；无 hint
+    let d = daemon.clone();
+    let p = tokio::spawn(async move { d.capture("list".into(), None, vec![], None, None).await });
+    let q1 = chrome.ws.next().await;
+    let q2 = firefox.ws.next().await;
+    assert_eq!(q1["type"], "query_capture");
+    assert_eq!(q1["action"], "list");
+    assert_eq!(q2["action"], "list");
+    chrome.ws.send(json!({
+        "type": "capture_result", "requestId": q1["requestId"], "ok": true,
+        "active": null,
+        "snapshots": [{"snapshotId": "cap-2", "createdAt": "2026-01-02T00:00:00.000Z"}],
+        "count": 1, "storageFailed": false
+    }));
+    firefox.ws.send(json!({
+        "type": "capture_result", "requestId": q2["requestId"], "ok": true,
+        "active": {"sessionId": "s9", "tabs": 1},
+        "snapshots": [{"snapshotId": "cap-1", "createdAt": "2026-01-01T00:00:00.000Z"}],
+        "count": 1, "storageFailed": true
+    }));
+    let v = p.await.unwrap().unwrap();
+    assert_eq!(v["active"]["sessionId"], "s9");
+    assert_eq!(v["active"]["executor"], "firefox");
+    assert_eq!(v["count"], 2);
+    assert_eq!(v["snapshots"][0]["snapshotId"], "cap-1", "按 createdAt 排序");
+    assert_eq!(v["snapshots"][0]["executor"], "firefox");
+    assert_eq!(v["snapshots"][1]["executor"], "chrome");
+    assert_eq!(v["storageFailed"], true);
+    let exec = v["executors"].as_array().expect("list 应带 executors 明细");
+    assert_eq!(exec.len(), 2);
+    assert_eq!(exec[0]["name"], "chrome");
+    assert_eq!(exec[0]["count"], 1);
+    assert_eq!(exec[0]["active"], json!(null));
+    assert_eq!(exec[1]["active"]["sessionId"], "s9");
+    assert_eq!(exec[1]["storageFailed"], true);
+    assert!(v.get("hint").is_none(), "有数据时不带 hint：{v}");
+
+    // 2) 空结果：active=null 且无快照 → hint；部分执行器失败保留 error 项
+    let d = daemon.clone();
+    let p = tokio::spawn(async move { d.capture("list".into(), None, vec![], None, None).await });
+    let q1 = chrome.ws.next().await;
+    let q2 = firefox.ws.next().await;
+    chrome.ws.send(json!({
+        "type": "capture_result", "requestId": q1["requestId"], "ok": false,
+        "error": {"code": "EXECUTOR_OFFLINE", "message": "执行器离线"}
+    }));
+    firefox.ws.send(json!({
+        "type": "capture_result", "requestId": q2["requestId"], "ok": true,
+        "active": null, "snapshots": [], "count": 0, "storageFailed": false
+    }));
+    let v = p.await.unwrap().unwrap();
+    assert_eq!(v["count"], 0);
+    let exec = v["executors"].as_array().unwrap();
+    assert_eq!(exec[0]["error"]["code"], "EXECUTOR_OFFLINE");
+    let hint = v["hint"].as_str().expect("空结果应带 hint");
+    assert!(hint.contains("chrome") && hint.contains("firefox"), "{hint}");
+    assert!(hint.contains("部分执行器查询失败"), "{hint}");
+    assert!(hint.contains("--browser"), "{hint}");
+
+    // 3) 指定 --browser 的空结果同样带 hint，且只列该执行器
+    let d = daemon.clone();
+    let p = tokio::spawn(async move {
+        d.capture_query(CaptureQuery {
+            action: "list".into(),
+            browser: Some("firefox".into()),
+            ..Default::default()
+        })
+        .await
+    });
+    let q = firefox.ws.next().await;
+    assert_eq!(q["action"], "list");
+    firefox.ws.send(json!({
+        "type": "capture_result", "requestId": q["requestId"], "ok": true,
+        "active": null, "snapshots": [], "count": 0, "storageFailed": false
+    }));
+    let v = p.await.unwrap().unwrap();
+    let hint = v["hint"].as_str().unwrap();
+    assert!(hint.contains("firefox"), "{hint}");
+    assert!(!hint.contains("chrome"), "{hint}");
+    assert_eq!(v["executors"].as_array().unwrap().len(), 1);
+
+    // 4) --full：items 也带 executor
+    let d = daemon.clone();
+    let p = tokio::spawn(async move {
+        d.capture_query(CaptureQuery { action: "list".into(), full: true, ..Default::default() }).await
+    });
+    let q1 = chrome.ws.next().await;
+    let q2 = firefox.ws.next().await;
+    chrome.ws.send(json!({
+        "type": "capture_result", "requestId": q1["requestId"], "ok": true,
+        "active": null, "snapshots": [], "count": 0, "storageFailed": false,
+        "items": [{"snapshotId": "cap-a", "envelope": {"kind": "observation"}}]
+    }));
+    firefox.ws.send(json!({
+        "type": "capture_result", "requestId": q2["requestId"], "ok": true,
+        "active": null, "snapshots": [], "count": 0, "storageFailed": false,
+        "items": [{"snapshotId": "cap-b", "envelope": {"kind": "observation"}}]
+    }));
+    let v = p.await.unwrap().unwrap();
+    let items = v["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["executor"], "chrome");
+    assert_eq!(items[1]["executor"], "firefox");
+    assert!(v.get("hint").is_some(), "两执行器都为空仍提示");
+
+    daemon.close().await;
+}
+
+#[tokio::test]
 async fn capture_validates_params_and_reports_executor_offline_fast() {
     let daemon = start_daemon().await;
     let none = daemon.capture("show".into(), None, vec![], None, None).await;

@@ -132,18 +132,37 @@ test('单会话：已有会话时再次开始被拒绝，不覆盖原会话', as
   assert.equal((await mgr.status()).session.id, first.session.id);
 });
 
-test('开始会话前校验：目标标签页不存在或非 http(s) 页面都拒绝且不留状态', async () => {
+test('开始会话前校验：标签页不存在拒绝；非 http(s) 标签页可开始并等待导航（ADR-0032）', async () => {
   const env = makeEnv({ tabs: { 9: { id: 9, url: 'chrome://extensions' } } });
   const mgr = env.make();
   const missing = await mgr.start({ tabId: 404 });
   assert.equal(missing.ok, false);
   assert.equal(missing.error.code, 'DEV_SESSION_TAB');
-  const badUrl = await mgr.start({ tabId: 9 });
-  assert.equal(badUrl.ok, false);
-  assert.equal(badUrl.error.code, 'DEV_SESSION_URL');
+  const blank = await mgr.start({ tabId: 9 });
+  assert.equal(blank.ok, true);
+  assert.equal(blank.session.tabId, 9);
+  assert.equal(blank.session.origin, null);
+  assert.equal(blank.session.url, 'chrome://extensions');
+  assert.equal(env.data[DEV_SESSION_KEY].tabId, 9);
+  // 非 http(s) 页面不注入横幅（进入网页后由 onTabComplete 补挂）
+  assert.equal(env.calls.scripts.some((s) => s.func?.name === 'showDevBanner'), false);
+  assert.equal((await mgr.stop('user_stopped')).ended, true);
   assert.equal(env.data[DEV_SESSION_KEY], undefined);
   assert.equal((await mgr.status()).session, null);
-  assert.equal(env.calls.badge.length, 0);
+});
+
+test('空标签页开始后导航：更新 origin/url，进入 http(s) 加载完成后补挂横幅', async () => {
+  const env = makeEnv({ tabs: { 9: { id: 9, url: 'chrome://newtab' } } });
+  const mgr = env.make();
+  const started = await mgr.start({ tabId: 9 });
+  assert.equal(started.ok, true);
+  assert.equal(started.session.origin, null);
+  await mgr.handleTabUrl(9, 'https://app.test/x');
+  await mgr.handleTabComplete(9, { id: 9, url: 'https://app.test/x' });
+  const st = await mgr.status();
+  assert.equal(st.session.origin, 'https://app.test');
+  assert.equal(st.session.tabs[0].url, 'https://app.test/x');
+  assert.ok(env.calls.scripts.some((s) => s.func?.name === 'showDevBanner' && s.target.tabId === 9), '进入 http(s) 后补挂横幅');
 });
 
 test('停止会话：清空 storage.session、badge、alarm，并尽力移除横幅；重复停止幂等', async () => {

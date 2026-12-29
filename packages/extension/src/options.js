@@ -2182,6 +2182,19 @@ function renderDev() {
   $('devState').textContent = session
     ? t('dev_panel_active', { count: tabCount, remaining: fmtDevClock(session.remainingMs) })
     : (frozenCount ? t('dev_panel_frozen', { count: frozenCount }) : t('dev_panel_idle'));
+  const capStats = session ? devStatus.capture : null;
+  const statsEl = $('devStats');
+  if (session && capStats) {
+    statsEl.textContent = t('dev_stats', {
+      requests: capStats.requests ?? 0,
+      business: capStats.businessRequests ?? 0,
+      pages: capStats.pages ?? 0,
+    });
+    statsEl.hidden = false;
+  } else {
+    statsEl.hidden = true;
+    statsEl.textContent = '';
+  }
   const tabUrls = session && Array.isArray(session.tabs)
     ? session.tabs.map((x) => x.url || x.origin || '').filter(Boolean)
     : [];

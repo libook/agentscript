@@ -1484,8 +1484,15 @@ async fn capture_filters_list_params_file_stdin_pretty_out_and_status_features()
     assert_eq!(list.code, 0, "{}", list.json);
     assert_eq!(list.json["ok"], true);
     assert_eq!(list.json["result"]["active"]["sessionId"], "s1");
+    assert_eq!(list.json["result"]["active"]["executor"], "chrome");
     assert_eq!(list.json["result"]["count"], 1);
     assert_eq!(list.json["result"]["snapshots"][0]["snapshotId"], "cap-2");
+    assert_eq!(list.json["result"]["snapshots"][0]["executor"], "chrome");
+    let exec = list.json["result"]["executors"].as_array().expect("list 应带 executors");
+    assert_eq!(exec.len(), 1);
+    assert_eq!(exec[0]["name"], "chrome");
+    assert_eq!(exec[0]["count"], 1);
+    assert!(list.json["result"].get("hint").is_none(), "有数据时不带 hint");
 
     // capture list --full：帧带 full=true，合并 items 与 storageFailed
     let full_p = spawn_cli(&["capture", "list", "--full"], &env);
@@ -1501,6 +1508,7 @@ async fn capture_filters_list_params_file_stdin_pretty_out_and_status_features()
     let full = full_p.await.unwrap();
     assert_eq!(full.code, 0, "{}", full.json);
     assert_eq!(full.json["result"]["items"][0]["snapshotId"], "cap-2");
+    assert_eq!(full.json["result"]["items"][0]["executor"], "chrome");
     assert_eq!(full.json["result"]["storageFailed"], true);
 
     // capture show 新过滤参数：snapshotId / type(帧字段 requestType) / sameOrigin / filter / limit 透传

@@ -952,7 +952,8 @@ impl DaemonClient {
 
     /// `agentscript capture`：读取/等待/清除/列出开发会话观测快照（只读中转，脱敏后输出）。
     /// 多执行器在线时并行查询：show/wait 取命中者，错误按 DEV_SESSION_ENDED > WAIT_TIMEOUT >
-    /// DEV_SESSION_REQUIRED 优先；list 合并各执行器队列；clear 任一 cleared=true 即整体为 true。
+    /// DEV_SESSION_REQUIRED 优先；list 合并各执行器队列并附 `executors` 明细（每条 active/snapshot
+    /// 带 `executor`，空结果带 `hint`）；clear 任一 cleared=true 即整体为 true。
     pub async fn capture_query(&self, q: CaptureQuery) -> ApiResult {
         if self.is_stopping().await? {
             return Err(ErrorObj::new(
@@ -1108,42 +1109,72 @@ impl DaemonClient {
             return Ok(json!({ "cleared": cleared }));
         }
         if action == "list" {
-            let mut ok_values: Vec<Value> = Vec::new();
-            let mut best_err: Option<ErrorObj> = None;
-            for (_, result) in results {
-                match result {
-                    Ok(v) => ok_values.push(v),
-                    Err(e) => choose_capture_error(&mut best_err, e),
-                }
-            }
-            if ok_values.is_empty() {
-                return Err(best_err.unwrap_or_else(|| {
-                    ErrorObj::new("SYSTEM", "没有可查询的可读快照（执行器未响应）")
-                }));
-            }
-            let mut active = Value::Null;
+            let mut merged_active: Option<Value> = None;
             let mut snapshots: Vec<Value> = Vec::new();
             let mut items: Vec<Value> = Vec::new();
+            let mut executors: Vec<Value> = Vec::new();
+            let mut errors: Vec<String> = Vec::new();
             let mut storage_failed = false;
-            for v in ok_values {
-                if active.is_null() {
-                    if let Some(a) = v.get("active") {
-                        if !a.is_null() {
-                            active = a.clone();
+            let mut best_err: Option<ErrorObj> = None;
+            let mut any_ok = false;
+            for (name, result) in results {
+                match result {
+                    Ok(v) => {
+                        any_ok = true;
+                        let mut active_v = v.get("active").cloned().unwrap_or(Value::Null);
+                        if let Some(obj) = active_v.as_object_mut() {
+                            obj.insert("executor".into(), Value::String(name.clone()));
+                        }
+                        let count = v.get("count").and_then(|c| c.as_u64()).unwrap_or(0);
+                        let failed = v.get("storageFailed") == Some(&Value::Bool(true));
+                        if failed {
+                            storage_failed = true;
+                        }
+                        executors.push(json!({
+                            "name": name,
+                            "active": active_v,
+                            "count": count,
+                            "storageFailed": failed,
+                        }));
+                        if merged_active.is_none() && !active_v.is_null() {
+                            merged_active = Some(active_v.clone());
+                        }
+                        if let Some(arr) = v.get("snapshots").and_then(|x| x.as_array()) {
+                            for mut s in arr.iter().cloned() {
+                                if let Some(o) = s.as_object_mut() {
+                                    o.insert("executor".into(), Value::String(name.clone()));
+                                }
+                                snapshots.push(s);
+                            }
+                        }
+                        if normalized.full {
+                            if let Some(arr) = v.get("items").and_then(|x| x.as_array()) {
+                                for mut it in arr.iter().cloned() {
+                                    if let Some(o) = it.as_object_mut() {
+                                        o.insert("executor".into(), Value::String(name.clone()));
+                                    }
+                                    items.push(it);
+                                }
+                            }
                         }
                     }
-                }
-                if v.get("storageFailed") == Some(&Value::Bool(true)) {
-                    storage_failed = true;
-                }
-                if let Some(arr) = v.get("snapshots").and_then(|x| x.as_array()) {
-                    snapshots.extend(arr.iter().cloned());
-                }
-                if normalized.full {
-                    if let Some(arr) = v.get("items").and_then(|x| x.as_array()) {
-                        items.extend(arr.iter().cloned());
+                    Err(e) => {
+                        errors.push(format!("{}（{}）", name, e.code));
+                        executors.push(json!({
+                            "name": name,
+                            "active": Value::Null,
+                            "count": 0,
+                            "storageFailed": false,
+                            "error": { "code": e.code.clone(), "message": e.message.clone() },
+                        }));
+                        choose_capture_error(&mut best_err, e);
                     }
                 }
+            }
+            if !any_ok {
+                return Err(best_err.unwrap_or_else(|| {
+                    ErrorObj::new("SYSTEM", "没有可查询的开发会话（执行器未响应）")
+                }));
             }
             snapshots.sort_by(|a, b| {
                 let ka = a.get("createdAt").and_then(|x| x.as_str()).unwrap_or("");
@@ -1153,12 +1184,36 @@ impl DaemonClient {
             let count = snapshots.len();
             let mut merged = Map::new();
             merged.insert("ok".into(), Value::Bool(true));
-            merged.insert("active".into(), active);
+            merged.insert(
+                "active".into(),
+                merged_active.clone().unwrap_or(Value::Null),
+            );
             merged.insert("snapshots".into(), Value::Array(snapshots));
             merged.insert("count".into(), json!(count));
             merged.insert("storageFailed".into(), Value::Bool(storage_failed));
+            merged.insert("executors".into(), Value::Array(executors));
             if normalized.full {
                 merged.insert("items".into(), Value::Array(items));
+            }
+            if merged_active.is_none() && count == 0 {
+                let names: Vec<&str> = normalized
+                    .browser
+                    .as_deref()
+                    .map(|b| vec![b])
+                    .unwrap_or_else(|| targets.iter().map(|(n, _)| n.as_str()).collect());
+                let mut hint = format!(
+                    "已查询执行器 {}：没有活跃开发会话，也没有冻结快照。",
+                    names.join("、")
+                );
+                if !errors.is_empty() {
+                    hint.push_str(&format!("部分执行器查询失败：{}。", errors.join("；")));
+                }
+                hint.push_str(
+                    "请确认用户在哪个浏览器开启了开发会话（或点「完成并交给 Agent」冻结）；\
+                     可用 --browser <执行器名> 指定查询，或先用 agentscript status 查看执行器列表。\
+                     Agent/CLI 不能开启、冻结或延长会话。",
+                );
+                merged.insert("hint".into(), json!(hint));
             }
             return Ok(Value::Object(merged));
         }
