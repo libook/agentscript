@@ -21,6 +21,10 @@
 
 ### 新增
 
+- **skill 脚本开发流程接入浏览器扩展「开发会话」引导（skill 1.14.0）**：让写脚本时能顺畅地用开发会话做数据采集，再由 Agent 读取分析。
+  - **`references/script.md`**：新增「用开发会话采集页面与网络数据」章节——何时用（登录态页面、SPA 空骨架、需确认真实异步接口/请求方法/响应结构、多步操作观测，以及 `run --debug` 只覆盖脚本自身请求的边界）、如何引导用户（工具栏弹窗展开「开发会话」→ 选时长「开始开发会话」→ 按需授权 `webRequest` 并重载扩展生效、按需关闭 L2、多标签「接入当前标签页」、用「观测排除列表」保护敏感页面、写操作先确认、完成后在弹窗/选项页点「完成并交给 Agent」冻结或保持会话让 Agent `capture wait`）、Agent 如何用 `capture list`/`capture`/`capture show`（`--snapshot`/`--section`/`--id`/`--type`/`--same-origin`/`--filter`/`--limit`）/`capture wait`/`capture clear` 与 `--out` 按需选读并把观测结果映射到选择器、`@methods`、`@schema` 与解析逻辑，以及只读边界、不可信数据规则和 `DEV_SESSION_REQUIRED`/`DEV_SESSION_ENDED`/`WAIT_TIMEOUT` 处置。流程第 3 步与 `run --debug` 小节同步交叉引用（登录后页面/真实接口优先引导开发会话；页面自身请求与安装前调研用开发会话）。
+  - **`references/migrate-userscript.md`**：迁移步骤前补充先引导用户用开发会话采集原脚本实际依赖的页面与接口，再迁移。
+  - **`SKILL.md`**：入口表新增「写脚本前需要真实页面结构、接口或响应样本」一行并更新「编写脚本」入口，总体原则第 4 条补充脚本开发中引导用户开启/冻结开发会话、Agent 用 `capture` 读取的说明；`metadata.version` 升至 1.14.0（`docs/agents/releasing.md` 同步当前版本）。
 - **工具栏弹窗重新设计为通用状态与入口（ADR-0031）**：点击扩展图标不再默认展开完整开发会话面板，改为面向日常使用的状态概览与入口。
   - **默认内容**：标题与版本号 → 宿主连接状态（在线时附执行器与在途调用数，与选项页状态区同义）→ 当前页面只读脚本概览（按 `@match`/`@excludes` 匹配当前标签页，列出已启用脚本名最多 5 个，超出显示「还有 N 个」，另注明匹配但已禁用的数量；非 `http(s)` 页面显示不适用）→ 主按钮「打开选项页」；不复刻安装、配对、重新连接按钮与日志摘要。
   - **打开时自动重连**：弹窗首次读取到状态为 `idle` / `offline_wait` / `host_stopped` 时立即触发一次与选项页相同的 `reconnect` 动作（不等待结果，随轮询更新）；`connecting`、`needs_pairing`、`rejected`、`incompatible`、`background_unavailable` 不触发，且每次打开只尝试一次。
