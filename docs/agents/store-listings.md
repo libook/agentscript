@@ -77,7 +77,7 @@ agentscript run <能力标识> --params '{"key":"value"}'
 ■ 使用前请留意
 
 • 系统要求：Chrome 或 Edge 135 及以上；Firefox 136 及以上（通过 Firefox Add-ons 安装）。本地宿主支持 Windows x64、macOS Apple Silicon 与 Linux x64/arm64（GNU 与 musl）。
-• 版本匹配：扩展与宿主的主/次版本必须一致（例如同为 0.7.x）。版本不匹配时扩展会提示，更新任意一端即可，无需重新配对。
+• 版本匹配：扩展与宿主的主/次版本必须一致（例如同为 1.0.x）。版本不匹配时扩展会提示，更新任意一端即可，无需重新配对。
 • 用户脚本开关：Chrome / Edge 138 及以上版本需要在扩展详情页开启「允许用户脚本」（Allow User Scripts）；扩展选项页会提示当前状态。
 • 权限用途：为了在你批准的站点上运行脚本，扩展需要访问网页的权限（<all_urls>）、标签页、存储等权限；它不会在后台随意浏览你未批准的页面。可选权限 webRequest 仅在你点击弹窗「开始」开启开发会话时申请，用于只读网络观测（读取绑定标签页所有请求的元数据、头、请求体形状与脱敏文本响应正文，不拦截或修改请求）；拒绝仍可开启仅页面快照的会话，权限可随时在扩展管理页撤销。权限用途详见隐私政策与源码。
 • 开发会话边界：开发会话是限时只读的排障旁路，不改变脚本的站点/方法/同源/临时页边界；可接入多个标签页（跨源）并显示页顶横幅，页面世界包装与页顶横幅可能被页面检测或移除，文本响应只采顶层文档、iframe/Worker/Service Worker 只记元数据，缺口会在清单标注，不保证完整抓包；观测与冻结快照队列只留会话内存（无 TTL、只支持全部清除，扩展重载/浏览器重启即清空）。
@@ -147,7 +147,7 @@ Every command outputs JSON, and calls carry only a capability id and parameters.
 ■ Before you install
 
 • Requirements: Chrome or Edge 135+; Firefox 136+ (via Firefox Add-ons). The local host supports Windows x64, macOS Apple Silicon and Linux x64/arm64 (GNU and musl).
-• Matching versions: The extension and host must share the same major and minor version (for example, both 0.7.x). If they do not match, the extension tells you; update either side — no re-pairing needed.
+• Matching versions: The extension and host must share the same major and minor version (for example, both 1.0.x). If they do not match, the extension tells you; update either side — no re-pairing needed.
 • User Scripts switch: On Chrome / Edge 138+, enable "Allow User Scripts" on the extension details page before first use; the options page shows whether it is enabled.
 • Permissions: To run approved scripts on the sites you allow, the extension requests access to web pages (<all_urls>), tabs, storage and related permissions. It does not browse pages you have not approved in the background. The optional webRequest permission is requested only when you click "Start" in the popup to open a dev session for read-only network observation (request metadata, headers, request-body shapes and redacted text response bodies of bound-tab requests; it never blocks or modifies requests); denying it still allows a page-snapshot-only session, and you can revoke it at any time on the extension management page. See the privacy policy and source for details.
 • Dev-session boundaries: A dev session is a time-limited read-only troubleshooting side channel; it does not change the script's site/method/same-origin/disposable-tab boundaries. You can bind multiple tabs across origins and each shows a page-top banner; page-world wrappers and the banner may be detected or removed by the page, text responses are collected for top-level documents only (iframes/Workers/Service Workers keep metadata only), and gaps are marked in the catalog — it is not a complete packet capture. Observations and the frozen snapshot queue stay in session memory (no TTL, clear-all only, cleared by extension reload or browser restart).

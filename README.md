@@ -109,7 +109,7 @@ Four steps, in order — the rest of this page assumes these are done:
 3. **Pair once**: run the `pair` command with the full path shown in your OS section (or click the copy button in the extension status area), open the printed link (valid for 5 minutes) in the browser with the extension, and click "Confirm connection". No account is needed; credentials stay on your machine.
 4. **Add scripts (capabilities)**: click the AgentScript toolbar icon, then click "Open options" in the popup, and add `.agent.js` files or paste source; you can also open a page whose URL path ends in `.agent.js` (or paste a script URL) and use the install banner. Every script must be approved by you: the approval card shows its site scope, excluded sites, allowed HTTP methods and full code; updates show a line-level diff.
 
-- **Version compatibility**: the extension and CLI share a release; their major and minor versions must match (both `0.7.x` today). Verify GitHub downloads against `SHA256SUMS`.
+- **Version compatibility**: the extension and CLI share a release; their major and minor versions must match (both `1.0.x` today). Verify GitHub downloads against `SHA256SUMS`.
 - **Updating**: the host has no background auto-update. Run `agentscript upgrade --check` (or with the full path) to check, then `agentscript upgrade` — Windows x64 runs the installer silently, macOS/Linux replace the binary in place when the install directory is writable, and package-manager installs (`.deb`, AUR) should be upgraded by the package manager. `agentscript --version` prints the current host version.
 
 ## Why AgentScript
