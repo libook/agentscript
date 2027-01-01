@@ -1082,6 +1082,37 @@ async fn install_offer_forwards_draft_and_returns_pending_without_touching_store
 }
 
 #[tokio::test]
+async fn install_offer_tracks_concurrent_offers_independently() {
+    let daemon = start_daemon().await;
+    let paired = paired_default(&daemon).await;
+
+    let p1 = spawn_offer(&daemon, SAMPLE_SOURCE, "a.agent.js", 10, None).await;
+    let p2 = spawn_offer(&daemon, SAMPLE_SOURCE, "b.agent.js", 20, None).await;
+    let o1 = paired.ws.next().await;
+    let o2 = paired.ws.next().await;
+    assert_eq!(o1["type"], "offer_install");
+    assert_eq!(o2["type"], "offer_install");
+    assert_ne!(o1["requestId"], o2["requestId"], "并发安装请求要有独立 requestId");
+    let (fa, fb) = if o1["filename"] == "a.agent.js" { (o1, o2) } else { (o2, o1) };
+    assert_eq!(fa["filename"], "a.agent.js");
+    assert_eq!(fb["filename"], "b.agent.js");
+
+    // 故意乱序确认：两份待审草稿各自按 requestId 对应，互不覆盖
+    paired.ws.send(offer_ok(&fb["requestId"], "alice/b", "b", json!("alice")));
+    paired.ws.send(offer_ok(&fa["requestId"], "alice/a", "a", json!("alice")));
+    let r1 = p1.await.unwrap().unwrap();
+    let r2 = p2.await.unwrap().unwrap();
+    assert_eq!(r1["status"], "pending_approval");
+    assert_eq!(r1["id"], "alice/a");
+    assert_eq!(r1["filename"], "a.agent.js");
+    assert_eq!(r2["status"], "pending_approval");
+    assert_eq!(r2["id"], "alice/b");
+    assert_eq!(r2["filename"], "b.agent.js");
+
+    daemon.close().await;
+}
+
+#[tokio::test]
 async fn install_offer_parse_error_from_executor_keeps_code_and_line() {
     let daemon = start_daemon().await;
     let paired = paired_default(&daemon).await;

@@ -283,7 +283,7 @@ agentscript install my-script.agent.js --browser firefox  # 多个执行器在�
 
   `status` 恒为 `pending_approval`（不表示已安装）。脚本是否入库由你稍后在卡片上决定；需要确认结果时用 `agentscript list` 看脚本是否出现。
 - **解析失败直接报错、不开卡**：宿主解析失败（元数据/Schema，退出码 1，`error.code` 为 `PARSE_*`/`SCHEMA_*` 并带 `error.line`）不会拉起宿主或发送安装请求；扩展静态检查失败（`JS_SYNTAX_ERROR` / `JS_ENTRY_SHAPE`，带 `line`）也不开卡，错误码与行号原样回到 CLI（退出码 1）。文件读不到、缺参数是 `SYSTEM`（退出码 2）。
-- **同一时间只保留一张待审卡片**：待审草稿只保存在扩展后台内存里（不写浏览器存储、不进宿主日志）；新的 `install` 会覆盖上一份尚未处理的草稿。
+- **多份待审请求互不覆盖**：每次 `install` 的待审草稿只保存在扩展后台内存里（不写浏览器存储、不进宿主日志），按各自的 `offerId` 独立保存并打开自己的批准卡片；连续推送多个脚本时，依次批准多张卡片都会各自入库。批准、取消或关闭对应批准标签页只清除那一份草稿；扩展后台被浏览器回收时未处理的草稿也会一起消失。
 - **执行器选择**：只有一个执行器在线时直接用它；多个在线时必须用 `--browser <执行器名或浏览器类型>`，否则返回 `AMBIGUOUS_EXECUTOR`（message 列出可用名字）；`--browser` 指定了从未配对过的名字返回 `EXECUTOR_NOT_FOUND`，已配对但离线返回 `EXECUTOR_OFFLINE`（message 给出打开浏览器/唤醒扩展的指引）；没有执行器配对时也是 `EXECUTOR_OFFLINE` 并提示先安装扩展并 `agentscript pair`。
 - **不做自动安装**：不会绕过批准、不会后台重试、也不会静默更新；每条命令都要你点一次批准。
 
@@ -594,7 +594,7 @@ npm run build -w @agentscript/extension
 `validate` 只解析元数据与 Schema，不解析脚本体 JavaScript；语法错误与入口形态错误由扩展在编辑器、导入与批准前静态检查（纯 JS 解析器，只解析不执行）。按扩展给出的错误码与行号改脚本体：入口只能是单个箭头/匿名函数表达式，或 `({ assertCompatible?, run })` 对象。
 
 **`agentscript install` 返回了 `pending_approval`，但没看到批准卡片。**
-待审草稿只存在扩展后台内存里；扩展后台（Service Worker/事件页）被浏览器回收时草稿会一起消失。重新运行 `agentscript install <file>` 即可；若浏览器没开或扩展没连上，命令本身会返回 `EXECUTOR_OFFLINE`（带打开浏览器/点工具栏图标的指引），不会假报成功。多个执行器在线而没指定 `--browser` 时返回 `AMBIGUOUS_EXECUTOR`，按 message 里的名字加 `--browser` 重跑即可。
+待审草稿只存在扩展后台内存里；扩展后台（Service Worker/事件页）被浏览器回收时草稿会一起消失。每次 `agentscript install` 都会打开带自己 `offerId` 的批准卡片，多份待审请求同时存在也不会互相覆盖；若卡片标签页被关掉，该份草稿随之丢弃。重新运行 `agentscript install <file>` 即可；若浏览器没开或扩展没连上，命令本身会返回 `EXECUTOR_OFFLINE`（带打开浏览器/点工具栏图标的指引），不会假报成功。多个执行器在线而没指定 `--browser` 时返回 `AMBIGUOUS_EXECUTOR`，按 message 里的名字加 `--browser` 重跑即可。
 
 **升级后发现装的脚本全没了。**
 1.0.0 之前不做数据迁移：脚本库的键从 `name` 改成 `namespace/name`，旧记录被整块清空。选项页会提示一次「旧版本脚本数据已清空」。重新安装即可——配置包是迁移的正路：升级前导出一份，升级后导入并批量批准。

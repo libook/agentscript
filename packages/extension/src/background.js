@@ -123,9 +123,10 @@ channel.onQueryFind = (req) => store.find({ mode: req?.mode, value: req?.value }
 channel.onQueryDebug = (req) => debugStore.handleQuery(req);
 channel.onQueryCapture = (req) => devSession.handleCaptureQuery(req);
 
-// CLI 预填审批（`agentscript install <file>`）：待审草稿只存在后台内存里，不落盘；
-// 同一时间只保留一份（新的请求覆盖旧的），用户批准或取消即清除。
-let pendingCliOffer = null;
+// CLI 预填审批（`agentscript install <file>`）：待审草稿只存在后台内存里，不落盘。
+// 连续推送多份脚本时每份草稿各自保留（按 offerId 索引），互不覆盖——每个批准标签页
+// 的 URL 带自己的 offerId，只读取并批准对应的那一份。批准、取消或关闭对应标签页即清除。
+const pendingCliOffers = new Map();
 // 为审批打开的选项页标签（#cli-install / #install）：批准或拒绝后自动关闭（ADR-0030 Q15）。
 // 用户手动打开的选项页不在集合内，不受影响。
 const approvalTabs = new Set();
@@ -150,11 +151,15 @@ channel.onOfferInstall = async (msg) => {
   }
   const filename = typeof msg.filename === 'string' ? msg.filename : '';
   const size = Number.isFinite(msg.size) ? msg.size : new TextEncoder().encode(source).length;
-  pendingCliOffer = { offerId: newOfferId(), source, filename, size, at: Date.now() };
+  const offerId = newOfferId();
+  const offer = { offerId, source, filename, size, at: Date.now(), tabId: null };
+  pendingCliOffers.set(offerId, offer);
   try {
-    trackApprovalTab(await api.tabs.create({ url: api.runtime.getURL('options.html#cli-install') }));
+    const tab = await api.tabs.create({ url: api.runtime.getURL(`options.html#cli-install=${encodeURIComponent(offerId)}`) });
+    trackApprovalTab(tab);
+    offer.tabId = typeof tab?.id === 'number' ? tab.id : null;
   } catch (e) {
-    pendingCliOffer = null;
+    pendingCliOffers.delete(offerId);
     return { ok: false, error: { code: 'SYSTEM', message: `Could not open the options page: ${e?.message ?? e}` } };
   }
   return { ok: true, id: prepared.id, name: prepared.name, namespace: prepared.namespace ?? null };
@@ -272,14 +277,26 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({ ok: true });
         break;
       }
-      // CLI 预填审批：选项页读取/清除后台内存里的待审草稿
-      case 'get_cli_offer':
-        sendResponse({ ok: true, offer: pendingCliOffer });
+      // CLI 预填审批：选项页读取/清除后台内存里的待审草稿；按 offerId 精确取/清对应的一份
+      case 'get_cli_offer': {
+        const offerId = typeof msg.offerId === 'string' ? msg.offerId : '';
+        // 旧版页面没带 offerId 时退回最新一份（仅为兼容，新页面一律带 offerId）
+        const offer = offerId
+          ? pendingCliOffers.get(offerId) ?? null
+          : [...pendingCliOffers.values()].at(-1) ?? null;
+        sendResponse({
+          ok: true,
+          offer: offer ? { offerId: offer.offerId, source: offer.source, filename: offer.filename, size: offer.size, at: offer.at } : null,
+        });
         break;
-      case 'clear_cli_offer':
-        if (pendingCliOffer && (!msg.offerId || pendingCliOffer.offerId === msg.offerId)) pendingCliOffer = null;
+      }
+      case 'clear_cli_offer': {
+        const offerId = typeof msg.offerId === 'string' ? msg.offerId : '';
+        if (offerId) pendingCliOffers.delete(offerId);
+        else pendingCliOffers.clear();
         sendResponse({ ok: true });
         break;
+      }
       default: sendResponse({ ok: false });
     }
   })();
@@ -321,6 +338,10 @@ try {
 api.tabs.onRemoved.addListener((tabId, removeInfo) => {
   forgetTab(tabId);
   approvalTabs.delete(tabId);
+  // 用户直接关掉批准标签页等于放弃：清掉该页对应的待审草稿，避免留在后台内存里
+  for (const [id, offer] of pendingCliOffers) {
+    if (offer.tabId === tabId) pendingCliOffers.delete(id);
+  }
   // 执行期间临时页被关掉（L1）：引擎按 PAGE_CLOSED 即时结算，不等 @timeout；
   // 引擎自关的页已在反查表里摘除，不会误报
   engine?.handleTabRemoved(tabId, removeInfo);

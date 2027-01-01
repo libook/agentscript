@@ -282,22 +282,26 @@ test('批量批准：配置包覆盖启用状态，文件导入保留本机启�
 });
 
 // CLI 预填审批（`agentscript install <file>`）：卡片标明来源并显示文件名与大小；
-// 草稿只存在后台内存（不落盘），批准/取消后清除；页面由 #cli-install 打开。
-test('CLI 预填审批：来源行展示文件名与大小，批准/取消后清除后台草稿', () => {
+// 草稿只存在后台内存（不落盘）且按 offerId 保留多份，连续推送不互相覆盖；每张卡片
+// 带自己的 offerId 打开，批准/取消后只清除对应草稿；关闭对应标签页也清除。
+test('CLI 预填审批：来源行展示文件名与大小，多份草稿按 offerId 互不覆盖', () => {
   const bg = fs.readFileSync(path.join(src, 'background.js'), 'utf8');
   assert.match(js, /approval_meta_source/, '批准卡片要标明来源');
   assert.match(js, /approval_source_cli/, '来源文案要区分本机 CLI 请求');
   assert.match(js, /fmtBytes\(origin\.size \?\? 0\)/, '来源行要显示文件大小');
-  assert.match(js, /location\.hash === '#cli-install'/, 'CLI 预填走独立 hash 打开');
+  assert.match(js, /location\.hash === '#cli-install' \|\| location\.hash\.startsWith\('#cli-install='\)/, 'CLI 预填按带 offerId 的 hash 打开');
+  assert.match(js, /type: 'get_cli_offer', offerId/, '选项页按 offerId 读取对应的待审草稿');
   assert.match(js, /function rejectApproval\(\)[\s\S]*?clearCliOffer\(approvalOrigin\)/, '取消审批要清除后台草稿');
   assert.match(js, /\$\('approve'\)\.addEventListener\('click'[\s\S]*?clearCliOffer\(approvalOrigin\)/, '批准后也要清除后台草稿');
   assert.doesNotMatch(js, /storage\.set\(\{ pendingCliOffer/, 'CLI 待审草稿不写 storage.local');
-  assert.match(bg, /await api\.tabs\.create\(\{ url: api\.runtime\.getURL\('options\.html#cli-install'\) \}\)/, '后台要打开批准页面');
-  assert.match(bg, /pendingCliOffer = \{ offerId/, '待审草稿存在后台内存');
+  assert.match(bg, /const pendingCliOffers = new Map\(\)/, '待审草稿按 offerId 存在后台内存，可同时保留多份');
+  assert.match(bg, /pendingCliOffers\.set\(offerId, offer\)/, '每份草稿用它自己的 offerId 入表');
+  assert.match(bg, /options\.html#cli-install=\$\{encodeURIComponent\(offerId\)\}/, '后台打开批准页面时带上对应 offerId');
   assert.match(bg, /store\.prepare\(source\)[\s\S]*?return \{ ok: false, error \}/, '解析失败直接返回错误不开卡');
   assert.match(bg, /error\.line = line/, '解析错误带行号');
-  assert.match(bg, /case 'get_cli_offer'/, '选项页可读取待审草稿');
-  assert.match(bg, /case 'clear_cli_offer'/, '选项页可清除待审草稿');
+  assert.match(bg, /case 'get_cli_offer'[\s\S]*?pendingCliOffers\.get\(offerId\)/, '选项页可按 offerId 精确读取待审草稿');
+  assert.match(bg, /case 'clear_cli_offer'[\s\S]*?pendingCliOffers\.delete\(offerId\)/, '选项页可按 offerId 精确清除待审草稿');
+  assert.match(bg, /offer\.tabId === tabId[\s\S]*?pendingCliOffers\.delete\(id\)/, '关闭批准标签页要清掉对应的待审草稿');
 });
 
 // 最小回滚（P0.6）：旧版本只在覆盖前留 1 份，选项页能看差异并「恢复」。

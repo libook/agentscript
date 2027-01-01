@@ -16,6 +16,13 @@ const HISTORY_KEY = 'scriptHistory';
 // 所有脚本旧版本源码的总字节上限：超限时按 replacedAt 从旧到新淘汰；单条本身就超限时
 // 不保留该条（失败降级，安装/保存照常成功）。
 export const HISTORY_LIMIT_BYTES = 2 * 1024 * 1024;
+// 脚本库写入锁（Web Locks API）：多个选项页标签同时批准/删除/启停时串行化读-改-写，
+// 避免各自基于同一份旧快照写回、后写覆盖先写（连续批准多个脚本只保住一个）。
+export const STORE_LOCK_NAME = 'agentscript-script-store';
+
+function defaultLocks() {
+  try { return globalThis.navigator?.locks ?? null; } catch { return null; }
+}
 
 function byteLen(text) {
   return new TextEncoder().encode(String(text ?? '')).length;
@@ -27,9 +34,18 @@ async function sha256Hex(bytes) {
 }
 
 export class ScriptStore {
-  constructor(storage, { historyLimitBytes = HISTORY_LIMIT_BYTES } = {}) {
+  constructor(storage, { historyLimitBytes = HISTORY_LIMIT_BYTES, locks = defaultLocks() } = {}) {
     this.storage = storage;
     this.historyLimitBytes = historyLimitBytes;
+    // 测试可注入；浏览器里默认用 navigator.locks 跨标签页互斥
+    this.locks = locks;
+  }
+
+  async _exclusive(fn) {
+    if (this.locks && typeof this.locks.request === 'function') {
+      return this.locks.request(STORE_LOCK_NAME, fn);
+    }
+    return fn(); // 老环境不支持 Web Locks 时退回原行为
   }
 
   async list() {
@@ -121,45 +137,51 @@ export class ScriptStore {
   // 默认保留原有启用状态（换代码不等于重置用户的选择）；导入配置包时由调用方
   // 显式传入包内的状态覆盖（票 13：导出带状态、导入覆盖状态）。
   async install(prepared, { enabled } = {}) {
-    const { [KEY]: scripts = {} } = await this.storage.get([KEY]);
-    const replacing = prepared.id in scripts;
-    const previous = scripts[prepared.id];
-    // 警告是给批准卡片/编辑器看的提示，不写进脚本库记录（避免陈旧提示随版本残留）
-    const { warnings: _warnings, ...record } = prepared;
-    scripts[prepared.id] = {
-      ...record,
-      enabled: enabled ?? scripts[prepared.id]?.enabled ?? true,
-      installedAt: new Date().toISOString(),
-    };
-    await this.storage.set({ [KEY]: scripts });
-    // 覆盖（批准更新、编辑器保存、改标识时先删旧再建新不在此列）且源码确有变化：
-    // 覆盖前快照旧源码（每脚本仅留最近 1 个；同源码重复安装不刷新旧快照）
-    if (replacing && previous && previous.source !== record.source) {
-      await this._rememberPrevious(record.id, previous);
-    }
-    return { id: prepared.id, name: prepared.name, replacing };
+    return this._exclusive(async () => {
+      const { [KEY]: scripts = {} } = await this.storage.get([KEY]);
+      const replacing = prepared.id in scripts;
+      const previous = scripts[prepared.id];
+      // 警告是给批准卡片/编辑器看的提示，不写进脚本库记录（避免陈旧提示随版本残留）
+      const { warnings: _warnings, ...record } = prepared;
+      scripts[prepared.id] = {
+        ...record,
+        enabled: enabled ?? scripts[prepared.id]?.enabled ?? true,
+        installedAt: new Date().toISOString(),
+      };
+      await this.storage.set({ [KEY]: scripts });
+      // 覆盖（批准更新、编辑器保存、改标识时先删旧再建新不在此列）且源码确有变化：
+      // 覆盖前快照旧源码（每脚本仅留最近 1 个；同源码重复安装不刷新旧快照）
+      if (replacing && previous && previous.source !== record.source) {
+        await this._rememberPrevious(record.id, previous);
+      }
+      return { id: prepared.id, name: prepared.name, replacing };
+    });
   }
 
   async remove(id) {
-    const { [KEY]: scripts = {} } = await this.storage.get([KEY]);
-    const existed = id in scripts;
-    delete scripts[id];
-    await this.storage.set({ [KEY]: scripts });
-    // 删除随删除清除旧版本快照（改名走「删旧建新」，旧标识的快照随之丢弃）
-    const history = await this._readHistory();
-    if (id in history) {
-      delete history[id];
-      await this._writeHistory(history);
-    }
-    return existed;
+    return this._exclusive(async () => {
+      const { [KEY]: scripts = {} } = await this.storage.get([KEY]);
+      const existed = id in scripts;
+      delete scripts[id];
+      await this.storage.set({ [KEY]: scripts });
+      // 删除随删除清除旧版本快照（改名走「删旧建新」，旧标识的快照随之丢弃）
+      const history = await this._readHistory();
+      if (id in history) {
+        delete history[id];
+        await this._writeHistory(history);
+      }
+      return existed;
+    });
   }
 
   async setEnabled(id, enabled) {
-    const { [KEY]: scripts = {} } = await this.storage.get([KEY]);
-    if (!(id in scripts)) return false;
-    scripts[id].enabled = Boolean(enabled);
-    await this.storage.set({ [KEY]: scripts });
-    return true;
+    return this._exclusive(async () => {
+      const { [KEY]: scripts = {} } = await this.storage.get([KEY]);
+      if (!(id in scripts)) return false;
+      scripts[id].enabled = Boolean(enabled);
+      await this.storage.set({ [KEY]: scripts });
+      return true;
+    });
   }
 
   // 旧数据被清空的痕迹：选项页读一次就消费掉，避免长期挂着一条过期提示

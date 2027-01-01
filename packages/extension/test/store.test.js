@@ -261,3 +261,40 @@ test('恢复流程：把旧源码重新安装后，被替换的当前源码成�
   assert.match((await store.get('alice/todos')).source, /\{ v: 1 \}/, '当前版本回到 v1');
   assert.match((await store.getHistory('alice/todos')).source, /\{ v: 2 \}/, '被替换的 v2 成为新的旧版本，可再恢复回去');
 });
+
+// 连续批准多个脚本（各自在独立选项页标签）时，每个页面的 ScriptStore 都会读-改-写
+// storage.local 的 scripts；Web Locks 锁住整个写入过程，后写才不会盖掉先写。
+test('并发批准多个脚本：跨页面写入经 Web Locks 串行化，不会互相覆盖', async () => {
+  const backing = {};
+  const tick = () => new Promise((r) => setImmediate(r));
+  // 模拟 chrome.storage.local：读写都返回深拷贝，且是异步的，放大读-改-写窗口
+  const asyncStorage = {
+    async get(keys) {
+      await tick();
+      const out = {};
+      for (const k of [].concat(keys)) if (k in backing) out[k] = structuredClone(backing[k]);
+      return out;
+    },
+    async set(obj) {
+      await tick();
+      for (const [k, v] of Object.entries(obj)) backing[k] = structuredClone(v);
+    },
+    async remove(keys) { for (const k of [].concat(keys)) delete backing[k]; },
+  };
+  let tail = Promise.resolve();
+  const locks = {
+    request(_name, fn) {
+      const run = tail.then(() => fn());
+      tail = run.then(() => {}, () => {});
+      return run;
+    },
+  };
+  const pageA = new ScriptStore(asyncStorage, { locks });
+  const pageB = new ScriptStore(asyncStorage, { locks });
+  await Promise.all([
+    pageA.install(pageA.prepare(src('alpha', 'shop'))),
+    pageB.install(pageB.prepare(src('beta', 'shop'))),
+  ]);
+  const ids = (await pageA.list()).map((s) => s.id).sort();
+  assert.deepEqual(ids, ['shop/alpha', 'shop/beta'], '两张批准卡片各自写入一份，不能只留下一个');
+});

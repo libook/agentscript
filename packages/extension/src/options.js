@@ -846,12 +846,19 @@ async function clearCliOffer(origin) {
   catch { /* 后台不可用：内存草稿随 Service Worker 回收自然消失 */ }
 }
 
-// `agentscript install <file>` 打开的页面带 #cli-install：从后台取待审草稿直接进批准卡片
+// `agentscript install <file>` 打开的页面带 #cli-install=<offerId>：按 offerId 取本页对应的
+// 待审草稿。连续推送多份脚本时每张批准卡片各取自己那一份，不会都读到最新一份。
 async function openCliInstall() {
+  const raw = location.hash.startsWith('#cli-install=') ? location.hash.slice('#cli-install='.length) : '';
+  let offerId = raw;
+  try { offerId = decodeURIComponent(raw); } catch { /* 非法转义按原样使用 */ }
   let res = null;
-  try { res = await api.runtime.sendMessage({ type: 'get_cli_offer' }); } catch { /* 后台不可用 */ }
+  try {
+    res = await api.runtime.sendMessage(offerId ? { type: 'get_cli_offer', offerId } : { type: 'get_cli_offer' });
+  } catch { /* 后台不可用 */ }
   const offer = res?.offer;
   if (!offer?.source) return;
+  if (offerId && offer.offerId && offer.offerId !== offerId) return; // 只接受本页对应的草稿
   try {
     prepared = store.prepare(offer.source);
   } catch (e) {
@@ -2409,6 +2416,6 @@ $('devReloadExt').addEventListener('click', reloadDevExtension);
       $('parse').click();
     }
   }
-  // CLI 预填审批：`agentscript install <file>` 打开的页面带 #cli-install
-  if (location.hash === '#cli-install') await openCliInstall();
+  // CLI 预填审批：`agentscript install <file>` 打开的页面带 #cli-install=<offerId>
+  if (location.hash === '#cli-install' || location.hash.startsWith('#cli-install=')) await openCliInstall();
 })();
