@@ -13,7 +13,7 @@ Userscript 的 `// ==UserScript==` / `// ==/UserScript==` 定界符换成 `// ==
 | `@name` | `@name` | 保留；与 `@namespace` 组成能力标识 |
 | `@namespace` | `@namespace` | 保留；决定标识前缀 |
 | `@description` | `@description` | **必须改写**：写清「做什么 + 什么时候用 + 适用哪个站点」。它是 `agentscript list` 里 Agent 唯一的判断依据 |
-| `@version` | `@version` | 保留，仅展示 |
+| `@version` | `@version` | 保留，仅展示；手动检查更新是否变化按源码逐字节判断，版本号不参与 |
 | `@match` | `@match` | 语义相同（Chrome match pattern），可直接保留；AgentScript 不支持 IPv6 字面量、不支持 `<all_urls>`（写 `*://*/*`），端口必须是 1–65535 的整数 |
 | `@include` | 不支持 | 定界符改了也不生效，必须改写成 `@match`（`scheme://host/path`，可用 `*` 通配）；正则形式的 `@include` 没有等价写法，只能收窄为静态范围，或交给 `run` 内按 `location` 判断并抛错（不推荐） |
 | `@exclude-match` / `@exclude` | `@exclude` | 写法同 `@match`；Userscript 里正则/前缀形式的 `@exclude` 需改写为模式 |
@@ -21,7 +21,9 @@ Userscript 的 `// ==UserScript==` / `// ==/UserScript==` 定界符换成 `// ==
 | `@require` / `@resource` | 删除 | 不能加载外部脚本或资源；所需数据由调用参数传入或从页面读取，第三方库请内联进脚本体 |
 | `@run-at` | 删除 | 不自动注入；脚本只在你调用时运行，进入 `@entry` 页面加载完成后开始执行 |
 | `@connect` | 删除 | 脚本只能请求当前页同源，不能声明放宽 |
-| `@noframes` / `@icon` / `@author` / `@license` / `@updateURL` / `@downloadURL` 等展示或管理标签 | 删除 | 不参与 AgentScript 解析，留着也不生效 |
+| `@updateURL` | `@updateURL`（仅 https） | 仅当原值是 `https` 绝对地址且指向完整脚本源码时保留为更新地址；`http`、带凭据/占位符或指向 `.meta.js` 元数据文件的值删掉（无效值只会有 `WARN_BAD_UPDATE_URL`，元数据文件在检查更新时会解析失败）。AgentScript 只在用户在选项页手动「检查更新」时抓取，不会自动更新，新版本仍需批准 |
+| `@downloadURL` | 删除 | AgentScript 只用单个 `@updateURL` 指向完整脚本；原脚本把检查与下载分开时，把 `@updateURL` 改成完整脚本的 https 地址，删掉 `@downloadURL` |
+| `@noframes` / `@icon` / `@author` / `@license` 等展示或管理标签 | 删除 | 不参与 AgentScript 解析，留着也不生效 |
 | — | `@entry`（新增，必填） | 调用时打开的入口 URL 模板，`{{参数名}}` 用参数填充；通常是原 Userscript 要操作的目标页面 |
 | — | `@methods`（新增，按需） | 脚本自己发写请求（`POST` 等）时必须声明（如 `// @methods GET, POST`）；默认只有 `GET, HEAD`。只点页面按钮由页面自己发请求时不用声明 |
 | — | `@timeout` / `@visible`（新增，按需） | 默认 30 秒后台开页；需要用户在前台页面完成登录/验证时加 `@visible true` 与更长超时 |

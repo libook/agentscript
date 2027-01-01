@@ -101,6 +101,7 @@ pub struct ParsedScript {
     pub namespace: Option<String>,
     pub description: String,
     pub version: String,
+    pub update_url: Option<String>,
     pub matches: Vec<String>,
     pub excludes: Vec<String>,
     pub entry: String,
@@ -123,6 +124,10 @@ impl ParsedScript {
         );
         map.insert("description".into(), Value::String(self.description.clone()));
         map.insert("version".into(), Value::String(self.version.clone()));
+        map.insert(
+            "updateUrl".into(),
+            self.update_url.clone().map(Value::String).unwrap_or(Value::Null),
+        );
         map.insert(
             "matches".into(),
             Value::Array(self.matches.iter().cloned().map(Value::String).collect()),
@@ -380,12 +385,15 @@ pub fn parse_script(source: &str) -> Result<ParsedScript, ScriptParseError> {
     // @namespace 写成空值等同于没写：标识前缀留空，分组归「未分组」
     let namespace = meta_str(&meta, "namespace").map(|s| s.trim()).filter(|s| !s.is_empty()).map(|s| s.to_string());
     let id = capability_id(namespace.as_deref(), &name);
+    // @updateURL 只接受合法 https 地址；缺失或非法都记为 None（非法值由 WARN_BAD_UPDATE_URL 警告）
+    let update_url = meta_str(&meta, "updateURL").and_then(normalize_update_url);
     Ok(ParsedScript {
         id,
         name,
         namespace,
         description: meta_str(&meta, "description").unwrap_or("").to_string(),
         version: meta_str(&meta, "version").unwrap_or("").to_string(),
+        update_url,
         matches,
         excludes,
         entry,
@@ -414,6 +422,28 @@ fn parse_js_number(raw: &str) -> f64 {
 // 能力标识 = 命名空间 + '/' + 名称（ADR-0007）。命名空间缺省时前缀留空，写作 `/name`。
 pub fn capability_id(namespace: Option<&str>, name: &str) -> String {
     format!("{}/{}", namespace.unwrap_or(""), name)
+}
+
+// 更新地址（ADR-0033）：只接受 https 绝对地址，不能带内嵌凭据或占位符。
+// 语法与 packages/core/src/authoring.js 的 normalizeUpdateUrl 完全一致（可移植子集）。
+pub fn normalize_update_url(raw: &str) -> Option<String> {
+    let value = raw.trim();
+    if value.is_empty() || value.contains("{{") || value.contains("}}") {
+        return None;
+    }
+    static UPDATE_URL_RE: OnceLock<Regex> = OnceLock::new();
+    let re = cached(
+        &UPDATE_URL_RE,
+        r"(?i)^https://(?:[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:.]+\])(?::(\d{1,5}))?(?:[/?#]\S*)?$",
+    );
+    let caps = re.captures(value)?;
+    if let Some(port) = caps.get(1) {
+        let port: u32 = port.as_str().parse().ok()?;
+        if !(1..=65535).contains(&port) {
+            return None;
+        }
+    }
+    Some(value.to_string())
 }
 
 fn is_js_truthy(v: &Value) -> bool {
@@ -978,6 +1008,55 @@ mod tests {
         let err = parse_script(&bad).unwrap_err();
         assert_eq!(err.code, "PARSE_BAD_MATCH_PORT");
         assert_eq!(err.line, Some(6));
+    }
+
+    #[test]
+    fn update_url_is_validated_like_js() {
+        for ok in [
+            "https://example.com/x.agent.js",
+            "https://example.com:8443/x.agent.js?v=1",
+            "HTTPS://Example.com/x.agent.js",
+            "https://127.0.0.1/x.agent.js",
+            "https://[::1]/x.agent.js",
+        ] {
+            assert_eq!(normalize_update_url(ok), Some(ok.to_string()), "{ok}");
+        }
+        for bad in [
+            "",
+            "http://example.com/x.agent.js",
+            "/relative/x.agent.js",
+            "https://user:secret@example.com/x.agent.js",
+            "https://@example.com/x.agent.js",
+            "https://example.com/{{id}}.agent.js",
+            "https://example.com:0/x.agent.js",
+            "https://example.com:70000/x.agent.js",
+            "https://example.com/a b.agent.js",
+            "https:///no-host",
+        ] {
+            assert_eq!(normalize_update_url(bad), None, "{bad}");
+        }
+
+        let src = GOOD.replace(
+            "// @version     1.0.0",
+            "// @version     1.0.0\n// @updateURL   https://example.com/scripts/get-item.agent.js",
+        );
+        let parsed = parse_script(&src).unwrap();
+        assert_eq!(
+            parsed.update_url.as_deref(),
+            Some("https://example.com/scripts/get-item.agent.js")
+        );
+        assert_eq!(
+            parsed.to_capability_json().get("updateUrl"),
+            Some(&Value::String("https://example.com/scripts/get-item.agent.js".into()))
+        );
+        // 非法值不阻断解析，只是 updateUrl 为 null
+        let bad = GOOD.replace(
+            "// @version     1.0.0",
+            "// @version     1.0.0\n// @updateURL   http://example.com/scripts/get-item.agent.js",
+        );
+        let parsed = parse_script(&bad).unwrap();
+        assert!(parsed.update_url.is_none());
+        assert_eq!(parsed.to_capability_json().get("updateUrl"), Some(&Value::Null));
     }
 
     #[test]

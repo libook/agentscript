@@ -41,9 +41,11 @@ test('元数据对比只列变化项，权限面（@match/@exclude/@methods）�
   assert.deepEqual(metaDiff(base(), base()), []);
   const ns = metaDiff(base(), base({ namespace: 'alice', id: 'alice/todos' }));
   assert.deepEqual(ns.map((d) => d.label), ['@namespace']);
-  assert.equal(ns[0].important, false);
+  assert.equal(ns[0].important, true, '改命名空间等于换标识，必须高亮');
 
   for (const [label, patch] of [
+    ['@name', { name: 'todos-v2', id: '/todos-v2' }],
+    ['@updateURL', { updateUrl: 'https://example.com/scripts/todos.agent.js' }],
     ['@exclude', { excludes: ['https://example.com/secret/*'] }],
     ['@methods', { methods: ['GET', 'HEAD', 'POST'] }],
   ]) {

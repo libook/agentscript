@@ -266,7 +266,7 @@ test('添加脚本的文件选择支持多选，且选完文件直接解析（�
 // 单脚本批准卡片与批量批准列表行的审计内容同源：同一份元数据/契约/差异/源码。
 test('批准卡片与批量列表共用同一套审计详情渲染', () => {
   assert.match(js, /function buildAuditDetails\(/, '必须抽出共享的审计详情渲染器');
-  assert.match(js, /function renderApproval\(\)[\s\S]*?buildAuditDetails\(prepared, approvalOrigin\)/, '批准卡片必须复用 buildAuditDetails');
+  assert.match(js, /function renderApproval\(\)[\s\S]*?buildAuditDetails\(prepared, approvalOrigin, existingOverride\)/, '批准卡片必须复用 buildAuditDetails');
   assert.match(js, /audit\.appendChild\(buildAuditDetails\(entry\)\)/, '批量列表行必须复用 buildAuditDetails');
   assert.match(js, /import \{ markDuplicates, setEntrySelected, selectAllEntries, selectNoneEntries \} from '\.\/batch-approval\.js'/, '批量勾选规则必须走纯函数模块（可单测）');
   assert.match(js, /openBatchApproval\('pack', parsed\.entries, parsed\.settings \?\? \{\}\)/, '配置包导入必须走同一个批量批准入口');
@@ -420,4 +420,52 @@ test('开发会话标签页：独立标签与面板、默认按钮禁用、面�
   assert.match(devBlock, /l2Status === 'failed'/);
   assert.match(devBlock, /dev_capture_l2_failed/);
   assert.match(devBlock, /capture: res\.capture \?\? null/, '面板状态要保存后台返回的采集状态');
+});
+
+// 脚本更新地址（ADR-0033）：手动检查更新、全部检查（并发 2）、结果只放内存。
+test('脚本行与「全部检查」：仅带可用更新地址的脚本有入口，结果行内显示', () => {
+  assert.match(html, /<button id="updateAll" hidden><\/button>/, '「全部检查」要先隐藏，由列表渲染决定是否出现');
+  assert.match(js, /import \{ checkUpdate, updateUrlOf \} from '\.\/update-check\.js'/);
+  assert.match(js, /const updateUrl = updateUrlOf\(s\);[\s\S]*?if \(updateUrl\) \{[\s\S]*?t\('row_check_update'\)/, '检查按钮只在有可用更新地址时出现');
+  assert.match(js, /line\.className = `update-status\$\{view\.tone \? ` \$\{view\.tone\}` : ''\}`/, '行内状态区');
+  assert.match(js, /line\.textContent = view\.text/);
+  assert.match(js, /updateState\.status === 'renamed' && !scripts\.some\(\(x\) => x\.id === updateState\.result\.toId\)/, '改名更新在目标标识冲突时不提供入口');
+  assert.match(js, /const CHECK_CONCURRENCY = 2;/);
+  assert.match(js, /\$\('updateAll'\)\.addEventListener\('click', \(\) => \{ checkAllUpdates\(\); \}\)/, '「全部检查」按钮必须绑定处理器');
+  assert.match(js, /function renderUpdateAllButton\(\)[\s\S]*?const checkable = scripts\.some\(\(s\) => updateUrlOf\(s\)\)[\s\S]*?btn\.hidden = !checkable[\s\S]*?btn\.disabled = checkingAll/, '无可用更新地址时隐藏，进行中禁用');
+  assert.match(js, /Math\.min\(CHECK_CONCURRENCY, ids\.length\)/);
+});
+
+test('检查结果只放内存：不写 storage，刷新即清空', () => {
+  assert.match(js, /^let updateStates = new Map\(\);/m);
+  const block = js.slice(js.indexOf('// ---------- 更新检查'), js.indexOf('function scriptRow(s)'));
+  assert.ok(block.length > 500, '找不到更新检查代码段');
+  assert.doesNotMatch(block, /storage\.(set|local)|localStorage|sessionStorage/, '检查结果不得落盘');
+});
+
+test('更新批准卡片：同标识覆盖改叫「批准更新」，更新入口提示替换本地改动，差异以旧脚本为基准', () => {
+  assert.match(html, /<p id="approvalUpdateHint" class="hint warn" hidden><\/p>/);
+  assert.match(js, /function isUpdateMode\(\)[\s\S]*?approvalOrigin\?\.kind === 'update' \|\| scripts\.some\(\(s\) => s\.id === prepared\.id\)/, '所有同标识覆盖场景都按更新呈现');
+  assert.match(js, /t\('approval_title_update'\)/);
+  assert.match(js, /t\('approval_approve_update'\)/);
+  assert.match(js, /t\('approval_update_replace_hint'\)/);
+  assert.match(js, /\['approval_meta_update_url', p\.updateUrl \|\| t\('approval_none'\)\]/);
+  assert.match(js, /\['approval_meta_version'[^\n]*\n\s*\['approval_meta_update_url'/, '元数据表要列出更新地址');
+  assert.match(js, /const existingOverride = approvalOrigin\?\.kind === 'update' \? approvalOrigin\.existing : null/);
+  assert.match(js, /buildAuditDetails\(prepared, approvalOrigin, existingOverride\)/);
+  assert.match(js, /t\('approval_diff_title_old'\)/, '改名更新时差异标题写「与旧脚本的差异」');
+});
+
+test('改名更新走批准卡片：默认保留旧脚本，勾选才删除；目标标识已存在则不给批准', () => {
+  assert.match(html, /<div id="approvalRename"[^>]*hidden>[\s\S]*?<input type="checkbox" id="approvalRenameRemove">[\s\S]*?id="approvalRenameRemoveLabel"/, '改名提示与复选框默认隐藏，未勾选');
+  assert.match(js, /\$\('approvalRenameRemove'\)\.checked = false;/, '每次打开批准卡片都要清掉上次的勾选');
+  assert.match(js, /function approvalRenameInfo\(\)[\s\S]*?approvalOrigin\?\.kind !== 'update'[\s\S]*?from: approvalOrigin\.existing\.id, to: prepared\.id/);
+  assert.match(js, /t\('approval_rename_banner', \{ from: rename\.from, to: rename\.to \}\)/);
+  assert.match(js, /t\('approval_rename_remove_label', \{ id: rename\.from \}\)/);
+  assert.match(js, /\$\('approvalRenameRemove'\)\.addEventListener\('change', syncApprovalPresentation\)/, '按钮文案必须随勾选变化');
+  assert.match(js, /t\('approval_approve_rename_remove'\)[\s\S]*?t\('approval_approve_rename_keep'\)/);
+  assert.match(js, /const removeId = rename && \$\('approvalRenameRemove'\)\.checked \? rename\.from : undefined;/);
+  assert.match(js, /store\.install\(prepared, removeId \? \{ removeId \} : \{\}\)/, '只有勾选才把旧脚本一并删掉');
+  assert.match(js, /if \(rename && scripts\.some\(\(s\) => s\.id === rename\.to\)\)[\s\S]*?update_identity_conflict/, '目标标识已存在时拒绝批准');
+  assert.match(js, /if \(next\.id !== existing\.id && scripts\.some\(\(s\) => s\.id === next\.id\)\)/, '从更新入口打开时就拦住冲突');
 });

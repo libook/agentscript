@@ -82,6 +82,7 @@ export const TEXT_KEYS = {
   WARN_UNDECLARED_PARAM_REF: 'warn_undeclared_param_ref',
   WARN_UNUSED_PARAM: 'warn_unused_param',
   WARN_METHODS_UNUSED: 'warn_methods_unused',
+  WARN_BAD_UPDATE_URL: 'warn_bad_update_url',
   // ---- 调用记录里的非错误终态 ----
   ok: 'status_ok',
   UNKNOWN: 'status_unknown',

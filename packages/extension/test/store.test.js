@@ -64,6 +64,68 @@ test('prepare 保留 @exclude 与 @methods；能力摘要不向调用方暴露�
   assert.equal(cap.methods, undefined);
 });
 
+test('prepare 记录更新地址，能力摘要不向调用方暴露它', async () => {
+  const source = src('todos', 'alice').replace(
+    '// @entry',
+    '// @updateURL https://example.com/scripts/todos.agent.js\n// @entry',
+  );
+  const { store } = setup();
+  const prepared = store.prepare(source);
+  assert.equal(prepared.updateUrl, 'https://example.com/scripts/todos.agent.js');
+  await store.install(prepared);
+  const rec = await store.get('alice/todos');
+  assert.equal(rec.updateUrl, 'https://example.com/scripts/todos.agent.js');
+  const [cap] = await store.capabilitySummaries();
+  assert.equal(cap.updateUrl, undefined);
+});
+
+test('非法更新地址只给警告，不阻断安装或运行', async () => {
+  const source = src('todos', 'alice').replace(
+    '// @entry',
+    '// @updateURL http://example.com/scripts/todos.agent.js\n// @entry',
+  );
+  const { store } = setup();
+  const prepared = store.prepare(source);
+  assert.equal(prepared.updateUrl, null);
+  assert.ok(prepared.warnings.some((w) => w.code === 'WARN_BAD_UPDATE_URL'));
+  await store.install(prepared);
+  assert.equal((await store.list()).length, 1);
+});
+
+test('改名更新：不删旧脚本时新旧并存；删除时原子删旧并继承启用状态、清掉旧版本快照', async () => {
+  const { storage, store } = setup();
+  const oldSrc = src('todos', 'alice');
+  await store.install(store.prepare(oldSrc));
+  // 先制造一份旧版本快照
+  await store.install(store.prepare(oldSrc.replace('async () => ({ ok: true });', 'async () => ({ v: 2 });')));
+  await store.setEnabled('alice/todos', false);
+
+  // 保留旧脚本
+  const renamed = src('todos-v2', 'alice');
+  const keep = await store.install(store.prepare(renamed));
+  assert.equal(keep.replacing, false);
+  assert.equal(keep.removedId, undefined);
+  assert.deepEqual((await store.list()).map((s) => s.id).sort(), ['alice/todos', 'alice/todos-v2']);
+  assert.equal((await store.get('alice/todos')).enabled, false, '旧脚本原样保留');
+  assert.equal((await store.get('alice/todos-v2')).enabled, true, '新脚本默认启用');
+
+  // 再改名一次并勾选删除旧脚本：alice/todos-v2 -> alice/todos-v3
+  await store.setEnabled('alice/todos-v2', false);
+  const renamed3 = src('todos-v3', 'alice');
+  const removed = await store.install(store.prepare(renamed3), { removeId: 'alice/todos-v2' });
+  assert.equal(removed.removedId, 'alice/todos-v2');
+  const ids = (await store.list()).map((s) => s.id).sort();
+  assert.deepEqual(ids, ['alice/todos', 'alice/todos-v3']);
+  assert.equal((await store.get('alice/todos-v3')).enabled, false, '删除旧脚本时继承其停用状态');
+  assert.equal(await store.getHistory('alice/todos-v2'), null);
+
+  // 再改名并删除带旧版本快照的 alice/todos：快照随旧脚本一并清掉
+  await store.install(store.prepare(src('todos-v4', 'alice')), { removeId: 'alice/todos' });
+  assert.deepEqual((await store.list()).map((s) => s.id).sort(), ['alice/todos-v3', 'alice/todos-v4']);
+  assert.equal(await store.getHistory('alice/todos'), null);
+  assert.equal((await storage.get(['scriptHistory'])).scriptHistory?.['alice/todos'], undefined);
+});
+
 test('旧数据（以 name 为键、没有 id）整块清空，并留下一次性提示', async () => {
   // 1.0.0 之前不做迁移：宁可让用户重装，也不背一段只服务于开发期的迁移代码
   const { storage, store } = setup();

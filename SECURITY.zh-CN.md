@@ -25,7 +25,8 @@ AgentScript 目前处于开发预览阶段，仅对最新的 **0.7.x** 预发布
 AgentScript 的威胁模型、信任边界与已知限制以 `README.zh-CN.md`、`docs/user-guide.md` 与 `docs/adr/`（尤其是 ADR-0021）为准。请先确认问题不属于文档中明确声明的边界：
 
 - 代码只经用户人工批准进入系统；已批准代码被安全边界约束，但不是防蓄意恶意代码的沙箱。
-- Agent 调用通道只传能力标识与 JSON 参数；`list`/`describe` 不暴露 `@match`/`@exclude`/`@methods`。
+- Agent 调用通道只传能力标识与 JSON 参数；`list`/`describe` 不暴露 `@match`/`@exclude`/`@methods`/`@updateURL`。
+- 脚本更新检查只能手动触发：只有用户在选项页点击「检查更新」/「全部检查」时，扩展才直接抓取脚本声明的 `https` `@updateURL`（没有后台或定时检查；不发送 Cookie/认证凭据、不发送 Referer、超时 15 秒、响应体上限 1 MiB）。更新地址必须写在已批准源码里；非法值只产生 `WARN_BAD_UPDATE_URL` 警告，已有脚本仍可运行。下载的代码在用户于批准卡片确认前都是不可信内容；标识变化按改名更新处理（目标标识不得已存在；删除旧脚本需用户主动勾选，默认不勾）。
 - 站点匹配、方法白名单、同源网络边界与一次性临时页由平台强制。
 - 宿主仅监听本机回环地址，配对链接与本地 IPC 使用随机令牌。
 - 开发会话观测是只读旁路：只能由你在工具栏弹窗开启、纳入标签并「完成并交给 Agent」冻结，Agent/CLI 只能用 `agentscript capture` / `capture list` / `capture show` / `capture wait` / `capture clear` 读取、等待或清除，不改变 `@match`、`@methods`、同源请求、临时页与批准模型等脚本运行时边界。冻结快照是 `storage.session` 中的队列，无 TTL、无应用层条数上限，只支持全部清除。

@@ -12,7 +12,26 @@ export const WARNING_CODES = Object.freeze({
   UNDECLARED_PARAM_REF: 'WARN_UNDECLARED_PARAM_REF',
   UNUSED_PARAM: 'WARN_UNUSED_PARAM',
   METHODS_UNUSED: 'WARN_METHODS_UNUSED',
+  BAD_UPDATE_URL: 'WARN_BAD_UPDATE_URL',
 });
+
+// 更新地址（ADR-0033）：只接受 https 绝对地址，不能带内嵌凭据或占位符。
+// 语法刻意收窄为可移植子集（与宿主 Rust 侧同规则），避免依赖两端 URL 实现差异。
+const UPDATE_URL_RE =
+  /^https:\/\/(?:[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:.]+\])(?::(\d{1,5}))?(?:[/?#]\S*)?$/i;
+
+export function normalizeUpdateUrl(raw) {
+  const value = String(raw ?? '').trim();
+  if (!value) return null;
+  if (value.includes('{{') || value.includes('}}')) return null;
+  const m = UPDATE_URL_RE.exec(value);
+  if (!m) return null;
+  if (m[1] !== undefined) {
+    const port = Number(m[1]);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  }
+  return value;
+}
 
 const DEFAULT_DESCRIPTION = {
   read: 'TODO：用一句话说明这个能力读取哪些数据、什么时候用、适用于哪个站点或页面',
@@ -339,6 +358,17 @@ export function scriptWarnings(source, cap) {
     add(WARNING_CODES.DESCRIPTION, '缺少 @description：Agent 在能力清单里看不到这个能力是做什么的');
   } else if ([...description].length < 8) {
     add(WARNING_CODES.DESCRIPTION, '@description 过短：写清做什么、什么时候用、适用哪个站点或页面');
+  }
+
+  const updateTag = /^\s*\/\/\s*@updateURL\b(.*)$/m.exec(source);
+  if (updateTag && !cap.updateUrl) {
+    const line = lineNumberAt(source, updateTag.index);
+    const raw = updateTag[1].trim();
+    let message;
+    if (!raw) message = '@updateURL 为空：需要填写 https:// 开头的完整脚本地址';
+    else if (/^http:\/\//i.test(raw)) message = '@updateURL 只支持 https 地址（不支持 http）：请改用 https 链接';
+    else message = '@updateURL 必须是 https:// 开头的绝对地址，且不能含用户名密码或占位符';
+    add(WARNING_CODES.BAD_UPDATE_URL, message, line);
   }
 
   const body = String(cap.body ?? '');

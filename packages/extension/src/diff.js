@@ -70,13 +70,15 @@ export function toHunks(lines, context = CONTEXT_LINES) {
   return hunks;
 }
 
-// 权限面变化要单独标出来：站点范围扩大、排除缩小、放开可能写入的方法。
-const IMPORTANT_FIELDS = new Set(['@match', '@exclude', '@methods']);
+// 权限面变化要单独标出来：站点范围扩大、排除缩小、放开可能写入的方法；
+// 标识变化（改名/换命名空间）与更新地址变化同样会改变用户对脚本的判断。
+const IMPORTANT_FIELDS = new Set(['@namespace', '@name', '@updateURL', '@match', '@exclude', '@methods']);
 
 const META_FIELDS = [
   ['@namespace', (s) => s.namespace ?? ''],
   ['@name', (s) => s.name ?? ''],
   ['@version', (s) => s.version || ''],
+  ['@updateURL', (s) => s.updateUrl ?? ''],
   ['@match', (s) => (s.matches ?? []).join('\n')],
   ['@exclude', (s) => (s.excludes ?? []).join('\n')],
   ['@methods', (s) => (s.methods ?? DEFAULT_METHODS).join(', ')],

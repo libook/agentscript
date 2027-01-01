@@ -5,7 +5,7 @@ description: 安全地将任何网站转换成 Agent 可调用的工具：通过
 disable-model-invocation: true
 metadata:
   author: lidyt@dcits.com
-  version: 1.15.0
+  version: 1.16.0
 ---
 
 # AgentScript 页面操作

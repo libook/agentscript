@@ -121,6 +121,7 @@ export class ScriptStore {
       name: cap.name,
       description: cap.description,
       version: cap.version,
+      updateUrl: cap.updateUrl ?? null,
       matches: cap.matches,
       excludes: cap.excludes,
       methods: cap.methods,
@@ -136,25 +137,41 @@ export class ScriptStore {
   // 用户批准后调用。同标识已存在 → 视为覆盖，仍须走批准（调用方保证已批准）。
   // 默认保留原有启用状态（换代码不等于重置用户的选择）；导入配置包时由调用方
   // 显式传入包内的状态覆盖（票 13：导出带状态、导入覆盖状态）。
-  async install(prepared, { enabled } = {}) {
+  // removeId：改名更新时用户勾选删除旧脚本——一次写入里删旧标识（含其旧版本快照）
+  // 并安装新标识；新脚本继承旧脚本的启用状态（ADR-0033）。
+  async install(prepared, { enabled, removeId } = {}) {
     return this._exclusive(async () => {
       const { [KEY]: scripts = {} } = await this.storage.get([KEY]);
       const replacing = prepared.id in scripts;
       const previous = scripts[prepared.id];
+      const legacy = removeId && removeId !== prepared.id ? scripts[removeId] : undefined;
       // 警告是给批准卡片/编辑器看的提示，不写进脚本库记录（避免陈旧提示随版本残留）
       const { warnings: _warnings, ...record } = prepared;
       scripts[prepared.id] = {
         ...record,
-        enabled: enabled ?? scripts[prepared.id]?.enabled ?? true,
+        enabled: enabled ?? scripts[prepared.id]?.enabled ?? legacy?.enabled ?? true,
         installedAt: new Date().toISOString(),
       };
+      if (legacy) delete scripts[removeId];
       await this.storage.set({ [KEY]: scripts });
+      if (legacy) {
+        const history = await this._readHistory();
+        if (removeId in history) {
+          delete history[removeId];
+          await this._writeHistory(history);
+        }
+      }
       // 覆盖（批准更新、编辑器保存、改标识时先删旧再建新不在此列）且源码确有变化：
       // 覆盖前快照旧源码（每脚本仅留最近 1 个；同源码重复安装不刷新旧快照）
       if (replacing && previous && previous.source !== record.source) {
         await this._rememberPrevious(record.id, previous);
       }
-      return { id: prepared.id, name: prepared.name, replacing };
+      return {
+        id: prepared.id,
+        name: prepared.name,
+        replacing,
+        ...(legacy ? { removedId: removeId } : {}),
+      };
     });
   }
 

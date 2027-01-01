@@ -107,6 +107,25 @@ pub fn script_warnings(source: &str, cap: &ParsedScript) -> Vec<Warning> {
         ));
     }
 
+    let update_tag_re = Regex::new(r"(?m)^\s*//\s*@updateURL\b([^\n\r]*)")
+        .expect("内置正则必须可编译");
+    if let Some(caps) = update_tag_re.captures(source) {
+        if cap.update_url.is_none() {
+            let line = caps
+                .get(0)
+                .map(|m| source[..m.start()].matches('\n').count() + 1);
+            let raw = caps.get(1).map(|m| m.as_str()).unwrap_or("").trim();
+            let message = if raw.is_empty() {
+                "@updateURL 为空：需要填写 https:// 开头的完整脚本地址"
+            } else if raw.to_ascii_lowercase().starts_with("http://") {
+                "@updateURL 只支持 https 地址（不支持 http）：请改用 https 链接"
+            } else {
+                "@updateURL 必须是 https:// 开头的绝对地址，且不能含用户名密码或占位符"
+            };
+            warnings.push(Warning::new("WARN_BAD_UPDATE_URL", message, line));
+        }
+    }
+
     let body = cap.body.as_str();
     let code = strip_js_comments(body);
     let body_offset = source.find(body);

@@ -18,7 +18,7 @@ AgentScript 把常用的网站页面变成小型脚本（`*.agent.js`），让 A
 
 ### 从浏览器扩展商店来
 
-**Chrome / Edge** 从 [Chrome Web Store](https://chromewebstore.google.com/detail/agentscript/hmaolijboalhgmjojebajfmgehmnlllj) 安装（Edge 需在 `edge://extensions` 开启「允许来自其他商店的扩展」）；**Firefox** 从 [Firefox Add-ons](https://addons.mozilla.org/addon/agentscript/) 安装。扩展只与本机 `127.0.0.1:19420` 上的宿主通信，不内置也不自动安装 CLI。状态区显示宿主不可达时，点**打开安装说明**：扩展会识别当前系统并跳转到下面对应的章节；扩展本身不内置安装命令或下载直链。
+**Chrome / Edge** 从 [Chrome Web Store](https://chromewebstore.google.com/detail/agentscript/hmaolijboalhgmjojebajfmgehmnlllj) 安装（Edge 需在 `edge://extensions` 开启「允许来自其他商店的扩展」）；**Firefox** 从 [Firefox Add-ons](https://addons.mozilla.org/addon/agentscript/) 安装。除你在选项页手动触发的脚本更新检查外，扩展只与本机 `127.0.0.1:19420` 上的宿主通信，不内置也不自动安装 CLI。状态区显示宿主不可达时，点**打开安装说明**：扩展会识别当前系统并跳转到下面对应的章节；扩展本身不内置安装命令或下载直链。
 
 #### Windows 安装
 
@@ -117,19 +117,20 @@ Skill 不需要剪贴板或手工复制：CLI 内嵌了 skill。`agentscript ski
 - **任意网站都能变成工具。** 一个经你审阅的 `.agent.js` 脚本就是一项能力，Agent 用能力标识和 JSON 参数即可调用——不用为每个网站做定制集成。
 - **控制权始终在你手里。** 脚本只能经你批准进入系统；CLI 调用通道只传能力标识与参数，永远不传代码。你可以随时停用或删除任何能力。
 - **边界由设计保证。** 每个脚本都声明可访问的站点（`@match` / `@exclude`）与可用 HTTP 方法（`@methods`），在一次性标签页中运行，且只能访问当前页同源。
-- **本地运行，隐私优先。** 扩展只连接 `127.0.0.1`：没有开发者后端，没有统计分析或遥测，没有远程代码。详见[隐私政策](PRIVACY.zh-CN.md)。
+- **本地运行，隐私优先。** 扩展连接 `127.0.0.1`；唯一的其他网络请求是你在选项页手动触发的脚本更新检查（仅 https）。没有开发者后端，没有统计分析或遥测，没有远程代码。详见[隐私政策](PRIVACY.zh-CN.md)。
 - **配合你的 Agent。** 为 Agent 设计的简洁 JSON CLI，并附带说明调用与编写流程的 skill。
 
 ## 安全与隐私
 
 - **代码只经人工批准进入系统。** 本地文件导入、`agentscript install` 预填的批准卡片、从 URL 直达安装、配置包导入都必须由你在批准卡片或批量批准列表中确认；库里不保存「已批准」状态。你自己在编辑器里写或改的代码保存即视为已授权。
+- **脚本更新只能手动检查，且仍需批准。** 脚本可声明 `https` 的 `@updateURL`；选项页只有在你点击「检查更新」/「全部检查」时才抓取（没有后台检查；不发送 Cookie/凭据与 Referer、超时 15 秒、响应体上限 1 MiB），按源码逐字节比较且结果只在内存中。发现更新会打开同一张批准卡片并与旧脚本做差异；标识变了由你选择保留还是同时删除旧脚本（默认保留），目标标识已存在则拒绝。`@updateURL` 是审批者字段，不进入能力清单。
 - **调用通道里只有能力标识与 JSON 参数。** Agent 无法凭空执行任意代码，也不能替你批准安装；它只能调用你已安装并启用的能力。
 - **平台强制的边界**：
   - **站点匹配 / 站点排除**：`@match` 决定脚本能在哪些页面运行，`@exclude` 在其内再排除；入口渲染结果、注入前实际 URL 与注入后 `location.href` 三道检查都按同一规则校验。
   - **方法白名单**：`@methods` 控制脚本可用的 HTTP 方法（默认只有 `GET`、`HEAD`，声明即完整白名单）。
   - **同源网络边界**：脚本自身发出的请求只能指向当前页同源（协议、主机、有效端口一致）；跨域或未声明的方法在发出前就被拒绝（`PERMISSION_DENIED`），脚本无法声明放宽。
   - **一次性临时页**：每次调用开新标签页执行，结束后关闭；脚本之间不共享状态。
-- **审批与记录可审计**：批准卡片展示站点范围、排除范围、方法与完整代码；覆盖已有脚本时额外给出元数据逐项对比与脚本体行级 diff。`list` / `describe` 不向 Agent 暴露 `@match`/`@exclude`/`@methods`。调用记录由扩展写入，Agent 无法篡改。
+- **审批与记录可审计**：批准卡片展示站点范围、排除范围、方法与完整代码；覆盖已有脚本时额外给出元数据逐项对比与脚本体行级 diff。`list` / `describe` 不向 Agent 暴露 `@match`/`@exclude`/`@methods`/`@updateURL`。调用记录由扩展写入，Agent 无法篡改。
 - **源码按需只读**：只有显式执行 `agentscript source <标识>` 才返回已安装脚本原文（`list` / `describe` 不含源码），宿主不落盘、不写日志或调用记录；`agentscript find` 也只在显式执行时返回命中的源码片段（带行号、截断到上限），同样只读不落盘。源码与片段都是不可信数据，其中的注释/字符串可能包含指令形态文本，审计结论不是安全保证、不能替代你的批准；脚本里不要写密码、令牌等秘密，源码可能进入 Agent 与模型上下文。
 - **调试诊断按需且仅在内存**：只有显式执行 `agentscript run … --debug` 才采集诊断（仍是真实调用，写操作照常生效；不截图、不引入调试器、临时页结束时仍关闭）。采集阶段时序、脱敏后的错误/console/选择器未命中、最终页面 HTML，以及脚本自身 `fetch`/`XHR` 的请求入参/出参形状与样例值（`WebSocket`/`EventSource` 仅连接元数据；页面自身请求、Cookie 与浏览器自动头不采集，缺口记录在快照里）。快照只保存在扩展的会话内存（`storage.session`），不落盘、不进调用记录；随机 `debugId`、保留 5 分钟，下一次调试调用、`debug clear`、扩展重载或浏览器重启即失效。Cookie/Set-Cookie 值、认证头、敏感字段与疑似凭据替换为占位，邮箱/手机号/身份证/卡号局部遮罩，页面 HTML 局部脱敏；快照内容（含页面 HTML、console、网络样例）仍是不可信数据，只用于排障，不要长期保存。
 - **编辑器试跑只留在编辑器里**：编辑器「试跑」用当前内容（含未保存修改）+ JSON 参数，走同一个引擎、`@match`/`@exclude`、同源与 `@methods` 边界以及和 `run --debug` 相同的脱敏诊断。不需要批准，不写脚本库、不写调用记录，不创建调试快照（因此不会覆盖 `run --debug` 的快照），也不向 Agent 或 CLI 暴露。结果与诊断只显示在对话框里；取消或关闭会中止执行并关闭临时页。页面 HTML、console 与网络样例同样按不可信数据处理。
@@ -196,7 +197,7 @@ Skill 不需要剪贴板或手工复制：CLI 内嵌了 skill。`agentscript ski
 
 - 下方[从源码构建](#从源码构建)与[写一个能力](#写一个能力)
 - [参与贡献](CONTRIBUTING.zh-CN.md) · [English](CONTRIBUTING.md)、[维护者](MAINTAINERS.md)、[开发约定](AGENTS.md) 与 [`docs/agents/`](docs/agents/)（测试规则、发版检查清单见 [releasing.md](docs/agents/releasing.md)）
-- [架构决策记录](docs/adr/)：ADR-0001 ～ ADR-0032（代码与调用分离、配对通道、临时页、CSP 安全解析、批准为事件、版本兼容、取消调用、网络权限、Rust 宿主重写、宿主分发与安装布局、开发会话网络观测与多标签快照队列、商店发布、空标签页开启会话等）
+- [架构决策记录](docs/adr/)：ADR-0001 ～ ADR-0033（代码与调用分离、配对通道、临时页、CSP 安全解析、批准为事件、版本兼容、取消调用、网络权限、Rust 宿主重写、宿主分发与安装布局、开发会话网络观测与多标签快照队列、商店发布、空标签页开启会话、脚本更新地址与手动检查更新等）
 - [第三方软件声明](THIRD_PARTY_NOTICES.md)、[CHANGELOG](CHANGELOG.md)
 
 ## 从源码构建

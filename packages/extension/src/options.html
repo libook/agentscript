@@ -197,6 +197,12 @@ label.btn:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; 
 .row .sub { color: var(--text-muted); font-size: var(--fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row .site { color: var(--text-faint); font-size: var(--fs-xs); font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row .when { color: var(--text-faint); font-size: var(--fs-xs); }
+.row .update-status { font-size: var(--fs-sm); margin-top: var(--space-1); color: var(--text-muted); }
+.row .update-status.warn { color: var(--warn); }
+.row .update-status.danger { color: var(--danger); }
+#approvalRename { margin: var(--space-2) 0; }
+#approvalRename p { margin: 0 0 var(--space-2); }
+#approvalUpdateHint { margin: var(--space-2) 0; }
 .row.disabled .main { opacity: .55; }
 .row .actions { display: flex; align-items: center; gap: var(--space-2); flex: none; flex-wrap: wrap; justify-content: flex-end; }
 .badge { font-size: var(--fs-xs); border: 1px solid var(--border-strong); border-radius: 999px; padding: 0 var(--pad-md); color: var(--text-muted); }
@@ -408,6 +414,7 @@ pre.code { background: var(--surface-2); padding: var(--space-3); overflow: auto
     <section id="panelScripts" class="panel" role="tabpanel" aria-labelledby="tabScripts">
       <div class="toolbar">
         <input type="search" id="search" autocomplete="off" data-i18n-placeholder="scripts_search_placeholder">
+        <button id="updateAll" hidden></button>
         <button id="newScript" data-i18n="scripts_new"></button>
         <button id="addScript" class="primary" data-i18n="scripts_add"></button>
       </div>
@@ -614,6 +621,11 @@ pre.code { background: var(--surface-2); padding: var(--space-3); overflow: auto
   <div class="dialog wide" role="dialog" aria-modal="true" aria-labelledby="approvalTitle">
     <h2 id="approvalTitle" data-i18n="approval_title"></h2>
     <div id="approvalAudit"></div>
+    <p id="approvalUpdateHint" class="hint warn" hidden></p>
+    <div id="approvalRename" class="hint warn" hidden>
+      <p id="approvalRenameText"></p>
+      <label class="confirm"><input type="checkbox" id="approvalRenameRemove"> <span id="approvalRenameRemoveLabel"></span></label>
+    </div>
     <p class="muted" data-i18n="approval_consequence"></p>
     <div class="dialog-actions">
       <button id="reject" data-i18n="action_cancel"></button>

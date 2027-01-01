@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### 新增
+
+- **脚本更新地址与手动检查更新（ADR-0033，skill 1.16.0）**：脚本可在元数据里用 `@updateURL` 声明更新地址，用户在选项页手动检查，发现变化后仍走同一张批准卡片重新批准；没有自动更新、后台轮询或宿主侧新协议。
+  - **元数据 `@updateURL`（仅 https）**：解析器 JS（`packages/core/src/index.js`、`authoring.js`）与宿主 Rust（`crates/host/src/script.rs`、`warnings.rs`）同步支持单标签 `@updateURL`，只接受 `https` 绝对地址（拒绝 `http`、内嵌凭据、占位符、非法端口），合法值记入解析结果 `updateUrl`；非法值只产生带行号的启发式警告 `WARN_BAD_UPDATE_URL`（不阻断解析与运行，只是没有可用更新地址、不出现检查入口）；重复标签仍是 `PARSE_DUPLICATE_TAG`。`WARN_BAD_UPDATE_URL` 同步进 `error-text.js` 与中英 locale，共享警告夹具补三条；`updateUrl` 属审批者字段，不进能力摘要、`list`/`describe`、调用协议与配置包格式。
+  - **抓取与比较（扩展侧）**：新增 `packages/extension/src/update-check.js`——`fetchUpdateSource` 只在用户点击时直接抓取 `@updateURL`（15 秒超时、1 MiB 上限不截断、`credentials:'omit'`、`cache:'no-store'`、`referrerPolicy:'no-referrer'`、`redirect:'follow'`），`compareUpdate` 先按安装同一套静态检查解析（失败为 `invalid-source` 带稳定错误码与行号），再按源码逐字节比较：相同「已是最新」、不同「发现更新」、标识变化「标识已变更」；`@version` 只展示（版本未变/降低如实标出）。结果与抓回源码只存选项页内存，不写 `storage.local`/`storage.session`；每次检查只用当前已批准版本的地址。
+  - **选项页交互**：带可用更新地址的脚本行新增「检查更新」按钮与行内状态（检查中 / 已是最新 / 发现更新与版本对比 / 标识已变更或目标冲突 / 失败原因），可点「查看并更新」；工具栏新增「全部检查」（仅在有可用更新地址时显示，并发 2，进行中禁用，不批量批准）。批准卡片对所有同标识覆盖场景（粘贴、单文件、CLI、更新入口）标题与主按钮改称「批准更新」，元数据表新增「更新地址」行，`@updateURL` 进入差异表 important 字段；经更新入口同标识更新时提示「替换本地改动，当前版本保留在旧版本」。改名更新以旧脚本为差异基准并显示标识变化横幅与「同时删除旧脚本」复选框（默认不勾＝保留旧脚本，按钮文案随勾选变化）；目标标识本机已存在时拒绝批准。`store.install(prepared, { removeId })` 支持一次写入内删旧建新（清旧版本快照、继承旧脚本启停状态），保留旧脚本时新标识按新装默认启用；停用脚本同样可检查更新并保持停用。
+  - **CSP 与合规**：两份 manifest 的 `extension_pages.connect-src` 追加 `https:`（不放行任意 `http:`），`host_permissions` 不变；`PRIVACY*.md`、`SECURITY*.md`、`README*.md`、`docs/agents/store-listings.md`、`docs/user-guide.md`、`GLOSSARY.md`（仅 https、审批者字段）同步手动检查的联网范围、凭据与数据流说明。
+  - **skill 与文档**：`skills/agentscript/references/script.md` 补 `@updateURL` 元数据行与规则（仅 https、指向完整脚本、仍经批准、不自动更新）；`migrate-userscript.md` 将 `@updateURL` 从删除改为「仅 https 完整脚本地址保留」并拆分 `@downloadURL` 删除；`SKILL.md` 版本升至 1.16.0（`docs/agents/releasing.md` 同步）；新增 ADR-0033；`docs/user-guide.md` 新增「检查更新（手动）」章节并补 `WARN_BAD_UPDATE_URL`、批准卡片更新措辞与 `PAGE_INCOMPATIBLE` 处置补充。
+  - **测试**：core 新增 `update-url.test.js`；扩展新增 `update-check.test.js`、store 改名删除/继承启用状态用例、diff `@updateURL`/`@name` important 断言、manifest CSP 断言、选项页更新交互护栏；全量 `npm test`、`cargo test --workspace` 与扩展构建通过。
+
 ## 1.0.1 — 2027-01-01
 
 ### 修复

@@ -38,5 +38,20 @@
     "name": "comments-ignored",
     "source": "// ==AgentScript==\n// @name comments\n// @description 读取页面标题并确认注释里的代码不算\n// @match https://example.com/*\n// @entry https://example.com/x\n// ==/AgentScript==\n/* @schema\n{ \"params\": { \"type\": \"object\", \"properties\": {} } }\n*/\n({\n  assertCompatible() { return true; },\n  async run() {\n    // fetch('/api/save', { method: 'POST' });\n    /* params.missing; */\n    return { title: document.title };\n  },\n})\n",
     "expect": []
+  },
+  {
+    "name": "update-url-valid",
+    "source": "// ==AgentScript==\n// @name update-ok\n// @description 读取页面标题并声明 https 更新地址\n// @updateURL https://example.com/scripts/update-ok.agent.js\n// @match https://example.com/*\n// @entry https://example.com/x\n// ==/AgentScript==\n/* @schema\n{ \"params\": { \"type\": \"object\", \"properties\": {} } }\n*/\n({\n  assertCompatible() { return true; },\n  async run() { return { ok: true }; },\n})\n",
+    "expect": []
+  },
+  {
+    "name": "update-url-http",
+    "source": "// ==AgentScript==\n// @name update-http\n// @description 读取页面标题但更新地址不是 https\n// @updateURL http://example.com/scripts/update-http.agent.js\n// @match https://example.com/*\n// @entry https://example.com/x\n// ==/AgentScript==\n/* @schema\n{ \"params\": { \"type\": \"object\", \"properties\": {} } }\n*/\n({\n  assertCompatible() { return true; },\n  async run() { return { ok: true }; },\n})\n",
+    "expect": ["WARN_BAD_UPDATE_URL"]
+  },
+  {
+    "name": "update-url-credentials",
+    "source": "// ==AgentScript==\n// @name update-cred\n// @description 读取页面标题但更新地址带内嵌凭据\n// @updateURL https://user:secret@example.com/scripts/update-cred.agent.js\n// @match https://example.com/*\n// @entry https://example.com/x\n// ==/AgentScript==\n/* @schema\n{ \"params\": { \"type\": \"object\", \"properties\": {} } }\n*/\n({\n  assertCompatible() { return true; },\n  async run() { return { ok: true }; },\n})\n",
+    "expect": ["WARN_BAD_UPDATE_URL"]
   }
 ]

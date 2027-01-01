@@ -28,6 +28,15 @@ for (const target of ['chrome', 'firefox']) {
     }
   });
 
+  // 手动检查更新（ADR-0033）：只放行 https 更新地址，绝不放行任意 http
+  test(`${target}：connect-src 放行 https 更新地址但不放行 http`, () => {
+    const csp = read(target).content_security_policy.extension_pages;
+    const connect = csp.split(';').map((s) => s.trim()).find((s) => s.startsWith('connect-src'));
+    const sources = connect.split(/\s+/).slice(1);
+    assert.ok(sources.includes('https:'), 'connect-src 需包含 https:');
+    assert.ok(!sources.includes('http:'), 'connect-src 不得放行任意 http:');
+  });
+
   test(`${target}：background 形态与 MV3 目标一致`, () => {
     const m = read(target);
     assert.equal(m.manifest_version, 3);

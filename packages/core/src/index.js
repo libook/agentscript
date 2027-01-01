@@ -8,7 +8,9 @@ export {
   buildTemplate,
   stripJsComments,
   scriptWarnings,
+  normalizeUpdateUrl,
 } from './authoring.js';
+import { normalizeUpdateUrl } from './authoring.js';
 
 // code 是稳定标识（ADR-0012）：界面按码做本地化，message 是中文详情，用于排障。
 // 改文案不要改 code；新增抛出点必须给新码。
@@ -155,12 +157,15 @@ export function parseScript(source) {
 
   // @namespace 写成空值等同于没写：标识前缀留空，分组归「未分组」
   const namespace = meta.namespace?.trim() || null;
+  // @updateURL 只接受合法 https 地址；缺失或非法都记为 null（非法值由 WARN_BAD_UPDATE_URL 警告）
+  const updateUrl = meta.updateURL === undefined ? null : normalizeUpdateUrl(meta.updateURL);
   return {
     id: capabilityId(namespace, meta.name),
     name: meta.name,
     namespace,
     description: meta.description ?? '',
     version: meta.version ?? '',
+    updateUrl,
     matches: meta.matches,
     excludes,
     entry: meta.entry,

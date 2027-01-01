@@ -9,6 +9,7 @@ import { diffLines, toHunks, metaDiff, versionUnchanged } from './diff.js';
 import { buildPack, packFileName, parsePack, FORMAT_VERSION } from './config-pack.js';
 import { parseScriptFiles } from './file-import.js';
 import { markDuplicates, setEntrySelected, selectAllEntries, selectNoneEntries } from './batch-approval.js';
+import { checkUpdate, updateUrlOf } from './update-check.js';
 import { InvocationLog, logFileName } from './invocation-log.js';
 import { I18n } from './i18n.js';
 import { bcp47, fmtTime, fmtDateTime, fmtDate, fmtRelative, fmtDuration, fmtBytes, localDayKey } from './format.js';
@@ -73,8 +74,12 @@ let scripts = [];           // 最近一次读取的脚本库快照
 let scriptHistory = {};     // 各脚本最近一次被覆盖前的旧版本索引（id -> 快照元信息）
 let historyId = null;       // 旧版本预览覆盖层当前展示的脚本标识
 let prepared = null;        // 待批准的脚本（批准卡片里那份）
-let approvalOrigin = null;  // 批准卡片的来源（CLI 预填时带文件名与大小；其他入口为 null）
+let approvalOrigin = null;  // 批准卡片的来源（CLI 预填时带文件名与大小；更新入口带被更新的旧记录；其他入口为 null）
 let pendingFilled = false;  // 输入框里的内容是不是直达安装塞进来的
+// 更新检查结果只放在内存里：脚本标识 -> { status, result }，不落盘，刷新页面即清空
+let updateStates = new Map();
+let checkingAll = false;    // 「全部检查」进行中
+const CHECK_CONCURRENCY = 2;
 let importEntries = [];
 let importSettings = {};
 let importKind = 'pack';    // 批量批准列表的来源：'pack'（配置包）| 'files'（本地多文件）
@@ -397,6 +402,10 @@ async function refreshScripts() {
 }
 
 function renderScripts() {
+  // 已经不在库里的脚本，检查结果一并丢掉
+  const ids = new Set(scripts.map((s) => s.id));
+  for (const key of [...updateStates.keys()]) if (!ids.has(key)) updateStates.delete(key);
+
   const container = $('groups');
   container.textContent = '';
   for (const g of groupScripts(scripts, $('search').value)) {
@@ -415,7 +424,18 @@ function renderScripts() {
   }
   $('scriptCount').textContent = scripts.length ? t('scripts_count', { count: scripts.length }) : '';
   $('emptyState').hidden = scripts.length > 0;
+  renderUpdateAllButton();
   renderEmptyState();
+}
+
+// 「全部检查」只在至少一个脚本带可用更新地址时出现；进行中禁用，避免连点
+function renderUpdateAllButton() {
+  const btn = $('updateAll');
+  const checkable = scripts.some((s) => updateUrlOf(s));
+  btn.hidden = !checkable;
+  btn.disabled = checkingAll;
+  btn.setAttribute('aria-disabled', String(checkingAll));
+  btn.textContent = t('update_all');
 }
 
 // 空状态三步引导：触发条件是"脚本数为 0"，不是"首次安装"。
@@ -426,6 +446,142 @@ function renderEmptyState() {
   $('emptyPair').hidden = Boolean(paired);
   $('stepRun').className = 'step';
 }
+
+// ---------- 更新检查（ADR-0033）----------
+// 只读源码里的 @updateURL，手动触发时由本页直接抓取；结果只存内存，不落盘。
+
+function versionCmp(a, b) {
+  if (!a || !b) return null;
+  const pa = String(a).split('.');
+  const pb = String(b).split('.');
+  const n = Math.max(pa.length, pb.length);
+  for (let i = 0; i < n; i++) {
+    const x = pa[i] === undefined ? 0 : Number(pa[i]);
+    const y = pb[i] === undefined ? 0 : Number(pb[i]);
+    if (!Number.isInteger(x) || !Number.isInteger(y)) return null;
+    if (x !== y) return x < y ? -1 : 1;
+  }
+  return 0;
+}
+
+function stateFromResult(result) {
+  switch (result?.kind) {
+    case 'up-to-date': return { status: 'latest', result };
+    case 'update-available': return { status: 'available', result };
+    case 'identity-changed': return { status: 'renamed', result };
+    default: return { status: 'failed', result };
+  }
+}
+
+function updateStatusView(state) {
+  if (!state) return null;
+  if (state.status === 'checking') return { text: t('update_checking'), tone: '' };
+  const r = state.result ?? {};
+  if (state.status === 'latest') return { text: t('update_latest'), tone: '' };
+  if (state.status === 'available') {
+    const from = r.installedVersion || t('approval_none');
+    const to = r.version || t('approval_none');
+    if (r.version && r.installedVersion === r.version) {
+      return { text: t('update_available_same', { version: r.version }), tone: 'warn' };
+    }
+    if (versionCmp(r.version, r.installedVersion) === -1) {
+      return { text: t('update_available_downgrade', { from, to }), tone: 'warn' };
+    }
+    return { text: t('update_available', { from, to }), tone: 'warn' };
+  }
+  if (state.status === 'renamed') {
+    const clash = scripts.some((s) => s.id === r.toId);
+    return clash
+      ? { text: t('update_identity_conflict', { from: r.fromId, to: r.toId }), tone: 'warn' }
+      : { text: t('update_identity_changed', { from: r.fromId, to: r.toId }), tone: 'warn' };
+  }
+  if (r.kind === 'invalid-source') {
+    const reason = describeError(t, r.code, r.message).text ?? r.code;
+    const line = r.line ? ` · ${t('line_at', { line: r.line })}` : '';
+    return { text: t('update_failed_invalid_source', { reason }) + line, detail: r.message, tone: 'danger' };
+  }
+  if (r.kind === 'fetch-failed') {
+    if (r.reason === 'http-error') return { text: t('update_failed_http', { status: r.status ?? 0 }), tone: 'danger' };
+    if (r.reason === 'timeout') return { text: t('update_failed_timeout'), tone: 'danger' };
+    if (r.reason === 'too-large') return { text: t('update_failed_too_large'), tone: 'danger' };
+    if (r.reason === 'invalid-url') return { text: t('update_failed_invalid_url'), tone: 'danger' };
+    return { text: t('update_failed_network'), detail: r.detail, tone: 'danger' };
+  }
+  if (r.kind === 'no-update-url') return { text: t('update_failed_no_url'), tone: 'danger' };
+  return { text: t('update_failed_network'), detail: r.detail, tone: 'danger' };
+}
+
+async function runUpdateCheck(id) {
+  const script = scripts.find((s) => s.id === id);
+  if (!script || !updateUrlOf(script)) return;
+  if (updateStates.get(id)?.status === 'checking') return;
+  updateStates.set(id, { status: 'checking' });
+  renderScripts();
+  let result;
+  try {
+    result = await checkUpdate(script);
+  } catch {
+    result = { kind: 'fetch-failed', reason: 'network-error' };
+  }
+  // 检查期间脚本被删或内容变了：这次结果作废，不能拿旧检查给新版本当依据
+  const current = scripts.find((s) => s.id === id);
+  if (!current || current.source !== script.source) {
+    if (updateStates.get(id)?.status === 'checking') updateStates.delete(id);
+    renderScripts();
+    return;
+  }
+  updateStates.set(id, stateFromResult(result));
+  renderScripts();
+}
+
+// 「全部检查」：并发 2，逐条就地显示结果；不批量批准，每个更新都要单独过批准卡片
+async function checkAllUpdates() {
+  if (checkingAll) return;
+  const ids = scripts.filter((s) => updateUrlOf(s)).map((s) => s.id);
+  if (ids.length === 0) return;
+  checkingAll = true;
+  renderScripts();
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < ids.length) {
+      const id = ids[cursor++];
+      try { await runUpdateCheck(id); } catch { /* 单条失败不拖累其他脚本 */ }
+    }
+  };
+  try {
+    await Promise.all(Array.from({ length: Math.min(CHECK_CONCURRENCY, ids.length) }, () => worker()));
+  } finally {
+    checkingAll = false;
+    renderScripts();
+  }
+}
+
+// 从检查结果打开批准卡片：同一套批准/差异视图，只是以旧脚本为对比基准
+function openUpdateApproval(existing, result) {
+  const source = result?.source;
+  if (!source) return;
+  let next;
+  try {
+    next = store.prepare(source);
+  } catch (e) {
+    updateStates.set(existing.id, {
+      status: 'failed',
+      result: { kind: 'invalid-source', code: e.code, message: e.message, line: e.line ?? null },
+    });
+    renderScripts();
+    return;
+  }
+  // 改名更新：目标标识本机已存在就不给批准（否则会在用户不知情下覆盖另一个脚本）
+  if (next.id !== existing.id && scripts.some((s) => s.id === next.id)) {
+    renderScripts();
+    return;
+  }
+  prepared = next;
+  approvalOrigin = { kind: 'update', existing };
+  openApproval();
+}
+
+$('updateAll').addEventListener('click', () => { checkAllUpdates(); });
 
 function scriptRow(s) {
   const row = document.createElement('div');
@@ -483,6 +639,18 @@ function scriptRow(s) {
     when.title = fmtDateTime(ts, i18n.lang);
     main.appendChild(when);
   }
+  const updateUrl = updateUrlOf(s);
+  const updateState = updateUrl ? updateStates.get(s.id) : null;
+  if (updateState) {
+    const view = updateStatusView(updateState);
+    if (view) {
+      const line = document.createElement('div');
+      line.className = `update-status${view.tone ? ` ${view.tone}` : ''}`;
+      line.textContent = view.text;
+      if (view.detail) line.title = view.detail;
+      main.appendChild(line);
+    }
+  }
   row.appendChild(main);
 
   const actions = document.createElement('div');
@@ -500,6 +668,29 @@ function scriptRow(s) {
   };
   toggle.append(cb, document.createTextNode(t('row_enable')));
   actions.appendChild(toggle);
+
+  if (updateUrl) {
+    const checkBtn = document.createElement('button');
+    checkBtn.className = 'small';
+    const busy = updateState?.status === 'checking';
+    checkBtn.textContent = busy ? t('update_checking') : t('row_check_update');
+    checkBtn.disabled = busy;
+    checkBtn.setAttribute('aria-disabled', String(busy));
+    checkBtn.onclick = () => { runUpdateCheck(s.id); };
+    actions.appendChild(checkBtn);
+
+    const canView = updateState && (
+      updateState.status === 'available'
+      || (updateState.status === 'renamed' && !scripts.some((x) => x.id === updateState.result.toId))
+    );
+    if (canView) {
+      const viewBtn = document.createElement('button');
+      viewBtn.className = 'small';
+      viewBtn.textContent = t('update_view');
+      viewBtn.onclick = () => openUpdateApproval(s, updateState.result);
+      actions.appendChild(viewBtn);
+    }
+  }
 
   const edit = document.createElement('button');
   edit.className = 'small';
@@ -676,6 +867,7 @@ function buildWarningsBlock(warnings, titleKey) {
 // ---------- 批准卡片（模态）----------
 
 function openApproval() {
+  $('approvalRenameRemove').checked = false;
   renderApproval();
   // 默认焦点在「取消」：回车误批是这里最贵的错误（ADR-0013 的授权分支）
   openOverlay($('approvalOverlay'), { focus: '#reject', onEscape: rejectApproval });
@@ -741,6 +933,7 @@ function approvalRows(p, origin = null) {
     ['approval_meta_name', p.name],
     ['approval_meta_desc', p.description || t('approval_none')],
     ['approval_meta_version', p.version || t('approval_none')],
+    ['approval_meta_update_url', p.updateUrl || t('approval_none')],
     ['approval_meta_matches', scopeCell(p.matches)],
     ['approval_meta_excludes', excludesCell(p.excludes)],
     ['approval_meta_methods', methodsCell(p.methods)],
@@ -758,7 +951,7 @@ function approvalRows(p, origin = null) {
   return rows;
 }
 
-function buildAuditDetails(p, origin = null) {
+function buildAuditDetails(p, origin = null, existingOverride = null) {
   const frag = document.createDocumentFragment();
   const table = document.createElement('table');
   table.className = 'meta';
@@ -784,7 +977,8 @@ function buildAuditDetails(p, origin = null) {
 
   if (p.warnings?.length) frag.appendChild(buildWarningsBlock(p.warnings, 'approval_warnings_title'));
 
-  const existing = scripts.find((s) => s.id === p.id);
+  // 更新入口改名时，新标识在本机还不存在；差异基准必须是旧记录而不是"同标识已安装"
+  const existing = existingOverride ?? scripts.find((s) => s.id === p.id);
   if (existing) frag.appendChild(buildDiffArea(existing, p));
 
   const code = document.createElement('details');
@@ -798,10 +992,61 @@ function buildAuditDetails(p, origin = null) {
   return frag;
 }
 
+// 同标识覆盖（不论来自粘贴、文件、CLI 还是更新入口）都叫「批准更新」
+function isUpdateMode() {
+  if (!prepared) return false;
+  return approvalOrigin?.kind === 'update' || scripts.some((s) => s.id === prepared.id);
+}
+
+// 经更新入口进入且标识变了：对比基准是旧脚本，批准时可以选择一起删掉它
+function approvalRenameInfo() {
+  if (!prepared || approvalOrigin?.kind !== 'update' || !approvalOrigin.existing) return null;
+  if (approvalOrigin.existing.id === prepared.id) return null;
+  return { from: approvalOrigin.existing.id, to: prepared.id };
+}
+
+function syncApprovalPresentation() {
+  const update = isUpdateMode();
+  const rename = approvalRenameInfo();
+  $('approvalTitle').textContent = update ? t('approval_title_update') : t('approval_title');
+
+  const hint = $('approvalUpdateHint');
+  if (approvalOrigin?.kind === 'update' && approvalOrigin.existing && !rename) {
+    hint.textContent = t('approval_update_replace_hint');
+    hint.hidden = false;
+  } else {
+    hint.textContent = '';
+    hint.hidden = true;
+  }
+
+  const box = $('approvalRename');
+  if (rename) {
+    $('approvalRenameText').textContent = t('approval_rename_banner', { from: rename.from, to: rename.to });
+    $('approvalRenameRemoveLabel').textContent = t('approval_rename_remove_label', { id: rename.from });
+    box.hidden = false;
+  } else {
+    box.hidden = true;
+    $('approvalRenameRemove').checked = false;
+  }
+
+  const approve = $('approve');
+  if (rename) {
+    approve.textContent = $('approvalRenameRemove').checked
+      ? t('approval_approve_rename_remove')
+      : t('approval_approve_rename_keep');
+  } else {
+    approve.textContent = update ? t('approval_approve_update') : t('approval_approve');
+  }
+}
+
+$('approvalRenameRemove').addEventListener('change', syncApprovalPresentation);
+
 function renderApproval() {
   const host = $('approvalAudit');
   host.textContent = '';
-  host.appendChild(buildAuditDetails(prepared, approvalOrigin));
+  const existingOverride = approvalOrigin?.kind === 'update' ? approvalOrigin.existing : null;
+  host.appendChild(buildAuditDetails(prepared, approvalOrigin, existingOverride));
+  syncApprovalPresentation();
 }
 
 function closeApproval() {
@@ -810,15 +1055,27 @@ function closeApproval() {
 
 $('approve').addEventListener('click', async () => {
   if (!prepared) return;
-  const r = await store.install(prepared);
+  const origin = approvalOrigin;
+  const rename = approvalRenameInfo();
+  // 批准前再确认一次：改名更新的目标标识不得已经存在（对话框打开期间可能刚装过）
+  if (rename && scripts.some((s) => s.id === rename.to)) {
+    showNotice(t('update_identity_conflict', { from: rename.from, to: rename.to }));
+    return;
+  }
+  const removeId = rename && $('approvalRenameRemove').checked ? rename.from : undefined;
+  const r = await store.install(prepared, removeId ? { removeId } : {});
   await storage.remove(['pendingInstall']);
-  await clearCliOffer(approvalOrigin);
+  await clearCliOffer(origin);
   approvalOrigin = null;
   pendingFilled = false;
   await api.runtime.sendMessage({ type: 'refresh' });
+  if (origin?.kind === 'update' && origin.existing) updateStates.delete(origin.existing.id);
+  updateStates.delete(r.id);
   prepared = null;
   closeApproval();
-  showNotice(r.replacing ? t('install_done_update', { id: r.id }) : t('install_done_new', { id: r.id }));
+  showNotice(r.removedId
+    ? t('install_done_update_removed', { id: r.id, removed: r.removedId })
+    : r.replacing ? t('install_done_update', { id: r.id }) : t('install_done_new', { id: r.id }));
   await refreshScripts();
   // 为审批由后台打开的选项页标签：批准后自动关闭（用户手动打开的页面不受影响）
   try { await api.runtime.sendMessage({ type: 'approval_done' }); } catch { /* 后台不可用则保持当前页 */ }
@@ -828,6 +1085,7 @@ async function rejectApproval() {
   prepared = null;
   await clearCliOffer(approvalOrigin);
   approvalOrigin = null;
+  $('approvalRenameRemove').checked = false;
   // 拒绝就是拒绝：不清暂存的话，下次带 #install 打开选项页会把刚被拒的源码原样填回来
   await storage.remove(['pendingInstall']);
   if (pendingFilled) {
@@ -929,7 +1187,7 @@ function buildSourceDiff(oldSource, newSource) {
 function buildDiffArea(existing, next) {
   const area = document.createElement('div');
   const heading = document.createElement('h3');
-  heading.textContent = t('approval_diff_title');
+  heading.textContent = existing.id !== next.id ? t('approval_diff_title_old') : t('approval_diff_title');
   area.appendChild(heading);
   area.appendChild(buildMetaDiffTable(existing, next));
   if (versionUnchanged(existing, next)) {
