@@ -1,6 +1,6 @@
 [package]
 name = "agentscript"
-version = "1.0.1"
+version = "1.1.0"
 edition = "2021"
 description = "AgentScript host CLI and daemon: controlled page execution for agents"
 license = "MIT"
